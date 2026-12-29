@@ -1,0 +1,12 @@
+# 비밀 값과 수집 데이터 — 올리지 않는다
+collector/project.json
+collector/data/
+.env
+*.pem
+*.key
+*.crt
+*.log
+watching.conf
+node_modules/
+# 확인용 임시 파일
+web/mail-preview.html

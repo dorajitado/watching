@@ -1,0 +1,11 @@
+{
+  "version": "0.0.1",
+  "configurations": [
+    {
+      "name": "watching",
+      "runtimeExecutable": "node",
+      "runtimeArgs": ["start.js"],
+      "port": 7700
+    }
+  ]
+}
