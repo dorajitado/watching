@@ -8,10 +8,14 @@
 #   --key <키>        프로젝트 키 (필수)
 #   --name <이름>     대시보드에 나올 서버 이름 (기본: 호스트 이름)
 #   --auto-update     수집 서버에 새 에이전트가 올라오면 스스로 교체 (기본: 끔)
+#   --no-auto-update  자동 교체를 끈다 (다시 설치할 때, 켜 두었던 것을 끄려면)
 #   --dir <폴더>      설치 폴더 (기본: /opt/watching-agent)
 #   --url <주소>      수집 서버 주소 (기본: 이 파일을 받은 주소)
 #   --ca <파일>       수집 서버가 자체 서명 인증서(HTTPS)를 쓸 때, 미리 받아서 확인한 인증서 파일
 #   --install-node    Node.js 가 없거나 20 미만이면 nodejs.org 에서 받아 설치 폴더 안에 둔다 (시스템에는 설치하지 않음)
+#
+# 다시 설치할 때(업데이트 · 키 교체): watching.conf 에 직접 넣은 설정(logs · disks · dbs …)은 그대로 둔다.
+#   수집 서버 주소와 키만 새로 적고, 서버 이름 · 자동 교체 · 인증서는 옵션을 준 경우에만 바꾼다.
 set -e
 
 URL="__URL__"
@@ -19,6 +23,8 @@ KEY=""
 NAME="$(hostname 2>/dev/null || cat /etc/hostname 2>/dev/null || uname -n)"
 DIR="/opt/watching-agent"
 AUTO=false
+NAME_SET=0
+AUTO_SET=0
 UNINSTALL=""
 CA=""
 GETNODE=""
@@ -27,10 +33,11 @@ UNIT="/etc/systemd/system/watching-agent.service"
 while [ $# -gt 0 ]; do
   case "$1" in
     --key) KEY="$2"; shift 2 ;;
-    --name) NAME="$2"; shift 2 ;;
+    --name) NAME="$2"; NAME_SET=1; shift 2 ;;
     --url) URL="$2"; shift 2 ;;
     --dir) DIR="$2"; shift 2 ;;
-    --auto-update) AUTO=true; shift ;;
+    --auto-update) AUTO=true; AUTO_SET=1; shift ;;
+    --no-auto-update) AUTO=false; AUTO_SET=1; shift ;;
     --ca) CA="$2"; shift 2 ;;
     --install-node) GETNODE=1; shift ;;
     --uninstall) UNINSTALL=1; shift ;;
@@ -115,9 +122,25 @@ if [ -n "$CA" ]; then
 fi
 
 # 설정 파일 (키가 들어 있으므로 소유자만 읽게 한다)
-W_URL="$URL" W_KEY="$KEY" W_NAME="$NAME" W_AUTO="$AUTO" W_CA="$CAFILE" W_FILE="$DIR/watching.conf" "$NODE" -e '
-  const e = process.env;
-  require("fs").writeFileSync(e.W_FILE, JSON.stringify({ collector: e.W_URL, key: e.W_KEY, name: e.W_NAME, autoUpdate: e.W_AUTO === "true", ...(e.W_CA ? { ca: e.W_CA } : {}) }, null, 2) + "\n", { mode: 0o600 });'
+# 이미 있으면 새로 쓰지 않고 고친다: 관리자가 직접 넣은 설정은 그대로 두고, 설치 스크립트가 맡는 값만 바꾼다.
+NAME="$(W_URL="$URL" W_KEY="$KEY" W_NAME="$NAME" W_NAME_SET="$NAME_SET" W_AUTO="$AUTO" W_AUTO_SET="$AUTO_SET" W_CA="$CAFILE" W_FILE="$DIR/watching.conf" "$NODE" -e '
+  const fs = require("fs"), e = process.env, f = e.W_FILE;
+  let old = null, bad = false;
+  try { old = JSON.parse(fs.readFileSync(f, "utf8").replace(/^\uFEFF/, "")); } catch (x) { bad = fs.existsSync(f); }
+  if (old !== null && (typeof old !== "object" || Array.isArray(old))) { bad = true; old = null; }
+  if (bad) { fs.copyFileSync(f, f + ".bad"); fs.chmodSync(f + ".bad", 0o600); }
+  const conf = Object.assign({}, old || {});
+  conf.collector = e.W_URL;
+  conf.key = e.W_KEY;
+  if (e.W_NAME_SET === "1" || typeof conf.name !== "string" || !conf.name) conf.name = e.W_NAME;
+  if (e.W_AUTO_SET === "1" || typeof conf.autoUpdate !== "boolean") conf.autoUpdate = e.W_AUTO === "true";
+  if (e.W_CA) conf.ca = e.W_CA;
+  fs.writeFileSync(f, JSON.stringify(conf, null, 2) + "\n", { mode: 0o600 });
+  fs.chmodSync(f, 0o600);
+  const kept = Object.keys(conf).filter((k) => !["collector", "key", "name", "autoUpdate"].includes(k) && !(k === "ca" && e.W_CA));
+  if (bad) console.error("기존 watching.conf 를 읽을 수 없어(JSON 형식 오류) watching.conf.bad 로 남기고 새로 만들었습니다.");
+  else if (old) console.error("기존 watching.conf 를 고쳤습니다 (수집 서버 주소 · 키). 서버 이름: " + conf.name + ", 자동 교체: " + (conf.autoUpdate ? "켬" : "끔") + (kept.length ? "\n직접 넣은 설정은 그대로 두었습니다: " + kept.join(", ") : ""));
+  process.stdout.write(conf.name);')" || { echo "설정 파일을 쓰지 못했습니다: $DIR/watching.conf" >&2; exit 1; }
 
 if has_systemd; then
   cat > "$UNIT" <<EOF

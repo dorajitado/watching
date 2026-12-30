@@ -156,7 +156,7 @@ module.exports = function createRum({ storage, key, touch, broadcast, setAlert, 
     const origin = String(req.headers.origin || '').slice(0, 200);
     if (!originOk(origin)) { note(traffic.rejected, origin || '(주소 없음)'); res.writeHead(403, cors).end(); return true; }
     if (origin) note(traffic.seen, origin);
-    if (!/^[\w.\- \u3131-\uD79D]{1,40}$/.test(app) || (!webs.has(app) && webs.size >= MAX_APPS)) { res.writeHead(400, cors).end(); return true; }
+    if (!/^[\w.\- \u3131-\uD79D]{1,40}$/.test(app) || app in Object.prototype || (!webs.has(app) && webs.size >= MAX_APPS)) { res.writeHead(400, cors).end(); return true; }
     const chunks = [];
     let size = 0;
     if (isReplay) return acceptReplay(req, res, url, app, cors);

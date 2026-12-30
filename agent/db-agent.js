@@ -12,6 +12,7 @@
 //   WATCHING_DBS   이름=접속주소 를 쉼표로 나열.  예: shop-db=postgres://monitor:비밀번호@db:5432/shop,points-db=mysql://monitor:비밀번호@mysql:3306/points
 //                  MySQL 8 은 TLS 접속을 권한다: 주소 끝에 ?ssl={"rejectUnauthorized":true} (사설 인증서면 false). TLS 없이 "RSA public key" 에러가 나면 화면에 방법이 나온다.
 //   WATCHING_URL / WATCHING_KEY   수집 서버 주소와 프로젝트 키
+//   WATCHING_CA                   수집 서버가 자체 서명 인증서(HTTPS)를 쓸 때, 그 인증서 파일(PEM) 경로. watching.conf 의 "ca" 도 된다
 //   WATCHING_DB_SLOW_MS   이 시간 넘게 도는 쿼리를 느린 쿼리로 기록 (기본 1000)
 //   WATCHING_DB_CONTROL=0   쿼리 취소 · 세션 끊기 요청을 받지 않는다 (실행 계획 보기는 계속 된다)
 //
@@ -40,8 +41,31 @@ if (!LIST.length) {
   process.exit(1);
 }
 
+// 수집 서버 호출. 수집 서버가 자체 서명 인증서를 쓰면 그 인증서 파일을 WATCHING_CA 로 알려 준다 (서버 에이전트와 같은 설정).
+// (공인 인증서면 아무 설정 없이 https:// 주소만 적으면 된다)
+let CA = null;
+try {
+  const caFile = process.env.WATCHING_CA || conf.ca || '';
+  if (caFile) CA = require('node:fs').readFileSync(caFile);
+} catch (e) {
+  console.error(`[watching] 인증서 파일을 읽을 수 없습니다: ${e.message}`);
+}
+function callCollector(url, { method = 'GET', headers = {}, body, timeout = 10000 } = {}) {
+  if (!CA || !url.startsWith('https:')) return fetch(url, { method, headers, body, signal: AbortSignal.timeout(timeout) });
+  return new Promise((resolve, reject) => {
+    const req = require('node:https').request(url, { method, headers, ca: CA, timeout }, (res) => {
+      let text = '';
+      res.setEncoding('utf8');
+      res.on('data', (d) => (text += d));
+      res.on('end', () => resolve({ ok: res.statusCode >= 200 && res.statusCode < 300, status: res.statusCode, text: async () => text, json: async () => JSON.parse(text) }));
+    });
+    req.on('timeout', () => req.destroy(new Error('timeout')));
+    req.on('error', reject);
+    req.end(body);
+  });
+}
 const post = (body) =>
-  fetch(`${COLLECTOR}/ingest`, { method: 'POST', headers: { 'content-type': 'application/json', 'x-watching-key': KEY }, body: JSON.stringify(body), signal: AbortSignal.timeout(8000) });
+  callCollector(`${COLLECTOR}/ingest`, { method: 'POST', headers: { 'content-type': 'application/json', 'x-watching-key': KEY }, body: JSON.stringify(body), timeout: 8000 });
 const cut = (s, n) => (s == null ? '' : String(s).replace(/\s+/g, ' ').trim().slice(0, n));
 const num = (v) => Number(v) || 0;
 // 문장 통계에서 이 에이전트(와 다른 모니터링 도구)가 DB 상태를 보려고 던진 조회는 뺀다

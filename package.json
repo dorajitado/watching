@@ -11,6 +11,6 @@
     "demo-app": "node demo-app/app.js"
   },
   "engines": {
-    "node": ">=20"
+    "node": ">=22.5"
   }
 }

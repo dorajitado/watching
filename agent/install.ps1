@@ -4,6 +4,10 @@
 #     $k = '<key>'; & ([scriptblock]::Create((iwr <collector>/install.ps1 -Headers @{'x-watching-key'=$k} -UseBasicParsing).Content)) -Key $k
 #   Uninstall: same command with -Uninstall
 #   No Node.js on the server: add -InstallNode (downloads Node.js from nodejs.org into the install folder; nothing is installed system-wide)
+#   Running it again (update, new key): settings added to watching.conf by hand (logs, disks, dbs, ca ...) are kept.
+#     The server name and auto-update setting are kept too unless -Name / -AutoUpdate (or -AutoUpdate:$false) is given.
+#
+# The agent runs as SYSTEM, so the install folder is locked: only SYSTEM and Administrators can write to it.
 #
 # Messages are kept in English so that they survive any console code page.
 param(
@@ -24,6 +28,99 @@ function Test-Admin {
   ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
 }
 
+# ---------- Install folder permissions ----------
+# The agent runs as SYSTEM. By default every user can create files under ProgramData, and a file planted next to the agent
+# (a fake program, a changed agent file or config) would then run or be used with SYSTEM rights.
+# Accounts are named by SID because their display names differ by Windows language: SYSTEM, Administrators, Users.
+$SidSystem = 'S-1-5-18'
+$SidAdmins = 'S-1-5-32-544'
+$SidUsers = 'S-1-5-32-545'
+$Icacls = Join-Path $env:SystemRoot 'System32\icacls.exe'
+
+# Items in the folder (and the folder itself) that were created by someone other than SYSTEM, Administrators,
+# Windows itself, or the administrator running this installer.
+function Find-ForeignItems([string]$Path) {
+  $trusted = @($SidSystem, $SidAdmins, 'S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464', [Security.Principal.WindowsIdentity]::GetCurrent().User.Value)
+  $items = @(Get-Item -LiteralPath $Path -Force) + @(Get-ChildItem -LiteralPath $Path -Recurse -Force -ErrorAction SilentlyContinue)
+  foreach ($i in $items) {
+    $owner = (Get-Acl -LiteralPath $i.FullName).GetOwner([Security.Principal.SecurityIdentifier]).Value
+    if ($trusted -notcontains $owner) { $i.FullName }
+  }
+}
+
+# Accounts other than SYSTEM and Administrators that are allowed to change the given file or folder.
+function Find-OtherWriters([string]$Path) {
+  $write = [int][Security.AccessControl.FileSystemRights]'WriteData, AppendData, WriteExtendedAttributes, WriteAttributes, Delete, DeleteSubdirectoriesAndFiles, ChangePermissions, TakeOwnership'
+  $generic = 0x40000000 -bor 0x10000000  # GENERIC_WRITE, GENERIC_ALL
+  foreach ($r in (Get-Acl -LiteralPath $Path).GetAccessRules($true, $true, [Security.Principal.SecurityIdentifier])) {
+    if ($r.AccessControlType -ne 'Allow') { continue }
+    if (@($SidSystem, $SidAdmins) -contains $r.IdentityReference.Value) { continue }
+    $bits = [int]$r.FileSystemRights
+    if (($bits -band $write) -or ($bits -band $generic)) { $r.IdentityReference.Value }
+  }
+}
+
+function Invoke-Icacls([string[]]$IcaclsArgs) {
+  $ErrorActionPreference = 'Continue'  # icacls writes its errors to stderr; the exit code decides
+  $out = & $Icacls @IcaclsArgs 2>&1
+  if ($LASTEXITCODE -ne 0) { throw "Could not lock the install folder (icacls $($IcaclsArgs -join ' ')): $(($out | Out-String).Trim())" }
+}
+
+# Only SYSTEM and Administrators may write; other users may read and run. Throws when that cannot be guaranteed.
+function Protect-InstallDir([string]$Path) {
+  Invoke-Icacls @($Path, '/setowner', "*$SidAdmins", '/T', '/Q')
+  # The folder stops inheriting from ProgramData (that is where "users may create files" comes from) and gets its own list.
+  Invoke-Icacls @($Path, '/inheritance:r', '/grant:r', "*${SidSystem}:(OI)(CI)F", "*${SidAdmins}:(OI)(CI)F", "*${SidUsers}:(OI)(CI)RX", '/Q')
+  # Everything inside follows the folder: permissions given to single files earlier are dropped.
+  if (@(Get-ChildItem -LiteralPath $Path -Force).Count) { Invoke-Icacls @((Join-Path $Path '*'), '/reset', '/T', '/Q') }
+  $bad = @()
+  foreach ($i in @(Get-Item -LiteralPath $Path -Force) + @(Get-ChildItem -LiteralPath $Path -Recurse -Force)) {
+    $who = @(Find-OtherWriters $i.FullName)
+    if ($who.Count) { $bad += "$($i.FullName) [$(($who | Select-Object -Unique) -join ', ')]" }
+  }
+  if ($bad.Count) { throw "The install folder is still writable by accounts other than SYSTEM and Administrators. Fix its permissions or remove the folder, then run this again:`n  $(($bad | Select-Object -First 10) -join "`n  ")" }
+}
+
+# The config file holds the project key: other users must not read it.
+function Protect-ConfigFile([string]$Path) {
+  Invoke-Icacls @($Path, '/inheritance:r', '/grant:r', "*${SidSystem}:F", "*${SidAdmins}:F", '/Q')
+}
+
+# ---------- Config file ----------
+# Run by Node.js (it is there anyway) so that everything an administrator added by hand survives exactly as written.
+# Values come in through environment variables; the result is one line of JSON (non-ASCII escaped, so that
+# a Korean server name survives the console code page). Keep this script ASCII-only.
+$MergeConfJs = @'
+const fs = require("fs"), e = process.env, f = e.W_FILE;
+let old = null, bad = false;
+try { old = JSON.parse(fs.readFileSync(f, "utf8").replace(/^\uFEFF/, "")); } catch (x) { bad = fs.existsSync(f); }
+if (old !== null && (typeof old !== "object" || Array.isArray(old))) { bad = true; old = null; }
+if (bad) fs.copyFileSync(f, f + ".bad");
+const conf = Object.assign({}, old || {});
+conf.collector = e.W_URL;
+conf.key = e.W_KEY;
+if (e.W_NAME_SET === "1" || typeof conf.name !== "string" || !conf.name) conf.name = e.W_NAME;
+if (e.W_AUTO_SET === "1" || typeof conf.autoUpdate !== "boolean") conf.autoUpdate = e.W_AUTO === "true";
+fs.writeFileSync(f, JSON.stringify(conf, null, 2) + "\n");
+const kept = Object.keys(conf).filter((k) => ["collector", "key", "name", "autoUpdate"].indexOf(k) < 0);
+const ascii = (t) => t.replace(/[\u0080-\uffff]/g, (c) => "\\u" + ("000" + c.charCodeAt(0).toString(16)).slice(-4));
+console.log(ascii(JSON.stringify({ bad: bad, existed: !!old, kept: kept, name: conf.name, autoUpdate: conf.autoUpdate })));
+'@
+
+function Merge-Conf([string]$Node, [string]$File, [string]$Url, [string]$Key, [string]$Name, [bool]$NameSet, [bool]$Auto, [bool]$AutoSet) {
+  $env:W_FILE = $File; $env:W_URL = $Url; $env:W_KEY = $Key; $env:W_NAME = $Name
+  $env:W_NAME_SET = if ($NameSet) { '1' } else { '0' }
+  $env:W_AUTO = if ($Auto) { 'true' } else { 'false' }
+  $env:W_AUTO_SET = if ($AutoSet) { '1' } else { '0' }
+  try {
+    $out = $MergeConfJs | & $Node -
+    if ($LASTEXITCODE -ne 0) { throw 'Could not write watching.conf.' }
+    return (($out | Out-String).Trim() | ConvertFrom-Json)
+  } finally {
+    foreach ($n in 'W_FILE', 'W_URL', 'W_KEY', 'W_NAME', 'W_NAME_SET', 'W_AUTO', 'W_AUTO_SET') { Remove-Item "Env:$n" -ErrorAction SilentlyContinue }
+  }
+}
+
 if ($Uninstall) {
   if (Get-ScheduledTask -TaskName $Task -ErrorAction SilentlyContinue) {
     Stop-ScheduledTask -TaskName $Task -ErrorAction SilentlyContinue
@@ -36,7 +133,19 @@ if ($Uninstall) {
 
 if (-not $Key) { throw 'Missing -Key <project key>.' }
 if (-not $NoService -and -not (Test-Admin)) { throw 'Run this in an administrator PowerShell (needed to register the startup task).' }
+$admin = Test-Admin
+if ($admin -and (Test-Path -LiteralPath $Dir)) {
+  # A folder that is already there may hold files a normal user planted (ProgramData lets every user create folders).
+  $foreign = @(Find-ForeignItems $Dir)
+  if ($foreign.Count) { throw "The install folder $Dir already exists and holds items that were not created by an administrator. They would be used with SYSTEM rights. Check and remove them (or the whole folder), then run this again:`n  $(($foreign | Select-Object -First 10) -join "`n  ")" }
+}
 New-Item -ItemType Directory -Force $Dir | Out-Null
+if ($admin) {
+  Protect-InstallDir $Dir
+  Write-Host "Install folder locked: only SYSTEM and Administrators can change files in $Dir"
+} else {
+  Write-Host "Not an administrator: the permissions of $Dir were left as they are. Do not run the agent from it as SYSTEM or as a service."
+}
 
 # Node.js: use the one on PATH, or one downloaded earlier into the install folder, or download it now (-InstallNode).
 $own = Join-Path $Dir 'node\node.exe'
@@ -76,9 +185,16 @@ Invoke-WebRequest "$Url/install/server-agent.js" -Headers @{ 'x-watching-key' = 
 if ($LASTEXITCODE -ne 0) { throw 'The downloaded agent file is not valid.' }
 Move-Item -Force $tmp $agent
 
-# Config file (contains the key). Written without a byte-order mark.
-$conf = [ordered]@{ collector = $Url; key = $Key; name = $Name; autoUpdate = [bool]$AutoUpdate } | ConvertTo-Json
-[IO.File]::WriteAllText((Join-Path $Dir 'watching.conf'), $conf, (New-Object Text.UTF8Encoding $false))
+# Config file (contains the key). Written without a byte-order mark. An existing file is updated, not replaced.
+$confFile = Join-Path $Dir 'watching.conf'
+$c = Merge-Conf $node $confFile $Url $Key $Name $PSBoundParameters.ContainsKey('Name') ([bool]$AutoUpdate) $PSBoundParameters.ContainsKey('AutoUpdate')
+if ($admin) { Protect-ConfigFile $confFile }
+$Name = $c.name
+if ($c.bad) { Write-Host "The existing watching.conf could not be read as JSON. It was saved as watching.conf.bad and a new one was written." }
+elseif ($c.existed) {
+  Write-Host "Existing watching.conf updated (collector address and key). Server name: '$($c.name)', auto-update: $($c.autoUpdate)."
+  if (@($c.kept).Count) { Write-Host "Kept your other settings: $(@($c.kept) -join ', ')" }
+}
 
 if ($NoService) {
   Write-Host "Downloaded to $Dir (startup task not registered). Start it with: & `"$node`" `"$agent`""

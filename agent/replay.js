@@ -8,6 +8,9 @@
 //
 // 페이지의 요소에 붙이는 표시
 //   data-private       이 안의 글자는 항상 ● 로 바꾼다 (이름 · 주소 · 주문 내역 등)
+//                      속성에 적힌 값도 보내지 않는다: 설명 글(title · alt · placeholder · aria-label …)과 value 는 지우고,
+//                      data-* 는 이름만 남기고(열림/닫힘 같은 화면 상태 낱말은 그대로), 링크 주소는 # 로, 그림 주소는 ? 뒤를 뗀다.
+//                      data-replay="mask" 일 때는 화면 전체가 이렇게 된다.
 //   data-noreplay      이 안은 아예 녹화하지 않는다 (같은 크기의 빈 상자로 보인다)
 //   data-replay-show   이 안의 입력 칸은 값을 그대로 보낸다 (검색어처럼 숨길 필요가 없는 칸). 비밀번호 칸은 그래도 보내지 않는다.
 //
@@ -38,6 +41,40 @@
 
   var abs = function (u) { try { var x = new URL(u, document.baseURI); return /^(https?:|data:image\/)/.test(x.href) ? x.href : ''; } catch (e) { return ''; } };
   var URL_ATTR = { href: 1, src: 1, poster: 1, action: 1, 'xlink:href': 1, background: 1 };
+  // 가린 영역에서 지우는 속성 (사람이 읽는 글이나 값이 들어가는 것)
+  var TEXT_ATTR = { title: 1, alt: 1, placeholder: 1, label: 1, summary: 1, abbr: 1, download: 1, cite: 1, datetime: 1, content: 1, value: 1, ping: 1, longdesc: 1, 'aria-label': 1, 'aria-description': 1, 'aria-valuetext': 1, 'aria-placeholder': 1, 'aria-roledescription': 1, 'aria-braillelabel': 1, 'aria-brailleroledescription': 1 };
+  // 가린 영역에서도 그대로 두는 data-* 값: 화면 상태를 나타내는 정해진 낱말뿐이다 (스타일이 이 값을 보고 모양을 정한다)
+  var STATE = {};
+  ('true false open closed on off active inactive checked unchecked indeterminate selected disabled expanded collapsed visible hidden show hide ' +
+    'top bottom left right start end center horizontal vertical row column light dark none auto both single multiple first last odd even ' +
+    'default primary secondary tertiary success warning danger error info outline ghost link solid xs sm md lg xl small medium large ' +
+    'loading idle pending complete empty entering entered exiting exited delayed-open instant-open').split(' ').forEach(function (w) { STATE[w] = 1; });
+  // 속성 하나를 보낼 값으로 바꾼다. 보내지 않을 것은 null. (처음 화면과 바뀐 부분이 같은 규칙을 쓴다)
+  function attrOut(node, an, av) {
+    var low = String(an).toLowerCase(), name = node.nodeName;
+    if (low.indexOf('on') === 0 || low === 'srcdoc' || low === 'srcset' || low === 'integrity' || low === 'nonce') return null;
+    var isField = name === 'INPUT' || name === 'TEXTAREA' || name === 'SELECT';
+    var isButton = name === 'INPUT' && /^(button|submit|reset)$/i.test(node.type);
+    if (isField && (low === 'value' || low === 'checked') && !isButton) return null;
+    if (name === 'OPTION' && low === 'selected') return null;
+    var hide = hideText(node);
+    if (hide) {
+      if (low === 'value' && isButton) return dots(av); // 버튼에 적힌 글자
+      if (TEXT_ATTR[low]) return null;
+      if (low.indexOf('data-') === 0) return STATE[String(av).toLowerCase()] ? av : '';
+      if (low === 'action' || low === 'formaction') return null;
+      if (low === 'href' || low === 'xlink:href') {
+        if (av.charAt(0) === '#') return av.length > 60000 ? null : av; // 같은 문서 안의 조각(아이콘 등)을 가리키는 것
+        if (/^(a|area)$/i.test(name)) return '#'; // 링크: 주소는 보내지 않고 링크 모양만 남긴다
+      }
+    }
+    if (URL_ATTR[low]) {
+      av = abs(av);
+      if (!av) return null;
+      if (hide && av.indexOf('data:') !== 0) av = av.replace(/\?[^#]*/, ''); // 그림 · 스타일 주소는 모양에 필요하므로 ? 뒤(값이 실리는 곳)만 뗀다
+    }
+    return av.length > 60000 ? null : av;
+  }
   var NO_TAG = { SCRIPT: 1, NOSCRIPT: 1, BASE: 1, META: 1, TEMPLATE: 1, HEAD_SCRIPT: 1 };
   var BOX_TAG = { IFRAME: 1, FRAME: 1, OBJECT: 1, EMBED: 1, CANVAS: 1, VIDEO: 1, AUDIO: 1 };
 
@@ -141,13 +178,8 @@
     var isField = name === 'INPUT' || name === 'TEXTAREA' || name === 'SELECT';
     var at = node.attributes;
     for (var k = 0; k < at.length; k++) {
-      var an = at[k].name, av = at[k].value, low = an.toLowerCase();
-      if (low.indexOf('on') === 0 || low === 'srcdoc' || low === 'srcset' || low === 'integrity' || low === 'nonce') continue;
-      if (isField && (low === 'value' || low === 'checked')) { if (!(name === 'INPUT' && /^(button|submit|reset)$/i.test(node.type))) continue; }
-      if (name === 'OPTION' && low === 'selected') continue;
-      if (URL_ATTR[low]) { av = abs(av); if (!av) continue; }
-      if (av.length > 60000) continue;
-      out.a[an] = av;
+      var av = attrOut(node, at[k].name, at[k].value);
+      if (av != null) out.a[at[k].name] = av;
     }
     if (isField) {
       var show = showValue(node);
@@ -227,11 +259,9 @@
       } else if (m.type === 'attributes') {
         var tid = ids.get(target), an = m.attributeName, low = String(an).toLowerCase();
         if (!tid || blocked(target) || low.indexOf('on') === 0 || low === 'srcdoc' || low === 'srcset') continue;
-        if ((target.nodeName === 'INPUT' || target.nodeName === 'TEXTAREA' || target.nodeName === 'SELECT') && (low === 'value' || low === 'checked')) continue;
         if (low === 'data-noreplay') continue;
         var v = target.getAttribute(an);
-        if (v != null && URL_ATTR[low]) { v = abs(v); if (!v) continue; }
-        if (v != null && v.length > 60000) continue;
+        if (v != null) { v = attrOut(target, an, v); if (v == null) continue; } // 가린 영역의 속성 값은 바뀔 때도 보내지 않는다
         at.push([tid, an, v]);
       } else if (m.type === 'characterData') {
         var cid = ids.get(target);

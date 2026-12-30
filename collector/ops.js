@@ -103,10 +103,16 @@ module.exports = function createOps({ storage }) {
   const flush = () => {
     if (!buf.size) return;
     const d = day(Date.now());
-    db.exec('BEGIN');
-    for (const [k, u] of buf) { const [kind, name] = k.split('\u0000'); up.run(d, kind, name, u.bytes, u.msgs); }
-    db.exec('COMMIT');
-    buf.clear();
+    // 저장 파일이 잠깐 잠겨 있어도(다른 프로그램이 쓰는 중) 열어 둔 묶음을 반드시 닫는다. 닫지 않으면 그 뒤의 모든 저장이 실패한다. 못 쓴 것은 다음에 다시 쓴다.
+    try {
+      db.exec('BEGIN');
+      for (const [k, u] of buf) { const [kind, name] = k.split('\u0000'); up.run(d, kind, name, u.bytes, u.msgs); }
+      db.exec('COMMIT');
+      buf.clear();
+    } catch (e) {
+      try { db.exec('ROLLBACK'); } catch { }
+      if (buf.size > 5000) buf.clear();
+    }
   };
   setInterval(flush, 30000).unref();
   setInterval(() => {

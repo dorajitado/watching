@@ -4,6 +4,7 @@
 //
 //   WATCHING_SNMP="core-sw=192.168.0.1,edge-rt=10.0.0.2:161@mycommunity"   이름=주소[:포트][@커뮤니티]  (커뮤니티 기본값 public)
 //   WATCHING_URL / WATCHING_KEY                                           수집 서버 주소 · 프로젝트 키
+//   WATCHING_CA=/경로/ca.pem                                              수집 서버가 자체 서명 인증서(HTTPS)를 쓸 때, 그 인증서 파일
 //   WATCHING_SNMP_EVERY=10                                                몇 초마다 읽을지 (최소 5)
 //
 // SNMP v3 (암호로 보호되는 방식) — WATCHING_SNMP 에 적은 장비 중 v3 로 읽을 것만 추가로 적는다:
@@ -26,6 +27,29 @@ const crypto = require('crypto');
 const URL_ = (process.env.WATCHING_URL || 'http://localhost:7700').replace(/\/$/, '');
 const KEY = process.env.WATCHING_KEY || '';
 const EVERY = Math.max(5, Number(process.env.WATCHING_SNMP_EVERY) || 10) * 1000;
+// 수집 서버 호출. 수집 서버가 자체 서명 인증서를 쓰면 그 인증서 파일을 WATCHING_CA 로 알려 준다 (서버 에이전트와 같은 설정).
+// (공인 인증서면 아무 설정 없이 https:// 주소만 적으면 된다)
+let CA = null;
+try {
+  const caFile = process.env.WATCHING_CA || '';
+  if (caFile) CA = require('node:fs').readFileSync(caFile);
+} catch (e) {
+  console.error(`[watching] 인증서 파일을 읽을 수 없습니다: ${e.message}`);
+}
+function callCollector(url, { method = 'GET', headers = {}, body, timeout = 10000 } = {}) {
+  if (!CA || !url.startsWith('https:')) return fetch(url, { method, headers, body, signal: AbortSignal.timeout(timeout) });
+  return new Promise((resolve, reject) => {
+    const req = require('node:https').request(url, { method, headers, ca: CA, timeout }, (res) => {
+      let text = '';
+      res.setEncoding('utf8');
+      res.on('data', (d) => (text += d));
+      res.on('end', () => resolve({ ok: res.statusCode >= 200 && res.statusCode < 300, status: res.statusCode, text: async () => text, json: async () => JSON.parse(text) }));
+    });
+    req.on('timeout', () => req.destroy(new Error('timeout')));
+    req.on('error', reject);
+    req.end(body);
+  });
+}
 const TRAP_PORT = Number(process.env.WATCHING_SNMP_TRAP_PORT) || 0;
 const TRAP_COMM = process.env.WATCHING_SNMP_TRAP_COMMUNITY || '';
 
@@ -324,7 +348,7 @@ async function poll(dev) {
 }
 async function send(body) {
   try {
-    const r = await fetch(URL_ + '/ingest', { method: 'POST', headers: { 'content-type': 'application/json', ...(KEY ? { 'x-watching-key': KEY } : {}) }, body: JSON.stringify(body), signal: AbortSignal.timeout(5000) });
+    const r = await callCollector(URL_ + '/ingest', { method: 'POST', headers: { 'content-type': 'application/json', ...(KEY ? { 'x-watching-key': KEY } : {}) }, body: JSON.stringify(body), timeout: 5000 });
     if (r.status === 401) console.error('[watching] 수집 서버가 키를 거부했습니다 (WATCHING_KEY 확인)');
   } catch (e) { if (!send.warned) { send.warned = true; console.error('[watching] 수집 서버에 보내지 못했습니다: ' + e.message); } }
 }

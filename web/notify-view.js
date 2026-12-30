@@ -30,6 +30,6 @@
     if (e.target.id === 'bnTest') show('Watching 시험 알림', '알림이 이렇게 뜹니다.', 'watching-test');
   });
   // 실시간 알림 → 운영체제 알림 (정상으로 돌아온 것은 띄우지 않는다)
-  window.watchingNotify = (ev) => { if (!on() || !ev || (ev.level !== 'critical' && ev.level !== 'warn')) return; const t = ev.target ? `${ev.target.name} · ` : ''; show(`${ev.level === 'critical' ? '심각' : '경고'} · ${t}${ev.title}`, ev.detail || '', 'watching-' + ev.id); };
+  window.watchingNotify = (ev) => { if (!on() || !ev || !['critical', 'serious', 'warning'].includes(ev.level)) return; const t = ev.target ? `${ev.target.name} · ` : ''; show(`${ev.level === 'critical' ? '심각' : '경고'} · ${t}${ev.title}`, ev.detail || '', 'watching-' + ev.id); };
   setInterval(box, 1000);
 })();

@@ -2,7 +2,7 @@
 //   로그  → 로그 검색에 그대로 들어간다 (추적 번호가 있으면 그 줄을 남긴 요청과 이어진다).
 //   지표  → 서비스별 · 지표 이름별로 시간 순서대로 저장해 "런타임 · 진단" 화면에 보여 준다 (7일 보관).
 //           계속 늘어나기만 하는 값(누적 합계)은 "1초당 늘어난 양"으로 바꿔 저장한다.
-module.exports = function createOtelMore({ storage, logs, touch, txOf = () => null }) {
+module.exports = function createOtelMore({ storage, logs, touch, skip = null, txOf = () => null }) {
   const db = storage.db;
   db.exec(`CREATE TABLE IF NOT EXISTS otel_metric (name TEXT, metric TEXT, t REAL, v REAL, unit TEXT);
     CREATE INDEX IF NOT EXISTS otel_metric_i ON otel_metric (name, metric, t);`);
@@ -29,7 +29,7 @@ module.exports = function createOtelMore({ storage, logs, touch, txOf = () => nu
         const ex = a['exception.stacktrace'] ? '\n' + String(a['exception.stacktrace']).slice(0, 6000) : '';
         lines.push({ t: ms(r.timeUnixNano) || ms(r.observedTimeUnixNano) || Date.now(), src: 'OpenTelemetry', lv: level(r.severityNumber, r.severityText), tx: (r.spanId && txOf(hex(r.spanId))) || undefined, msg: msg + ex });
       }
-      if (!lines.length) continue;
+      if (!lines.length || (skip && skip(name))) continue;
       touch('app', name);
       n += logs.ingest('app', name, lines) || 0;
       services.push(name);
@@ -47,6 +47,7 @@ module.exports = function createOtelMore({ storage, logs, touch, txOf = () => nu
     try {
       for (const rm of arr(body && body.resourceMetrics)) {
         const name = svc(rm.resource);
+        if (skip && skip(name)) continue;
         let set = known.get(name);
         if (!set) known.set(name, (set = new Set(db.prepare('SELECT DISTINCT metric FROM otel_metric WHERE name = ?').all(name).map((r) => r.metric))));
         let any = false;

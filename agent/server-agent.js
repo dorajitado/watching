@@ -5,6 +5,7 @@
 //
 // 설정: 이 파일 옆의 watching.conf (JSON) 또는 환경 변수. 환경 변수가 우선한다.
 //   { "collector": "http://수집서버:7700", "key": "프로젝트 키", "name": "서버 이름", "autoUpdate": false }
+//   더 넣을 수 있는 것: "logs": [로그 파일], "disks": ["/", "/data"], "ca": "인증서 파일" (설치 스크립트를 다시 돌려도 지워지지 않는다)
 // 설치: 수집 서버의 /install.sh (리눅스), /install.ps1 (윈도우) 가 이 파일을 내려받아 서비스로 등록한다.
 //   WATCHING_URL, WATCHING_KEY, WATCHING_AGENT
 // 외부 패키지 없이 이 파일 하나로 동작하므로, 대상 서버에는 Node.js와 이 파일만 있으면 된다.
@@ -56,6 +57,11 @@ const PROCESS_MS = 10000;
 const LINUX = process.platform === 'linux';
 const WINDOWS = process.platform === 'win32';
 const OS_LABEL = WINDOWS ? 'Windows' : LINUX ? 'Linux' : process.platform;
+// 윈도우에서 바깥 프로그램을 이름만으로 띄우면(powershell.exe) 지금 폴더나 PATH 에 누가 놓아 둔 같은 이름의 파일이 먼저 실행될 수 있다.
+// 에이전트는 SYSTEM 권한으로 돌기 때문에, 항상 윈도우 폴더 안의 전체 경로로 띄우고 작업 폴더도 그곳으로 둔다.
+const SYS32 = WINDOWS ? path.join(process.env.SystemRoot || process.env.windir || 'C:\\Windows', 'System32') : '';
+const POWERSHELL = WINDOWS ? path.join(SYS32, 'WindowsPowerShell', 'v1.0', 'powershell.exe') : '';
+const CHILD_CWD = WINDOWS ? { cwd: SYS32 } : {};
 
 // 서버의 고정 정보 (대시보드의 "시스템 정보"에 표시)
 function osName() {
@@ -182,15 +188,52 @@ function memUsage() {
 }
 
 // ---------- 디스크 ----------
-const mounts = WINDOWS
-  ? 'CDEFGHIJKLMNOPQRSTUVWXYZ'.split('').map((l) => `${l}:\\`).filter((p) => {
-      try {
-        return fs.statfsSync(p).blocks > 0;
-      } catch {
-        return false;
-      }
-    })
-  : ['/'];
+// 리눅스: / 만 보면 따로 붙인 디스크(/data, /var/lib/… )가 가득 차도 모른다. 붙어 있는 실제 파일 시스템을 모두 잰다.
+//   - 가짜 파일 시스템(proc · tmpfs · cgroup …)과 스냅 · 컨테이너 내부용 경로는 뺀다
+//   - 같은 디스크가 여러 곳에 붙어 있으면(bind · 컨테이너 볼륨) 한 번만 센다
+//   - 네트워크 저장소(NFS · CIFS …)는 서버가 죽으면 용량을 묻는 것만으로 에이전트가 멈출 수 있어 기본으로는 뺀다
+// 직접 정하려면 WATCHING_DISKS="/,/data,/mnt/nas" 또는 watching.conf 의 "disks": ["/", "/data"] (윈도우는 "C:,D:"). 정하면 적은 것만 잰다.
+const DISKS = (process.env.WATCHING_DISKS ? process.env.WATCHING_DISKS.split(',') : Array.isArray(conf.disks) ? conf.disks : []).map((s) => String(s).trim()).filter(Boolean).slice(0, 16);
+const SKIP_FS = /^(proc|sysfs|tmpfs|devtmpfs|devpts|ramfs|rootfs|squashfs|cgroup2?|nsfs|securityfs|debugfs|tracefs|configfs|pstore|bpf|mqueue|hugetlbfs|autofs|binfmt_misc|efivarfs|selinuxfs|rpc_pipefs|nfsd|fusectl|iso9660|udf|cramfs|erofs|nfs4?|cifs|smb3|smbfs|afs|ceph|glusterfs|lustre|9p|fuse\.(lxcfs|gvfsd-fuse|portal|snapfuse|rofiles-fuse|sshfs|glusterfs|ceph|s3fs|rclone))$/;
+const SKIP_PATH = /^\/(proc|sys|dev|run|snap)(\/|$)|^\/var\/lib\/(docker|containers|kubelet|containerd|lxcfs|snapd)\/|^\/var\/snap\//;
+function linuxMounts() {
+  let text;
+  try { text = fs.readFileSync('/proc/mounts', 'utf8'); } catch { return ['/']; }
+  const seen = new Set();
+  const out = [];
+  const add = (dir) => {
+    try {
+      const st = fs.statSync(dir);
+      if (!st.isDirectory() || seen.has(st.dev)) return; // 파일 하나만 붙인 것(/etc/hosts 등)과 이미 센 디스크
+      if (!(fs.statfsSync(dir).blocks > 0)) return;
+      seen.add(st.dev);
+      out.push(dir);
+    } catch { /* 읽을 수 없는 곳 */ }
+  };
+  add('/');
+  const dirs = [];
+  for (const line of text.split('\n')) {
+    const f = line.split(' ');
+    if (f.length < 3 || SKIP_FS.test(f[2])) continue;
+    const dir = f[1].replace(/\\([0-7]{3})/g, (_, o) => String.fromCharCode(parseInt(o, 8))); // 공백은 \040 으로 적혀 있다
+    if (dir !== '/' && !SKIP_PATH.test(dir)) dirs.push(dir);
+  }
+  // 같은 디스크가 여러 곳에 붙어 있으면 짧은 경로(/data)를 대표로 삼는다
+  for (const dir of dirs.sort((a, b) => a.split('/').length - b.split('/').length || (a < b ? -1 : 1))) if (out.length < 16) add(dir);
+  return out;
+}
+const winMounts = () =>
+  'CDEFGHIJKLMNOPQRSTUVWXYZ'.split('').map((l) => `${l}:\\`).filter((p) => {
+    try {
+      return fs.statfsSync(p).blocks > 0;
+    } catch {
+      return false;
+    }
+  });
+const findMounts = () => (DISKS.length ? DISKS.map((d) => (WINDOWS && /^[a-z]:$/i.test(d) ? d.toUpperCase() + '\\' : d)) : WINDOWS ? winMounts() : LINUX ? linuxMounts() : ['/']);
+let mounts = findMounts();
+// 에이전트가 켜진 뒤에 붙인 디스크도 잡히도록 리눅스에서는 1분마다 다시 찾는다
+if (LINUX && !DISKS.length) setInterval(() => { mounts = findMounts(); }, 60000).unref();
 
 function diskUsage() {
   const out = [];
@@ -199,7 +242,7 @@ function diskUsage() {
       const s = fs.statfsSync(m);
       const total = s.blocks * s.bsize;
       // inode: 파일 개수의 한도. 용량이 남아도 inode 가 차면 파일을 더 만들 수 없다 (리눅스)
-      out.push({ name: WINDOWS ? m.replace('\\', '') : m, total, used: total - s.bfree * s.bsize, ...(s.files > 0 ? { inodes: s.files, inodesUsed: s.files - s.ffree } : {}) });
+      out.push({ name: WINDOWS ? m.replace(/\\$/, '') : m, total, used: total - s.bfree * s.bsize, ...(s.files > 0 ? { inodes: s.files, inodesUsed: s.files - s.ffree } : {}) });
     } catch {
       /* 분리된 드라이브는 건너뜀 */
     }
@@ -252,9 +295,14 @@ let winGpus = null; // 성능 카운터로 읽은 값 {list:[{name, util, memUse
 let nvidia = false;
 function watchNvidia() {
   if (process.env.WATCHING_GPU_SMI === '0') return; // nvidia-smi 를 쓰지 않고 운영체제가 주는 값만 본다
+  // 윈도우: 드라이버가 깔아 두는 자리에 있을 때만 그 전체 경로로 띄운다. 리눅스: PATH 에서 찾는다.
+  const smi = WINDOWS
+    ? [path.join(SYS32, 'nvidia-smi.exe'), path.join(process.env.ProgramW6432 || process.env.ProgramFiles || 'C:\\Program Files', 'NVIDIA Corporation', 'NVSMI', 'nvidia-smi.exe')].find((f) => { try { return fs.statSync(f).isFile(); } catch { return false; } })
+    : 'nvidia-smi';
+  if (!smi) return; // NVIDIA 드라이버 없음
   let child;
   try {
-    child = spawn('nvidia-smi', ['--query-gpu=index,name,utilization.gpu,memory.used,memory.total,temperature.gpu,power.draw,fan.speed', '--format=csv,noheader,nounits', '-l', '2'], { windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'] });
+    child = spawn(smi, ['--query-gpu=index,name,utilization.gpu,memory.used,memory.total,temperature.gpu,power.draw,fan.speed', '--format=csv,noheader,nounits', '-l', '2'], { windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'], ...CHILD_CWD });
   } catch {
     return;
   }
@@ -397,9 +445,9 @@ let procGpu = {}; // 프로세스 번호 -> GPU 사용률 (마지막으로 읽�
 function collectWindows() {
   const doGpu = winRuns++ % 3 === 1; // 두 번째 수집부터 30초마다
   execFile(
-    'powershell.exe',
+    POWERSHELL,
     ['-NoProfile', '-NonInteractive', '-Command', '$doGpu=$' + doGpu + ';$needAdapter=$' + !nvidia + ';' + PS_SCRIPT],
-    { maxBuffer: 16 * 1024 * 1024, windowsHide: true },
+    { maxBuffer: 16 * 1024 * 1024, windowsHide: true, ...CHILD_CWD },
     (err, stdout) => {
       if (err) return;
       let data;

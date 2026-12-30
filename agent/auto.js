@@ -2,6 +2,9 @@
 //
 //   node --require ./auto.js app.js
 //
+// ESM 애플리케이션(app.mjs, "type": "module", import pg from 'pg')도 같은 옵션으로 붙는다. --import 로 붙여도 된다
+// (이때는 주소 형식으로 적는다: node --import ./auto.js app.mjs, 전체 경로면 file:///…/auto.js).
+//
 // 애플리케이션이 뜨기 전에 먼저 올라와서 아래를 가로챈다.
 //   - 들어오는 HTTP 요청          → 트랜잭션 1건
 //   - PostgreSQL 쿼리(pg)          → SQL 구간 (문장, 소요 시간, 행 수, 에러)
@@ -65,6 +68,10 @@ Server.prototype.emit = function (event, req, res) {
   if (event !== 'request') return emit.apply(this, arguments);
   const self = this;
   const args = arguments;
+  // 처리 함수가 바로(동기) 던진 예외는 트랜잭션에 에러로 남긴 뒤, 에이전트가 없을 때와 똑같이 밖으로 다시 던진다.
+  // (삼키면 애플리케이션의 에러 처리가 돌지 않아 로그도 없이 응답이 멈춘다)
+  let ret = true;
+  let thrown = null;
   tracer
     .transaction(`${req.method} ${routeOf(req.url)}`, () =>
       new Promise((resolve, reject) => {
@@ -76,25 +83,146 @@ Server.prototype.emit = function (event, req, res) {
           reject(new Error(`HTTP ${res.statusCode}${cause ? ` · ${cause.err}` : ''}`));
         });
         res.once('close', resolve); // 응답 전에 끊긴 연결
-        emit.apply(self, args);
+        try {
+          ret = emit.apply(self, args);
+        } catch (e) {
+          thrown = [e];
+          reject(e);
+        }
       }),
       req.headers['x-watching-rum'], // 브라우저 에이전트가 붙인 번호
       req.headers.traceparent, // 호출한 쪽 서비스가 붙인 추적 번호
     )
     .catch(() => {});
-  return true;
+  if (thrown) throw thrown[0];
+  return ret;
 };
 }
 
 // ---------- PostgreSQL (pg) ----------
 // 값은 보내지 않는다: 문자열·숫자 상수는 ? 로 바꾸고 문장 모양만 남긴다.
-const shape = (sql) =>
-  String(sql)
-    .replace(/'(?:[^']|'')*'/g, '?')
-    .replace(/(?<![$\w])\d+(\.\d+)?\b/g, '?') // $1 같은 자리 표시는 그대로 둔다
-    .replace(/\s+/g, ' ')
-    .trim()
-    .slice(0, 4000); // 아주 긴 문장만 자른다
+// 정규식 한 줄로는 'O\'Brien'(역슬래시로 따옴표를 적은 값) · 주석 속 따옴표 · $$…$$ 에서 값이 새므로, 앞에서부터 한 글자씩 읽는다.
+// o: DB 마다 다른 문법
+//   bs      역슬래시가 문자열 안에서 다음 글자를 살리는가 (MySQL 기본값)
+//   dq      큰따옴표도 문자열인가 (MySQL). 아니면 이름(식별자)이라 그대로 둔다
+//   my      # 주석, "-- " 뒤에 공백이 있어야 주석
+//   estr    E'…' 는 항상 역슬래시를 쓴다 (PostgreSQL)
+//   dollar  $$…$$ · $tag$…$tag$ 문자열 (PostgreSQL)
+//   br      [이름] 식별자 (SQL Server)
+//   nest    /* 주석 안의 /* 주석 */ */
+const PG = { estr: true, dollar: true, nest: true };
+const MY = { bs: true, dq: true, my: true };
+const MS = { br: true, nest: true };
+const NUM = /(?<![$\w])(?:0x[0-9a-f]+|\d+(?:\.\d+)?(?:e[+-]?\d+)?)\b/gi; // $1 같은 자리 표시는 그대로 둔다
+// 돌려주는 값: out = 값을 가린 문장, open = 끝나지 않은 문자열이 있었거나 문자열 밖에 역슬래시가 남았는가(= 잘못 읽었다), amb = "역슬래시 바로 뒤 따옴표"가 든 첫 문자열의 out 안 위치(없으면 -1)
+function scan(s, o, bs) {
+  const n = s.length;
+  let out = '';
+  let from = 0; // 아직 out 으로 옮기지 않은 일반 구간의 시작
+  let i = 0;
+  let amb = -1;
+  let open = false;
+  const flush = (to, put) => {
+    const seg = s.slice(from, to);
+    if (seg.includes('\\')) open = true; // 문자열 밖의 역슬래시는 SQL 에 없다: 문자열이 끝나는 곳을 잘못 읽은 것이다
+    out += seg.replace(NUM, '?') + put;
+  };
+  while (i < n) {
+    const c = s[i];
+    const d = s[i + 1];
+    // 주석은 뺀다 (요청마다 다른 추적 번호 같은 것이 들어 있어 같은 문장이 따로 묶인다). 힌트(/*+ … */)는 남긴다.
+    if ((c === '-' && d === '-' && (!o.my || i + 2 >= n || /\s/.test(s[i + 2]))) || (c === '#' && o.my)) {
+      let j = s.indexOf('\n', i);
+      if (j < 0) j = n;
+      flush(i, ' ');
+      i = from = j;
+      continue;
+    }
+    if (c === '/' && d === '*') {
+      let j = i + 2;
+      let depth = 1;
+      while (j < n && depth) {
+        if (s[j] === '*' && s[j + 1] === '/') { depth--; j += 2; }
+        else if (o.nest && s[j] === '/' && s[j + 1] === '*') { depth++; j += 2; }
+        else j++;
+      }
+      if (s[i + 2] === '+' && !depth) { i = j; continue; }
+      flush(i, ' ');
+      i = from = j;
+      continue;
+    }
+    // 이름(식별자): 따옴표 안의 숫자나 작은따옴표를 값으로 보지 않게 통째로 넘긴다
+    const close = c === '`' || (c === '"' && !o.dq) ? c : c === '[' && o.br ? ']' : '';
+    if (close) {
+      let j = i + 1;
+      let ok = false;
+      while (j < n) {
+        if (s[j] === close) { if (s[j + 1] === close) { j += 2; continue; } ok = true; j++; break; }
+        j++;
+      }
+      flush(i, '');
+      if (ok) out += s.slice(i, j);
+      else { out += '?'; open = true; j = n; } // 닫히지 않았으면 뒤는 모두 가린다
+      i = from = j;
+      continue;
+    }
+    if (c === '$' && o.dollar && !/[\w$]/.test(s[i - 1] || '')) {
+      const m = /^\$(?:[A-Za-z_\u0080-\uffff][\w\u0080-\uffff]*)?\$/.exec(s.slice(i, i + 70));
+      if (m) {
+        let j = s.indexOf(m[0], i + m[0].length);
+        if (j < 0) { open = true; j = n; } else j += m[0].length;
+        flush(i, '?');
+        i = from = j;
+        continue;
+      }
+    }
+    if (c === "'" || (c === '"' && o.dq)) {
+      // 앞에 붙는 표시도 값의 일부로 본다: E'…' · N'…' · B'…' · X'…' · U&'…'
+      const pm = /(?:^|[^\w$])([enbx]|u&)$/i.exec(s.slice(Math.max(from, i - 3), i));
+      const st = pm ? i - pm[1].length : i;
+      const sure = !!(pm && o.estr && /^e$/i.test(pm[1])); // E'…' 는 역슬래시를 쓰는 것이 확실하다
+      const esc = sure || bs;
+      flush(st, '');
+      let j = i + 1;
+      let ok = false;
+      while (j < n) {
+        const ch = s[j];
+        if (ch === '\\' && esc) {
+          if (!sure && s[j + 1] === c && amb < 0) amb = out.length;
+          j += 2;
+          continue;
+        }
+        if (ch === c) {
+          if (!sure && s[j - 1] === '\\' && j - 1 > i && amb < 0) amb = out.length;
+          if (s[j + 1] === c) { j += 2; continue; } // '' 는 따옴표 한 글자
+          ok = true;
+          j++;
+          break;
+        }
+        j++;
+      }
+      out += '?';
+      if (!ok) { open = true; j = n; } // 닫히지 않았으면 뒤는 모두 가린다
+      i = from = j;
+      continue;
+    }
+    i++;
+  }
+  flush(n, '');
+  return { out, open, amb };
+}
+const shape = (sql, o = PG) => {
+  const s = String(sql).slice(0, 20000);
+  let r = scan(s, o, !!o.bs);
+  if (r.amb >= 0) {
+    // 'C:\' 처럼 역슬래시 바로 뒤에 따옴표가 오면, 그 DB 가 역슬래시를 어떻게 읽느냐(설정에 따라 다르다)에 따라 문자열이 끝나는 곳이 달라진다.
+    // 두 가지로 다 읽어 보고, 한쪽만 말이 되면(따옴표 짝이 맞고 문자열 밖에 역슬래시가 없으면) 그쪽을 쓴다. 가릴 수 없으면 그 문자열부터 뒤를 모두 가린다 (값이 새는 것보다 모양을 잃는 편이 낫다).
+    const alt = scan(s, o, !o.bs);
+    if (r.open && !alt.open) r = alt;
+    else if (r.open === alt.open && r.out !== alt.out) r = { out: r.out.slice(0, r.amb) + '?' };
+  }
+  return r.out.replace(/\s+/g, ' ').trim().slice(0, 4000); // 아주 긴 문장만 자른다
+};
 
 function patchPg(pg) {
   const Client = pg.Client;
@@ -113,6 +241,8 @@ function patchPg(pg) {
     if (cbAt >= 0) {
       // 콜백 방식
       const cb = args[cbAt];
+      let ret;
+      let thrown = null;
       tracer
         .sql(target, shape(text), (rec) =>
           new Promise((resolve, reject) => {
@@ -124,11 +254,13 @@ function patchPg(pg) {
               else resolve();
               cb(err, result);
             };
-            query.apply(this, args);
+            // 드라이버가 바로 던진 예외는 구간에 남기고 호출한 쪽으로 그대로 던진다
+            try { ret = query.apply(this, args); } catch (e) { thrown = [e]; reject(e); }
           }),
         )
         .catch(() => {});
-      return undefined;
+      if (thrown) throw thrown[0];
+      return ret;
     }
     // 프로미스 방식
     return tracer.sql(target, shape(text), async (rec) => {
@@ -167,7 +299,7 @@ function patchPg(pg) {
 
 // ---------- MySQL (mysql2) ----------
 // MySQL 은 큰따옴표 문자열도 쓰므로 그것까지 가린다. 자리 표시(?)는 원래 ? 라서 그대로 남는다.
-const shapeMy = (sql) => shape(String(sql).replace(/"(?:[^"\\]|\\.)*"/g, '?'));
+const shapeMy = (sql) => shape(sql, MY);
 function noteMysql(rec, rows, fields) {
   if (Array.isArray(rows)) {
     rec.rows = rows.length;
@@ -198,6 +330,7 @@ function patchMysql(core) {
       const c = this.config || {};
       const target = `${c.database || 'mysql'}@${c.host || 'localhost'}`;
       let ret;
+      let thrown = null;
       tracer
         .sql(target, shapeMy(text), (rec) =>
           new Promise((resolve, reject) => {
@@ -212,7 +345,9 @@ function patchMysql(core) {
             const at = args.findIndex((a) => typeof a === 'function');
             if (isCmd && typeof sql.onResult === 'function') sql.onResult = wrap(sql.onResult);
             else if (!isCmd && at >= 0) args[at] = wrap(args[at]);
-            ret = orig.apply(this, args);
+            // 드라이버가 바로 던진 예외(예: 바인드 값에 undefined)는 구간에 남기고 호출한 쪽으로 그대로 던진다.
+            // 삼키면 mysql2/promise 의 프로미스가 끝나지 않아 요청이 멈춘다.
+            try { ret = orig.apply(this, args); } catch (e) { thrown = [e]; return reject(e); }
             if ((isCmd && typeof sql.onResult !== 'function') || (!isCmd && at < 0)) {
               // 콜백 없이 이벤트로 받는 방식 (스트림)
               const em = isCmd ? sql : ret;
@@ -228,6 +363,7 @@ function patchMysql(core) {
           }),
         )
         .catch(() => {});
+      if (thrown) throw thrown[0];
       return ret;
     };
   }
@@ -254,7 +390,7 @@ function patchMysql(core) {
   }
 }
 
-// 애플리케이션이 require('pg') · require('mysql2') 하는 순간에 끼어든다
+// 애플리케이션이 pg · mysql2 를 불러오는 순간에 끼어든다 (require 든 import 든). 실제로 끼어드는 곳은 아래 Module._load.
 // ---------- SQL Server (mssql) · Oracle (oracledb) ----------
 // 두 드라이버 모두 "SQL 을 받아 콜백 또는 프로미스로 결과를 주는 메서드" 모양이라 같은 틀로 감싼다.
 function wrapSql(proto, method, o) {
@@ -276,6 +412,8 @@ function wrapSql(proto, method, o) {
     const cbAt = args.findIndex((a) => typeof a === 'function');
     if (cbAt >= 0) {
       const cb = args[cbAt];
+      let ret;
+      let thrown = null;
       tracer
         .sql(target, o.shape(text), (rec) =>
           new Promise((resolve, reject) => {
@@ -285,11 +423,12 @@ function wrapSql(proto, method, o) {
               else resolve();
               cb(err, result, ...more);
             };
-            orig.apply(this, args);
+            try { ret = orig.apply(this, args); } catch (e) { thrown = [e]; reject(e); }
           }),
         )
         .catch(() => {});
-      return undefined;
+      if (thrown) throw thrown[0];
+      return ret;
     }
     return tracer.sql(target, o.shape(text), async (rec) => {
       mark(rec);
@@ -312,7 +451,7 @@ const noteRows = (rec, rows, affected) => {
   } else if (affected != null) rec.rows = affected;
 };
 // SQL Server: @이름 자리 표시는 그대로 두고 값만 가린다
-const shapeMs = (sql) => shape(String(sql).replace(/N'/g, "'"));
+const shapeMs = (sql) => shape(sql, MS);
 function patchMssql(sql) {
   const P = sql.Request && sql.Request.prototype;
   const o = {
@@ -330,7 +469,7 @@ function patchOracle(ora) {
   const P = ora.Connection && ora.Connection.prototype;
   const o = {
     // :1 같은 자리 표시는 그대로 둔다
-    shape: (q) => shape(String(q).replace(/:(\d+)/g, ':b$1')).replace(/:b(\d+)/g, ':$1'),
+    shape: (q) => shape(String(q).replace(/:(\d+)/g, ':b$1'), {}).replace(/:b(\d+)/g, ':$1'),
     sqlOf: (a) => (typeof a[0] === 'string' ? a[0] : a[0] && typeof a[0].statement === 'string' ? a[0].statement : ''),
     targetOf: (c) => `${c.serviceName || c.dbName || 'oracle'}@${c.hostName || c.dbDomain || 'db'}`,
     paramsOf: (c, a) => (Array.isArray(a[1]) ? a[1] : a[1] && typeof a[1] === 'object' ? Object.values(a[1]).map((v) => (v && typeof v === 'object' && 'val' in v ? v.val : v)) : null),
@@ -340,6 +479,9 @@ function patchOracle(ora) {
   wrapSql(P, 'executeMany', o);
 }
 
+// require('pg') 는 이름 그대로 들어오지만, ESM 의 import pg from 'pg' 는 Node 가 파일의 전체 경로
+// (…/node_modules/pg/lib/index.js)로 불러온다. 그래서 이름과 경로 둘 다로 알아본다.
+const PKG = /[\\/]node_modules[\\/](pg|mysql2|mssql|oracledb)[\\/](?!.*[\\/]node_modules[\\/])(.*)$/;
 const load = Module._load;
 let pgDone = false;
 let myDone = false;
@@ -347,7 +489,11 @@ let msDone = false;
 let oraDone = false;
 Module._load = function (request, parent) {
   const exported = load.apply(this, arguments);
-  if (request === 'pg' && !pgDone) {
+  if (typeof request !== 'string' || !exported || (pgDone && myDone && msDone && oraDone)) return exported;
+  const at = path.isAbsolute(request) ? PKG.exec(request) : null; // 경로로 들어온 경우: [, 패키지 이름, 패키지 안의 파일]
+  const pkg = at ? at[1] : '';
+  const obj = typeof exported === 'object' || typeof exported === 'function';
+  if (!pgDone && (request === 'pg' || pkg === 'pg') && obj && exported.Client && exported.Pool) {
     pgDone = true;
     try {
       patchPg(exported);
@@ -355,20 +501,22 @@ Module._load = function (request, parent) {
       console.error(`[watching] pg 연결 실패: ${e.message}`);
     }
   }
-  if ((request === 'mysql2' || request === 'mysql2/promise') && !myDone) {
+  const myFile = pkg === 'mysql2' ? at[2].replace(/\\/g, '/') : '';
+  if (!myDone && (request === 'mysql2' || request === 'mysql2/promise' || request === 'mysql2/promise.js' || myFile === 'index.js' || myFile === 'promise.js')) {
     myDone = true;
     try {
       // promise 방식만 불러 쓰는 애플리케이션도 안쪽에서는 기본 커넥션을 쓰므로, 기본 모듈을 고친다
-      patchMysql(request === 'mysql2' ? exported : load.call(this, 'mysql2', parent, false));
+      const core = request === 'mysql2' || myFile === 'index.js' ? exported : at ? load.call(this, request.slice(0, at.index) + '/node_modules/mysql2', null, false) : load.call(this, 'mysql2', parent, false);
+      patchMysql(core);
     } catch (e) {
       console.error(`[watching] mysql2 연결 실패: ${e.message}`);
     }
   }
-  if (request === 'mssql' && !msDone) {
+  if (!msDone && (request === 'mssql' || pkg === 'mssql') && obj && exported.Request) {
     msDone = true;
     try { patchMssql(exported); } catch (e) { console.error(`[watching] mssql 연결 실패: ${e.message}`); }
   }
-  if (request === 'oracledb' && !oraDone) {
+  if (!oraDone && (request === 'oracledb' || pkg === 'oracledb') && obj && exported.Connection) {
     oraDone = true;
     try { patchOracle(exported); } catch (e) { console.error(`[watching] oracledb 연결 실패: ${e.message}`); }
   }
@@ -435,10 +583,12 @@ for (const [mod, scheme, port] of [[http, 'http:', 80], [https, 'https:', 443]])
     // 수집 서버로 보내는 전송은 기록하지 않는다
     if (!host || COLLECTOR.startsWith(`${scheme}//${host}`)) return request.apply(this, args);
     let req;
+    let thrown = null;
     tracer
       .api(host, `${String(method).toUpperCase()} ${routeOf(pathName)}`, (rec) =>
         new Promise((resolve, reject) => {
-          req = request.apply(this, args);
+          // 잘못된 인자로 바로 던진 예외는 구간에 남기고 호출한 쪽으로 그대로 던진다
+          try { req = request.apply(this, args); } catch (e) { thrown = [e]; return reject(e); }
           try {
             if (!req.getHeader('traceparent')) req.setHeader('traceparent', tracer.traceHeader(rec));
           } catch {}
@@ -457,6 +607,7 @@ for (const [mod, scheme, port] of [[http, 'http:', 80], [https, 'https:', 443]])
         }),
       )
       .catch(() => {});
+    if (thrown) throw thrown[0];
     return req;
   };
   mod.request = traced;
@@ -466,6 +617,9 @@ for (const [mod, scheme, port] of [[http, 'http:', 80], [https, 'https:', 443]])
     return req;
   };
 }
+
+// import { request } from 'node:http' 처럼 이름으로 꺼내 쓰는 ESM 애플리케이션에도 위에서 바꾼 request · get 이 보이게 한다
+try { Module.syncBuiltinESMExports(); } catch { /* 없는 버전이면 넘어간다 */ }
 
 // ---------- 로그 ----------
 // console 로 찍는 줄을 그대로 두면서 수집 서버로도 보낸다. 요청을 처리하다 찍은 줄에는 그 요청 번호가 붙어

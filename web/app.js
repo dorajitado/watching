@@ -79,7 +79,10 @@ const MENU_HINT = {
 };
 
 // ---------- 데이터 ----------
-const D = { targets: new Map(), servers: {}, apps: {}, games: {}, urls: {}, webs: {}, dbs: {}, nets: {}, events: [] };
+// 대상별 보관함은 "물려받은 것이 없는" 객체로 둔다: constructor 같은 이름의 대상이 와도 자바스크립트의 기본 속성과 섞이지 않는다.
+const bare = (o) => Object.assign(Object.create(null), o || {});
+const D = { targets: new Map(), servers: bare(), apps: bare(), games: bare(), urls: bare(), webs: bare(), dbs: bare(), nets: bare(), events: [] };
+const KEEP_MS = 10 * 60 * 1000; // 화면이 들고 있는 최근 기록 (수집 서버의 "최근 10분"과 같다. 그래프는 그중 최근 5분을 그린다)
 const newDb = () => ({ last: null, samples: [] });
 const newWeb = () => ({ stats: [] });
 const STORE = { net: 'nets', server: 'servers', app: 'apps', game: 'games', url: 'urls', web: 'webs', db: 'dbs' };
@@ -1069,7 +1072,7 @@ function renderServer() {
     }
     const cores = sv ? sv.cores : [];
     $('coresPanel').style.display = cores.length ? '' : 'none';
-    $('cores').innerHTML = cores.map((c) => `<div style="height:${Math.max(2, c)}%" title="${c}%"></div>`).join('');
+    $('cores').innerHTML = cores.map((c) => Math.min(100, Math.max(0, Number(c) || 0))).map((c) => `<div style="height:${Math.max(2, c)}%" title="${c}%"></div>`).join('');
   }
   if (showing('server-dash')) renderServerExtra(sv);
   if (showing('server-disk')) {
@@ -2112,6 +2115,8 @@ $('drawer').addEventListener('wheel', (e) => {
   }
   e.preventDefault();
 }, { passive: false });
+// 폼에서 Enter 를 눌러도 화면이 새로 열리지 않게 한다 (버튼으로 처리한다)
+for (const id of ['mailForm', 'userForm', 'pwForm']) if ($(id)) $(id).addEventListener('submit', (e) => e.preventDefault());
 $('summary').addEventListener('mousedown', (e) => {
   const b = e.target.closest('button[data-page]');
   if (b) go(cur.kind, cur.name, b.dataset.page);
@@ -2248,7 +2253,7 @@ $('rangeApply').addEventListener('click', () => {
 
 // 저장소 상태 (전체 현황에 표시)
 let storageInfo = null;
-const loadStorage = () => fetch('/api/storage').then((r) => r.json()).then((d) => { storageInfo = d; }).catch(() => {});
+const loadStorage = () => fetch('/api/storage').then((r) => (r.ok ? r.json() : null)).then((d) => { storageInfo = d && typeof d.size === 'number' ? d : null; }).catch(() => {}); // 일부 대상만 보는 계정은 볼 수 없다 (그때는 – 로 둔다)
 loadStorage();
 setInterval(loadStorage, 10000);
 
@@ -2280,7 +2285,7 @@ function pickInitial() {
 // 스트림
 // ====================================================================
 function prune() {
-  const cut = Date.now() - WINDOW - 5000;
+  const cut = Date.now() - KEEP_MS - 5000;
   for (const s of Object.values(D.servers)) while (s.samples.length && s.samples[0].t < cut) s.samples.shift();
   for (const a of Object.values(D.apps)) {
     while (a.stats.length && a.stats[0].t < cut) a.stats.shift();
@@ -2301,6 +2306,7 @@ function prune() {
 
 // 데이터가 올 때마다 그 대상의 "마지막 수신 시각"을 갱신한다 (목록의 상태 점에 쓰인다)
 function seen(kind, name, extra) {
+  if (typeof name !== 'string' || !name || name in Object.prototype || !STORE[kind]) return;
   const key = `${kind}:${name}`;
   let t = D.targets.get(key);
   const fresh = !t;
@@ -2404,7 +2410,7 @@ function connect() {
   es.onerror = () => setConn(false);
   on('init', (d) => {
     D.targets = new Map(d.targets.map((t) => [`${t.kind}:${t.name}`, t]));
-    D.servers = d.servers; D.apps = d.apps; D.games = d.games; D.urls = d.urls || {}; D.webs = d.webs || {}; D.dbs = d.dbs || {}; D.nets = d.nets || {}; D.events = d.events;
+    D.servers = bare(d.servers); D.apps = bare(d.apps); D.games = bare(d.games); D.urls = bare(d.urls); D.webs = bare(d.webs); D.dbs = bare(d.dbs); D.nets = bare(d.nets); D.events = d.events;
     pickInitial();
   });
   on('target', (t) => seen(t.kind, t.name, t));

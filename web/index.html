@@ -924,7 +924,7 @@
           </div>
           <div style="display:grid;gap:6px">
             <b style="font-size:13px">메일 <span class="note">메일 서버(SMTP)로 직접 보냅니다 · 알림이 몰리면 5초치를 한 통으로 묶습니다</span></b>
-            <form class="search" id="mailForm" onsubmit="return false" autocomplete="off">
+            <form class="search" id="mailForm" autocomplete="off">
               <label style="flex:2;min-width:180px">메일 서버 주소<input class="inp" id="mHost" placeholder="예: smtp.gmail.com"></label>
               <label>포트<input class="inp" id="mPort" type="number" min="1" max="65535" style="width:84px"></label>
               <label>보안 방식<select class="inp" id="mSecure"><option value="starttls">STARTTLS (보통 587)</option><option value="tls">TLS (보통 465)</option><option value="none">암호화 없음 (내부망 전용)</option></select></label>
@@ -979,7 +979,7 @@
       <div class="panel" id="projBox" style="margin-top:10px" hidden></div>
       <div class="panel" id="userAddPanel">
         <h2>계정 추가 <span class="note">관리자 = 설정 변경과 계정 관리 가능 · 보기 전용 = 화면만 볼 수 있음</span></h2>
-        <form class="search" id="userForm" onsubmit="return false" autocomplete="off">
+        <form class="search" id="userForm" autocomplete="off">
           <label style="flex:1;min-width:160px">이름<input class="inp" id="uNewName" maxlength="40" autocomplete="off"></label>
           <label style="flex:1;min-width:160px">비밀번호 <span class="note">8자 이상</span><input class="inp" id="uNewPw" type="password" autocomplete="new-password"></label>
           <label>권한<select class="inp" id="uNewRole"><option value="viewer">보기 전용</option><option value="admin">관리자</option></select></label>
@@ -989,7 +989,7 @@
       </div>
       <div class="panel">
         <h2>내 비밀번호 바꾸기 <span class="note">바꾸면 다른 기기의 로그인은 끊깁니다</span></h2>
-        <form class="search" id="pwForm" onsubmit="return false" autocomplete="off">
+        <form class="search" id="pwForm" autocomplete="off">
           <label style="flex:1;min-width:160px">지금 비밀번호<input class="inp" id="pwCur" type="password" autocomplete="current-password"></label>
           <label style="flex:1;min-width:160px">새 비밀번호 <span class="note">8자 이상</span><input class="inp" id="pwNew" type="password" autocomplete="new-password"></label>
           <label style="flex:1;min-width:160px">새 비밀번호 한 번 더<input class="inp" id="pwNew2" type="password" autocomplete="new-password"></label>

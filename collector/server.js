@@ -60,7 +60,27 @@ if (tlsFiles) {
     tlsInfo = { selfSigned: x.issuer === x.subject, caSha256: require('node:crypto').createHash('sha256').update(tlsFiles.cert).digest('hex') };
   } catch {}
 }
-const isLocal = (req) => ['127.0.0.1', '::1', '::ffff:127.0.0.1'].includes(req.socket.remoteAddress);
+// 같은 PC 에서 직접 온 요청만 "이 PC" 로 본다. 같은 PC 의 프록시(nginx 등)를 거친 요청은 밖에서 온 것일 수 있으므로 키 · 로그인 검사를 건너뛰지 않는다.
+const viaProxy = (req) => !!(req.headers['x-forwarded-for'] || req.headers.forwarded || req.headers['x-real-ip'] || req.headers.via);
+const isLocal = (req) => ['127.0.0.1', '::1', '::ffff:127.0.0.1'].includes(req.socket.remoteAddress) && !viaProxy(req);
+// 화면의 자바스크립트 객체에서 특별한 뜻을 갖는 이름(constructor, __proto__ …)은 대상 이름으로 받지 않는다
+const badName = (n) => typeof n !== 'string' || !n || n in Object.prototype;
+// 에이전트가 보낸 수치 묶음을 믿을 수 있는 모양으로 다듬는다: 글자가 올 자리(strKeys)가 아닌 곳의 글자는 숫자로 바꾸고, 바꿀 수 없으면 버린다.
+// (숫자 자리에 넣은 HTML 이 화면에 그대로 들어가지 않게 한다. soft 면 글자를 남기되 < > 를 지운다.)
+const STR_KEYS = new Set(['type', 'agent', 'os', 'name', 'host', 'release', 'arch', 'cpuModel', 'ips', 'cmds', 'cmd', 'mount', 'fs', 'kernel', 'user', 'model', 'dev', 'id', 'version', 'distro', 'driver', 'kind', 'state', 'vendor', 'runtime', 'gc']);
+function strict(v, soft, okStr, depth = 0) {
+  if (v == null || typeof v === 'boolean') return v;
+  if (typeof v === 'number') return Number.isFinite(v) ? v : null;
+  if (typeof v === 'string') { if (okStr) return v.slice(0, 4000); if (soft) return v.replace(/[<>]/g, '').slice(0, 2000); const n = v.trim() === '' ? NaN : Number(v); return Number.isFinite(n) ? n : null; }
+  if (depth > 6 || typeof v !== 'object') return null;
+  if (Array.isArray(v)) return v.slice(0, 3000).map((x) => strict(x, soft, okStr, depth + 1));
+  const out = {};
+  for (const k of Object.keys(v).slice(0, 3000)) { const kk = k.replace(/[<>"'`&]/g, '').slice(0, 200); if (!kk || kk in Object.prototype) continue; out[kk] = strict(v[k], soft, okStr || STR_KEYS.has(k), depth + 1); }
+  return out;
+}
+// 요청 기록에서 숫자여야 하는 값들
+const NUM_KEYS = ['rows', 'status', 'count', 'n', 'size', 'bytes', 'port', 'pid', 'line', 'col', 'ms', 'cpu', 'depth', 'calls', 'affected', 'retries', 'elapsed', 'start', 'end', 'el', 'off', 'sqlTime', 'sqlCount', 'apiTime'];
+function numKeys(o) { if (o && typeof o === 'object') for (const k of NUM_KEYS) if (o[k] != null && typeof o[k] !== 'number') { const n = Number(o[k]); if (typeof o[k] !== 'object' && Number.isFinite(n)) o[k] = n; else delete o[k]; } return o; }
 // ---------- 프로젝트(고객사 · 팀별 묶음) ----------
 // 기본 프로젝트(project.json 의 키) 말고도 프로젝트를 더 만들 수 있다. 추가 프로젝트의 키는 해시로만 저장하고, 그 키로 들어온 대상에 프로젝트 꼬리표를 붙인다.
 let extraProjects = null; // 저장소가 준비된 뒤에 읽는다
@@ -74,6 +94,9 @@ function projectOfKey(given) {
   return p ? p.id : null;
 }
 function keyOk(req) { return !!projectOfKey(req.headers['x-watching-key']); }
+let ingestKeyed = false; // 프로젝트 키를 달고 온 묶음인가 (같은 PC 의 키 없는 에이전트는 어느 프로젝트의 대상에도 보낼 수 있다)
+// 다른 프로젝트가 이미 쓰는 이름인가 (서로의 데이터가 섞이거나 이름을 빼앗기지 않게)
+const foreign = (kind, name) => { if (!ingestKeyed) return false; const t = targets.get(`${kind}:${name}`); return !!t && (t.project || 'default') !== (ingestProject || 'default'); };
 let ingestProject = null; // 지금 받고 있는 묶음이 어느 프로젝트 키로 왔는지 (touch 가 새 대상에 붙인다)
 let projTags = {}; // '종류:이름' → 프로젝트 (다시 켜도 남게 저장한다)
 let projTagTimer = null;
@@ -109,6 +132,7 @@ function getOr(map, name, make) {
 function touch(kind, name, extra) {
   const key = `${kind}:${name}`;
   let t = targets.get(key);
+  if (badName(name)) return { kind, name, first: 0, last: 0 }; // 등록하지 않는다
   if (!t) {
     t = { kind, name, first: Date.now(), last: 0 };
     targets.set(key, t);
@@ -119,7 +143,6 @@ function touch(kind, name, extra) {
     return t;
   }
   Object.assign(t, extra);
-  if (ingestProject && ingestProject !== 'default' && !t.project) { setProj(t, ingestProject); broadcast('target', t); }
   t.last = Date.now();
   return t;
 }
@@ -144,7 +167,7 @@ function prune() {
 // ---------- 재시작 복구: 디스크에 남은 최근 10분을 메모리로 되살린다 ----------
 {
   const r = storage.loadRecent(Date.now() - RETENTION_MS);
-  for (const t of r.targets) targets.set(`${t.kind}:${t.name}`, { kind: t.kind, name: t.name, first: t.first, last: t.last, os: t.os || undefined, host: t.host || undefined });
+  for (const t of r.targets) if (!badName(t.name)) targets.set(`${t.kind}:${t.name}`, { kind: t.kind, name: t.name, first: t.first, last: t.last, os: t.os || undefined, host: t.host || undefined });
   events.push(...r.events);
   for (const m of r.samples) getOr(servers, m.agent, newServer).samples.push(m);
   for (const st of r.stats) getOr(apps, st.name, newApp).stats.push({ t: st.t, tps: st.tps, avg: st.avg, err: st.err, active: st.active });
@@ -165,7 +188,7 @@ const clients = new Set();
 // ---------- 대상별 권한: 계정의 scope 가 비어 있으면 전체, 아니면 적힌 대상만 ----------
 const scoped = (me) => !!(me && me.role !== 'admin' && me.scope && me.scope.length);
 // scope 에는 대상('app:shop-api'), 종류 전체('server:*'), 프로젝트 전체('project:<id>') 를 적을 수 있다
-const can = (me, kind, name) => { if (!scoped(me)) return true; if (me.scope.includes(`${kind}:${name}`) || me.scope.includes(`${kind}:*`)) return true; const t = targets.get(`${kind}:${name}`); return me.scope.includes(`project:${(t && t.project) || 'default'}`); };
+const can = (me, kind, name) => { if (!scoped(me)) return true; if (me.scope.includes(`${kind}:${name}`) || me.scope.includes(`${kind}:*`)) return true; const t = targets.get(`${kind}:${name}`); return !!t && me.scope.includes(`project:${t.project || 'default'}`); };
 const EVENT_KIND = { server: 'server', procs: 'server', stat: 'app', tx: 'app', active: 'app', topology: 'app', game: 'game', url: 'url', web: 'web', db: 'db', net: 'net' };
 function broadcast(event, data) {
   const msg = `event: ${event}\ndata: ${JSON.stringify(data)}\n\n`;
@@ -447,8 +470,13 @@ function pushEvent(level, title, detail, target) {
 }
 // 상태가 바뀔 때만(발생 ↔ 해소) 이벤트를 남긴다.
 const alertState = new Map();
-// 수집 서버를 켜기 전부터 끊겨 있던 대상은 "이미 알린 것"으로 둔다 (켤 때마다 응답 없음 알림이 다시 쏟아지지 않게). 데이터가 다시 오면 해소로 기록된다.
-for (const t of targets.values()) if (t.kind !== 'url' && t.kind !== 'web' && t.last && Date.now() - t.last > RETENTION_MS) alertState.set(`alive:${t.kind}:${t.name}`, true);
+// 수집 서버가 꺼져 있던 동안의 판단:
+//  · 수집 서버가 꺼지기 전에 이미 끊겨 있던 대상 → "이미 알린 것"으로 둔다 (켤 때마다 같은 알림이 다시 쏟아지지 않게). 데이터가 다시 오면 해소로 기록된다.
+//  · 수집 서버가 꺼질 때까지 살아 있던 대상 → 켠 뒤 정해 둔 시간 안에 돌아오지 않으면 "응답 없음"으로 알린다 (꺼져 있는 사이에 죽은 서버를 놓치지 않게).
+const START_AT = Date.now();
+const aliveUntil = Math.max(Number(storage.getSetting('aliveAt')) || 0, ...[...targets.values()].map((t) => t.last || 0)); // 수집 서버가 마지막으로 살아 있던 때
+for (const t of targets.values()) if (t.kind !== 'url' && t.kind !== 'web' && t.last && aliveUntil - t.last > 60000) alertState.set(`alive:${t.kind}:${t.name}`, true);
+setInterval(() => storage.setSetting('aliveAt', Date.now()), 20000).unref();
 const firing = new Map(); // 지금 이어지고 있는 알림: key → { level, title, detail, target, since, last }
 function setAlert(key, on, level, title, detail, target) {
   if (on && firing.has(key)) { const f = firing.get(key); f.detail = detail; f.level = level; } // 다시 알릴 때 최신 수치를 쓴다
@@ -463,7 +491,8 @@ setInterval(() => {
   const every = (rules.notify.repeat || 0) * 60000;
   if (!every) return;
   const now = Date.now();
-  for (const f of firing.values()) {
+  for (const [k, f] of firing) {
+    if (f.target && f.target.kind && !targets.has(`${f.target.kind}:${f.target.name}`)) { firing.delete(k); alertState.delete(k); continue; } // 지운 대상의 알림은 다시 보내지 않는다
     if (now - f.last < every) continue;
     f.last = now;
     notify({ t: now, level: f.level, title: `${f.title} (${Math.round((now - f.since) / 60000)}분째 계속)`, detail: f.detail, target: f.target, repeat: true });
@@ -506,7 +535,7 @@ const traceRoot = new Map(restoredTraces);
 const autoDiagAt = new Map(); // 대상 → 자동 프로파일을 마지막으로 받은 시각 // 추적 번호 → 그 요청의 번호 (로그 줄을 요청과 잇는 데 쓴다)
 const logs = require('./logs')({ storage, setAlert, txFind: (tok) => (tok.length === 12 ? (txById.has(tok) ? tok : null) : traceRoot.get(tok) || null) });
 const releases = require('./releases')({ storage });
-otelMore = require('./otel-more')({ storage, logs, touch, txOf: otel.txOf });
+otelMore = require('./otel-more')({ storage, logs, touch, skip: (name) => badName(name) || foreign('app', name), txOf: otel.txOf });
 
 // ---------- 데이터베이스 ----------
 const dbmon = require('./dbmon')({ storage, touch, broadcast, setAlert, held, pushEvent, checkCustom });
@@ -718,8 +747,9 @@ setInterval(() => {
   const now = Date.now();
   const sec = Math.floor(now / 1000) - 2;
   for (const [name, app] of apps) {
-    const b = app.buckets.get(sec) || { count: 0, sum: 0, err: 0 };
-    for (const k of app.buckets.keys()) if (k <= sec) app.buckets.delete(k);
+    // 수집 서버가 잠깐 멈췄다 돌아오면 그 사이의 초가 여러 개 밀려 있다. 버리지 않고 이번 초에 합친다.
+    const b = { count: 0, sum: 0, err: 0 };
+    for (const [k, v] of app.buckets) if (k <= sec) { b.count += v.count; b.sum += v.sum; b.err += v.err; app.buckets.delete(k); }
     const stat = {
       t: sec * 1000 + 500,
       tps: b.count,
@@ -737,7 +767,9 @@ setInterval(() => {
   // 연결 끊김 감지
   for (const t of targets.values()) {
     if (t.kind === 'url' || t.kind === 'web') continue; // URL은 수집 서버가 직접 확인하고, 브라우저는 방문자가 없으면 조용한 것이 정상이다
-    const silent = rules.silent.on && now - t.last > rules.silent.value * 1000;
+    if (t.kind === 'app' && t.os === 'otel') continue; // OpenTelemetry 앱은 요청이 있을 때만 보낸다. 조용한 것이 정상이다
+    // 켜기 전부터 끊겨 있던 대상은 그대로 "끊김"으로 두고, 나머지는 켠 시각부터 센다 (켜자마자 한꺼번에 울리지 않게)
+    const silent = rules.silent.on && now - (alertState.get(`alive:${t.kind}:${t.name}`) && t.last < START_AT ? t.last : Math.max(t.last, START_AT)) > rules.silent.value * 1000;
     const tg = { kind: t.kind, name: t.name };
     // 게임은 플레이를 멈추면 끊기는 것이 정상이라 낮은 등급으로 알린다
     if (t.kind === 'game') setAlert(`alive:game:${t.name}`, silent, 'warning', '게임 연결 끊김', `플레이 종료 또는 ${rules.silent.value}초 이상 미수신`, tg);
@@ -822,6 +854,7 @@ function removeUrl(name) {
   urlChecks.delete(name);
   urlFails.delete(name);
   alertState.delete(`url:${name}`);
+  for (const [k, f] of firing) if (f && f.target && f.target.kind === 'url' && f.target.name === name) { firing.delete(k); alertState.delete(k); }
   broadcast('target-gone', { kind: 'url', name });
 }
 
@@ -853,13 +886,34 @@ function cleanTx(x) {
     ...st, t: String(st.t || 'method').slice(0, 20), name: String(st.name == null ? '' : st.name).slice(0, 20000), target: st.target == null ? undefined : String(st.target).slice(0, 200),
     off: Math.max(0, num(st.off)), el: Math.max(0, num(st.el)), err: st.err == null || st.err === false ? null : String(st.err).slice(0, 2000),
   }));
-  return { ...x, id, service: String(x.service == null ? '(이름 없음)' : x.service).slice(0, 300), start: num(x.start, end - elapsed), end, elapsed,
+  for (const st of steps) numKeys(st);
+  return { ...numKeys({ ...x }), id, service: String(x.service == null ? '(이름 없음)' : x.service).slice(0, 300), start: num(x.start, end - elapsed), end, elapsed,
     error: x.error == null || x.error === false ? null : String(x.error).slice(0, 2000), sqlTime: Math.max(0, num(x.sqlTime)), sqlCount: Math.max(0, num(x.sqlCount)), apiTime: Math.max(0, num(x.apiTime)), steps };
 }
 function ingest(msg) {
   const now = Date.now();
   const name = String(msg.agent || '').slice(0, 80);
-  if (!name) return;
+  if (!name || badName(name)) return;
+  if (USAGE_KIND[msg.type] && foreign(USAGE_KIND[msg.type], name)) return;
+  if (msg.type === 'server' || msg.type === 'procs') msg = strict(msg);
+  if (msg.type === 'server') {
+    // 화면이 기대하는 모양을 채운다 (빠진 값이 있어도 화면이 멈추지 않게)
+    const o = (x) => x && typeof x === 'object' && !Array.isArray(x);
+    for (const k of ['cpu', 'memTotal', 'memUsed', 'netRx', 'netTx']) msg[k] = Math.max(0, num(msg[k]));
+    msg.cores = (Array.isArray(msg.cores) ? msg.cores : []).slice(0, 512).map((c) => Math.min(100, Math.max(0, num(c))));
+    msg.disks = (Array.isArray(msg.disks) ? msg.disks : []).filter(o).slice(0, 64).map((d) => ({ ...d, name: String(d.name == null ? d.mount || '' : d.name).slice(0, 200), total: Math.max(0, num(d.total)), used: Math.max(0, num(d.used)) }));
+    msg.gpu = Array.isArray(msg.gpu) ? msg.gpu.filter(o).slice(0, 32).map((g) => ({ ...g, name: String(g.name == null ? 'GPU' : g.name).slice(0, 120), util: Math.min(100, Math.max(0, num(g.util))), memUsed: Math.max(0, num(g.memUsed)), memTotal: Math.max(0, num(g.memTotal)) })) : undefined;
+    msg.info = o(msg.info) ? msg.info : undefined;
+    if (msg.load != null && !Array.isArray(msg.load)) msg.load = null;
+    msg.os = msg.os == null ? undefined : String(msg.os).slice(0, 40);
+  }
+  if (msg.type === 'procs') {
+    const o = (x) => x && typeof x === 'object' && !Array.isArray(x);
+    msg.list = (Array.isArray(msg.list) ? msg.list : []).filter(o).slice(0, 200).map((p) => { const q = { ...p, name: String(p.name == null ? '' : p.name).slice(0, 200), count: Math.max(0, num(p.count, 1)), cpu: Math.max(0, num(p.cpu)), mem: Math.max(0, num(p.mem)) }; for (const k of Object.keys(q)) if (q[k] === null) q[k] = 0; return q; });
+    if (msg.names != null && !o(msg.names)) msg.names = undefined;
+    if (msg.cmds != null) msg.cmds = Array.isArray(msg.cmds) ? msg.cmds.filter((c) => typeof c === 'string').slice(0, 500) : undefined;
+    if (msg.ports != null && !Array.isArray(msg.ports)) msg.ports = undefined;
+  }
   switch (msg.type) {
     case 'server': {
       // 디스크 I/O 는 숫자만 받는다 (디스크별 값은 8개까지)
@@ -882,10 +936,11 @@ function ingest(msg) {
     case 'app': {
       if (Array.isArray(msg.logs) && msg.logs.length) logs.ingest('app', name, msg.logs);
       // 트레이서가 1초마다 보내는 묶음: 종료된 트랜잭션 + 진행 중 목록
-      touch('app', name, msg.host ? { host: String(msg.host).slice(0, 80) } : undefined);
+      touch('app', name, { ...(msg.host ? { host: String(msg.host).slice(0, 80) } : {}), ...(msg.otel ? { os: 'otel' } : {}) });
       if (msg.rel != null) releases.seen(name, msg.rel);
-      if (msg.rtInfo && typeof msg.rtInfo === 'object') rtInfo.set(name, msg.rtInfo);
+      if (msg.rtInfo && typeof msg.rtInfo === 'object') rtInfo.set(name, strict(msg.rtInfo, true));
       if (msg.rt && typeof msg.rt === 'object') {
+        msg.rt = strict(msg.rt);
         const pools = (Array.isArray(msg.pools) ? msg.pools : []).filter((p) => p && typeof p === 'object').slice(0, 20).map((p) => { const o = { name: String(p.name == null ? '' : p.name).slice(0, 80) }; for (const k of Object.keys(p).slice(0, 20)) if (k !== 'name') o[k] = num(p[k]); return o; });
         storage.rt(name, now, msg.rt, pools);
         const r = msg.rt;
@@ -912,7 +967,7 @@ function ingest(msg) {
         addToBucket(app, x);
         points.push(txPoint(x));
       }
-      app.active = { t: now, list: (Array.isArray(msg.active) ? msg.active : []).filter((a) => a && typeof a === 'object').slice(0, 500) };
+      app.active = { t: now, list: (Array.isArray(msg.active) ? msg.active : []).filter((a) => a && typeof a === 'object' && !Array.isArray(a)).slice(0, 500).map((a) => numKeys({ ...a })) };
       if (points.length) broadcast('tx', { agent: name, points });
       broadcast('active', { agent: name, ...app.active });
       break;
@@ -956,6 +1011,9 @@ function ingest(msg) {
 }
 
 // ---------- HTTP ----------
+// 대시보드에서는 이 서버가 준 스크립트 파일만 실행된다. 수집된 값에 섞여 들어온 <script> 나 onerror= 같은 것은 브라우저가 실행하지 않는다.
+// (화면 다시 보기는 녹화된 사이트의 그림 · 글꼴 · 스타일을 불러오므로 그 셋은 밖의 주소도 허용한다.)
+const CSP = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline' http: https:; img-src 'self' data: blob: http: https:; font-src 'self' data: http: https:; media-src 'self' data: blob: http: https:; connect-src 'self'; frame-src 'self' blob: data:; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'self'";
 const MIME = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml', '.webmanifest': 'application/manifest+json' };
 
 function sendJson(res, code, body) {
@@ -1002,8 +1060,9 @@ const handler = (req, res) => {
         const pb = require('./otlp-proto');
         const body = proto ? (what === 'traces' ? pb(raw) : pb[what](raw)) : JSON.parse(raw.toString());
         ingestProject = projectOfKey(req.headers['x-watching-key']) || 'default';
+        ingestKeyed = !!req.headers['x-watching-key'];
         let r;
-        try { r = what === 'traces' ? otel.traces(body) : otelMore[what](body); } finally { ingestProject = null; }
+        try { r = what === 'traces' ? otel.traces(body) : otelMore[what](body); } finally { ingestProject = null; ingestKeyed = false; }
         for (const s of r.services) ops.usage('app', s, Math.round(size / r.services.length));
         if (proto) { res.writeHead(200, { 'content-type': 'application/x-protobuf' }); res.end(); } // 빈 응답 = 모두 받음
         else sendJson(res, 200, { partialSuccess: {} });
@@ -1119,18 +1178,19 @@ const handler = (req, res) => {
   if (url.pathname === '/api/auth/state') return sendJson(res, 200, { setup: auth.empty(), canSetup: local, user: me, tls: !!tlsFiles });
   if (!me && !url.pathname.startsWith('/api/auth/')) {
     if (url.pathname.startsWith('/api/') || url.pathname === '/stream') return sendJson(res, 401, { error: '로그인이 필요합니다' });
-    if (!['/login.html', '/manifest.webmanifest', '/icon.svg'].includes(url.pathname)) {
+    if (!['/login.html', '/login.js', '/manifest.webmanifest', '/icon.svg'].includes(url.pathname)) {
       res.writeHead(302, { location: '/login.html', 'cache-control': 'no-store' });
       return res.end();
     }
   }
   // 일부 대상만 보는 계정: 주소에서 대상을 알아내 허용된 것만 통과시킨다. 전체를 합쳐 보여 주는 화면(보고서 · 사용량 · 이상 탐지)은 막는다.
-  if (scoped(me) && req.method === 'GET') {
+  if (scoped(me)) {
     const q = url.searchParams, p = url.pathname;
     const pm = /^\/api\/(app|web|db|net)\/([^/]+)/.exec(p);
     let tg = null;
     if (pm) tg = { kind: pm[1], name: dec(pm[2]) };
-    else if (p === '/api/history' || p === '/api/logs' || p === '/api/anomaly') tg = { kind: q.get('kind') || '', name: q.get('name') || '' };
+    else if (p === '/api/history') tg = { kind: ['server', 'url', 'web'].includes(q.get('kind')) ? q.get('kind') : 'app', name: q.get('name') || '' }; // 아래 처리와 같은 방식으로 종류를 정한다
+    else if (p === '/api/logs' || p === '/api/anomaly') tg = { kind: q.get('kind') || '', name: q.get('name') || '' };
     else if (['/api/report', '/api/usage', '/api/storage', '/api/custom-rules', '/api/log-rules'].includes(p) || p.startsWith('/api/rum/trace/') || p.startsWith('/api/trace/')) return sendJson(res, 403, { error: '일부 대상만 볼 수 있는 계정에서는 열 수 없는 화면입니다' });
     if (tg && !can(me, tg.kind, tg.name)) return sendJson(res, 403, { error: '이 대상을 볼 권한이 없습니다' });
   }
@@ -1173,7 +1233,16 @@ const handler = (req, res) => {
   if (url.pathname === '/api/usage' && req.method === 'GET') return sendJson(res, 200, ops.usageView(url.searchParams.get('days')));
   if (url.pathname === '/api/logs' && req.method === 'GET') return sendJson(res, 200, logs.search(Object.fromEntries(url.searchParams)));
   if (url.pathname === '/api/log-rules' && req.method === 'GET') return sendJson(res, 200, { rules: logs.rules() });
-  if (url.pathname === '/api/settings' && req.method === 'GET') return sendJson(res, 200, { rules: publicRules(), urls, watches, webhookLast, mailLast });
+  if (url.pathname === '/api/settings' && req.method === 'GET') {
+    if (me.role === 'admin' && !me.api) return sendJson(res, 200, { rules: publicRules(), urls, watches, webhookLast, mailLast });
+    // 관리자가 아닌 계정 · 조회용 API 키: 알림을 보내는 주소(웹훅 · 메일 서버 · 받는 사람)는 가리고, 볼 수 있는 대상의 것만 준다
+    const pr = publicRules(), blank = (o) => Object.fromEntries(Object.entries(o || {}).map(([k, v]) => [k, typeof v === 'string' ? '' : Array.isArray(v) && k !== 'levels' ? [] : v]));
+    pr.webhook = { ...pr.webhook, url: '', hasUrl: !!rules.webhook.url };
+    pr.mail = blank(pr.mail);
+    pr.notify = { ...pr.notify, routes: [] };
+    pr.overrides = Object.fromEntries(Object.entries(pr.overrides || {}).filter(([k]) => { const i = k.indexOf(':'); return can(me, k.slice(0, i), k.slice(i + 1)); }));
+    return sendJson(res, 200, { rules: pr, urls: urls.filter((u) => can(me, 'url', u.name)), watches: watches.filter((w) => can(me, 'server', w.server || w.agent || w.target || '')), webhookLast: null, mailLast: null });
+  }
   if (req.method === 'POST' || req.method === 'DELETE') {
     // 다른 웹사이트가 이 PC의 브라우저를 통해 설정을 바꾸지 못하게 한다
     const origin = req.headers.origin;
@@ -1381,6 +1450,7 @@ const handler = (req, res) => {
       connection: 'keep-alive',
     });
     res.me = me;
+    res.req = req;
     res.write(`event: init\ndata: ${JSON.stringify(snapshot(me))}\n\n`);
     clients.add(res);
     req.on('close', () => clients.delete(res));
@@ -1476,7 +1546,7 @@ const handler = (req, res) => {
   if (!file.startsWith(WEB_DIR + path.sep)) return res.writeHead(403).end();
   fs.readFile(file, (err, data) => {
     if (err) return res.writeHead(404).end('not found');
-    res.writeHead(200, { 'content-type': MIME[path.extname(file)] || 'application/octet-stream' });
+    res.writeHead(200, { 'content-type': MIME[path.extname(file)] || 'application/octet-stream', 'x-content-type-options': 'nosniff', 'referrer-policy': 'same-origin', ...(path.extname(file) === '.html' ? { 'content-security-policy': CSP, 'cache-control': 'no-cache' } : {}) });
     res.end(data);
   });
 };
@@ -1504,6 +1574,20 @@ const safeHandler = (req, res) => {
   }
 };
 const server = tlsFiles ? https.createServer(tlsFiles, safeHandler) : http.createServer(safeHandler);
+// 수집 서버를 실수로 두 번 켠 경우: 두 번째 것이 살아남아 같은 저장 파일을 잠그거나 거짓 알림을 보내지 않게 바로 끝낸다.
+server.on('error', (e) => {
+  console.error(e && e.code === 'EADDRINUSE' ? `수집 서버를 시작할 수 없습니다: ${PORT}번 포트를 다른 프로그램이 쓰고 있습니다 (수집 서버가 이미 켜져 있는지 확인하세요).` : `수집 서버를 시작할 수 없습니다: ${(e && e.message) || e}`);
+  process.exit(1);
+});
+// 열어 둔 화면(실시간 연결)도 5초마다 다시 확인한다: 계정이 지워졌거나 로그아웃됐으면 끊고, 권한이 바뀌었으면 새 권한을 따른다.
+setInterval(() => {
+  for (const res of clients) {
+    if (!res.req) continue;
+    const now = auth.empty() ? null : auth.userOf(res.req) || apiUser(res.req);
+    if (now) res.me = now;
+    else if (res.me) { clients.delete(res); try { res.end(); } catch { } }
+  }
+}, 5000).unref();
 server.listen(PORT, HOST, () => {
   console.log(`수집 서버 실행: ${SCHEME}://localhost:${PORT} (수신 주소 ${HOST}${tlsFiles ? ' · HTTPS' : ''}${auth.empty() ? ' · 계정 없음: 브라우저에서 관리자 계정을 만드세요' : ''})`);
 });

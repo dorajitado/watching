@@ -221,13 +221,19 @@ const api = {
     if (!queue.length) return;
     const batch = queue;
     queue = [];
-    db.exec('BEGIN');
+    // 잘못된 기록 한 건 때문에 같은 묶음의 다른 대상 기록까지 버리지 않는다: 실패한 건만 건너뛴다.
+    // 저장 파일 자체를 쓸 수 없을 때(잠김 등)는 묶음을 되돌리고 다음에 다시 쓴다 (너무 쌓이면 오래된 것부터 버린다).
+    let bad = 0, lastErr = '';
     try {
-      for (const [stmt, args] of batch) stmt.run(...args);
+      db.exec('BEGIN');
+      for (const [stmt, args] of batch) { try { stmt.run(...args); } catch (e) { if (/locked|busy|readonly|disk|full|I\/O/i.test(e.message)) throw e; bad++; lastErr = e.message; } }
       db.exec('COMMIT');
+      if (bad) console.error(`저장할 수 없는 기록 ${bad}건을 건너뜀: ${lastErr}`);
     } catch (e) {
-      db.exec('ROLLBACK');
-      console.error(`저장 실패 (${batch.length}건 버림): ${e.message}`);
+      try { db.exec('ROLLBACK'); } catch { }
+      queue = batch.concat(queue);
+      if (queue.length > 200000) queue = queue.slice(-100000);
+      console.error(`저장 실패 (${batch.length}건을 다음에 다시 씁니다): ${e.message}`);
     }
   },
 
