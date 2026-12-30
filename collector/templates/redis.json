@@ -1,0 +1,39 @@
+{
+  "name": "Redis", "cat": "data", "how": "helper",
+  "desc": "메모리 · 적중률 · 접속 수",
+  "read": "prometheus", "port": 9121, "path": "/metrics",
+  "prep": {
+    "text": "도우미(redis_exporter)를 하나 띄웁니다. 비밀번호가 있으면 -e REDIS_PASSWORD=<비밀번호> 를 넣습니다",
+    "code": "docker run -d --restart unless-stopped -p 9121:9121 oliver006/redis_exporter --redis.addr=redis://<Redis 주소>:6379"
+  },
+  "up": "redis_up",
+  "values": {
+    "used":    { "metric": "redis_memory_used_bytes", "div": 1048576 },
+    "max":     { "metric": "redis_memory_max_bytes", "div": 1048576 },
+    "memPct":  { "pct": ["used", "max"], "title": "메모리 사용률", "unit": "%" },
+    "hit":     { "metric": "redis_keyspace_hits_total", "calc": "rate" },
+    "miss":    { "metric": "redis_keyspace_misses_total", "calc": "rate" },
+    "look":    { "plus": ["hit", "miss"] },
+    "hitPct":  { "pct": ["hit", "look"] },
+    "clients": { "metric": "redis_connected_clients" },
+    "cmds":    { "metric": "redis_commands_processed_total", "calc": "rate" },
+    "evicted": { "metric": "redis_evicted_keys_total", "calc": "recent", "title": "밀려난 값 (최근 5분)", "unit": "개" }
+  },
+  "need": ["used"],
+  "kpis": [
+    { "value": "used", "of": "max", "title": "메모리", "unit": "MB", "note": "한도(maxmemory)가 있으면 함께 나옵니다" },
+    { "value": "hitPct", "title": "적중률", "unit": "%", "note": "찾은 값이 있던 비율" },
+    { "value": "clients", "title": "접속", "unit": "개" },
+    { "value": "cmds", "title": "초당 명령", "unit": "건" }
+  ],
+  "charts": [
+    { "value": "used", "title": "메모리", "unit": "MB" },
+    { "value": "hitPct", "title": "적중률", "unit": "%" },
+    { "value": "clients", "title": "접속", "unit": "개" },
+    { "value": "cmds", "title": "초당 명령", "unit": "건/초" }
+  ],
+  "alerts": [
+    { "id": "mem", "title": "메모리가 거의 참", "value": "memPct", "op": ">", "limit": 90, "for": 60, "level": "serious", "unit": "%" },
+    { "id": "evicted", "title": "값이 밀려나 지워짐", "value": "evicted", "op": ">", "limit": 0, "for": 0, "level": "warning", "unit": "개" }
+  ]
+}

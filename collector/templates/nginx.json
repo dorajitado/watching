@@ -1,0 +1,35 @@
+{
+  "name": "Nginx", "cat": "web", "how": "easy",
+  "desc": "연결 수 · 초당 요청 · 버려진 연결",
+  "read": "nginx-status", "port": 8080, "path": "/stub_status",
+  "prep": {
+    "text": "Nginx 설정에 상태 페이지를 켭니다 (한 번만)",
+    "code": "server {\n  listen 8080;\n  location /stub_status {\n    stub_status;\n    allow <수집 서버 IP>;\n    deny all;\n  }\n}"
+  },
+  "limit": "무료 Nginx 의 상태 페이지에는 응답 코드(404 · 502)와 응답시간이 없습니다. 이 화면으로는 볼 수 없습니다.",
+  "values": {
+    "active":   { "metric": "active" },
+    "req":      { "metric": "requests", "calc": "rate" },
+    "waiting":  { "metric": "waiting" },
+    "accepts":  { "metric": "accepts", "calc": "recent" },
+    "handled":  { "metric": "handled", "calc": "recent" },
+    "dropped":  { "minus": ["accepts", "handled"] }
+  },
+  "need": ["active"],
+  "kpis": [
+    { "value": "active", "title": "지금 연결", "unit": "개" },
+    { "value": "req", "title": "초당 요청", "unit": "건" },
+    { "value": "waiting", "title": "대기 중 연결", "unit": "개", "note": "연결만 유지하고 있는 수" },
+    { "value": "dropped", "title": "버려진 연결", "unit": "개", "note": "받지 못한 연결 (최근 5분)" }
+  ],
+  "charts": [
+    { "value": "active", "title": "지금 연결", "unit": "개" },
+    { "value": "req", "title": "초당 요청", "unit": "건/초" },
+    { "value": "waiting", "title": "대기 중 연결", "unit": "개" },
+    { "value": "dropped", "title": "버려진 연결 (최근 5분)", "unit": "개" }
+  ],
+  "alerts": [
+    { "id": "conn", "title": "연결이 너무 많음", "value": "active", "op": ">", "limit": 800, "for": 30, "level": "warning" },
+    { "id": "dropped", "title": "연결을 버리고 있음", "value": "dropped", "op": ">", "limit": 0, "for": 0, "level": "serious" }
+  ]
+}

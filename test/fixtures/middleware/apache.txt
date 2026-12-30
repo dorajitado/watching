@@ -1,0 +1,37 @@
+127.0.0.1
+ServerVersion: Apache/2.4.72 (Unix)
+ServerMPM: event
+Server Built: Dec 16 2026 02:14:38
+CurrentTime: Wednesday, 30-Dec-2026 04:39:48 
+RestartTime: Wednesday, 30-Dec-2026 04:39:02 
+ParentServerConfigGeneration: 1
+ParentServerMPMGeneration: 0
+ServerUptimeSeconds: 46
+ServerUptime: 46 seconds
+Load1: 0.09
+Load5: 0.20
+Load15: 0.09
+Total Accesses: 186
+Total kBytes: 44
+Total Duration: 58
+CPUUser: .03
+CPUSystem: .06
+CPUChildrenUser: 0
+CPUChildrenSystem: 0
+CPULoad: .195652
+Uptime: 46
+ReqPerSec: 4.04348
+BytesPerSec: 979.478
+BytesPerReq: 242.237
+DurationPerReq: .311828
+BusyWorkers: 1
+GracefulWorkers: 0
+IdleWorkers: 74
+Processes: 3
+Stopping: 0
+ConnsTotal: 0
+ConnsAsyncWaitIO: 0
+ConnsAsyncWriting: 0
+ConnsAsyncKeepAlive: 0
+ConnsAsyncClosing: 0
+Scoreboard: ________________________________________________W__________________________.....................................................................................................................................................................................................................................................................................................................................

@@ -1,0 +1,48 @@
+{
+  "name": "RabbitMQ", "cat": "queue", "how": "easy",
+  "desc": "큐에 쌓인 메시지 · 컨슈머 · 연결 수",
+  "read": "prometheus", "port": 15692, "path": "/metrics",
+  "more": ["/metrics/detailed?family=queue_coarse_metrics&family=queue_consumer_count"],
+  "prep": {
+    "text": "RabbitMQ 서버에서 지표 기능을 켭니다 (3.8 이상에 들어 있습니다)",
+    "code": "rabbitmq-plugins enable rabbitmq_prometheus"
+  },
+  "limit": "이 주소는 기본 설정에서 로그인 없이 열립니다. 15692 포트는 방화벽에서 수집 서버만 접속하게 막아 두세요.",
+  "values": {
+    "ready":     { "metric": "rabbitmq_queue_messages_ready", "zero": true },
+    "unacked":   { "metric": "rabbitmq_queue_messages_unacked", "zero": true },
+    "consumers": { "metric": "rabbitmq_queue_consumers", "zero": true },
+    "conn":      { "metric": "rabbitmq_connections" },
+    "mem":       { "metric": "rabbitmq_process_resident_memory_bytes", "div": 1048576 }
+  },
+  "need": ["conn"],
+  "kpis": [
+    { "value": "ready", "title": "쌓인 메시지", "unit": "개" },
+    { "value": "unacked", "title": "처리 중", "unit": "개", "note": "가져갔지만 아직 안 끝남" },
+    { "value": "consumers", "title": "컨슈머", "unit": "개", "note": "메시지를 받아 가는 프로그램" },
+    { "value": "conn", "title": "연결", "unit": "개" }
+  ],
+  "charts": [
+    { "value": "ready", "title": "쌓인 메시지", "unit": "개" },
+    { "value": "unacked", "title": "처리 중 메시지", "unit": "개" },
+    { "value": "consumers", "title": "컨슈머", "unit": "개" },
+    { "value": "mem", "title": "메모리", "unit": "MB" }
+  ],
+  "table": {
+    "title": "큐 목록", "name": "큐", "by": ["vhost", "queue"], "sort": "ready",
+    "cols": [
+      { "id": "ready", "title": "쌓임", "unit": "개", "metric": "rabbitmq_detailed_queue_messages_ready" },
+      { "id": "unacked", "title": "처리 중", "unit": "개", "metric": "rabbitmq_detailed_queue_messages_unacked" },
+      { "id": "consumers", "title": "컨슈머", "unit": "개", "metric": "rabbitmq_detailed_queue_consumers" }
+    ],
+    "states": [
+      { "if": [["ready", ">", 0], ["consumers", "=", 0]], "text": "컨슈머 없음", "level": "serious" },
+      { "if": [["ready", ">", "@backlog"]], "text": "밀림", "level": "warning" }
+    ],
+    "ok": "정상"
+  },
+  "alerts": [
+    { "id": "backlog", "title": "큐가 밀림", "value": "ready", "op": ">", "limit": 1000, "for": 60, "level": "warning" },
+    { "id": "noconsumer", "title": "컨슈머 없음", "rows": [["ready", ">", 0], ["consumers", "=", 0]], "text": "메시지가 있는데 받아 가는 컨슈머가 없음", "for": 60, "level": "serious" }
+  ]
+}

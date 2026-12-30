@@ -194,6 +194,7 @@ const api = {
       net: [['net_samples', 'name'], ['net_health', 'name'], ['net_traps', 'name']],
       game: [['game_series', 'name'], ['game_items', 'name']],
       url: [['url_checks', 'name']],
+      mw: [['mw_samples', 'name']],
     }[kind] || [];
     let rows = 0;
     db.exec('BEGIN');

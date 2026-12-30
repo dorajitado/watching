@@ -1,0 +1,39 @@
+{
+  "name": "Kafka", "cat": "queue", "how": "helper",
+  "desc": "밀린 메시지(lag) · 브로커 수",
+  "read": "prometheus", "port": 9308, "path": "/metrics",
+  "prep": {
+    "text": "도우미(kafka_exporter)를 하나 띄웁니다. Kafka 에 접속할 수 있는 곳이면 어디든 됩니다",
+    "code": "docker run -d --restart unless-stopped -p 9308:9308 danielqsj/kafka-exporter --kafka.server=<Kafka 주소>:9092"
+  },
+  "values": {
+    "lag":     { "metric": "kafka_consumergroup_lag", "zero": true },
+    "msg":     { "metric": "kafka_topic_partition_current_offset", "where": { "topic": "!__*" }, "calc": "rate" },
+    "brokers": { "metric": "kafka_brokers" },
+    "under":   { "metric": "kafka_topic_partition_under_replicated_partition", "zero": true }
+  },
+  "need": ["brokers"],
+  "kpis": [
+    { "value": "lag", "title": "밀린 메시지", "unit": "개", "note": "모든 그룹 합계" },
+    { "value": "msg", "title": "초당 메시지", "unit": "건" },
+    { "value": "brokers", "title": "브로커", "unit": "대" },
+    { "value": "under", "title": "복제 부족", "unit": "개", "note": "복제본이 모자란 파티션" }
+  ],
+  "charts": [
+    { "value": "lag", "title": "밀린 메시지", "unit": "개" },
+    { "value": "msg", "title": "초당 메시지", "unit": "건/초" },
+    { "value": "brokers", "title": "브로커", "unit": "대" },
+    { "value": "under", "title": "복제 부족 파티션", "unit": "개" }
+  ],
+  "table": {
+    "title": "컨슈머 그룹", "name": "그룹", "by": ["consumergroup"], "sort": "lag",
+    "cols": [{ "id": "lag", "title": "밀림", "unit": "개", "metric": "kafka_consumergroup_lag" }],
+    "states": [{ "if": [["lag", ">", "@lag"]], "text": "밀림", "level": "warning" }],
+    "ok": "정상"
+  },
+  "alerts": [
+    { "id": "lag", "title": "메시지가 밀림", "value": "lag", "op": ">", "limit": 5000, "for": 60, "level": "warning" },
+    { "id": "broker", "title": "브로커가 줄어듦", "value": "brokers", "op": "drop", "for": 0, "level": "critical" },
+    { "id": "under", "title": "복제가 부족함", "value": "under", "op": ">", "limit": 0, "for": 60, "level": "warning" }
+  ]
+}

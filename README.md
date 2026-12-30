@@ -1,6 +1,6 @@
 # Watching
 
-서버 · 애플리케이션 · 브라우저 · URL 을 한 화면에서 지켜보는 실시간 모니터링 도구입니다.
+서버 · 애플리케이션 · 데이터베이스 · 웹서버 · 메시지 큐 · 브라우저 · URL 을 한 화면에서 지켜보는 실시간 모니터링 도구입니다.
 에이전트가 수집 서버로 데이터를 보내고, 브라우저로 대시보드를 봅니다. 추가로 설치할 패키지가 없습니다 (Node.js 22.5 이상).
 
 ## 빨리 시작하기
@@ -19,6 +19,7 @@ node start.js
 
 - [설치 및 서버 모니터링 안내 (PDF)](docs/watching-guide.pdf)
 - 대상별 붙이는 방법: 대시보드의 "＋ 대상 추가"
+- 웹서버 · 메시지 큐 · 캐시 · 컨테이너(미들웨어)와 템플릿 만드는 법: [안내](docs/watching-guide.pdf)의 8장
 - 만든 기능과 남은 기능: 대시보드의 "개발 항목"
 - OpenTelemetry 에이전트: `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT=<수집 서버>/v1/traces`, `OTEL_EXPORTER_OTLP_PROTOCOL=http/json`, `OTEL_EXPORTER_OTLP_HEADERS=x-watching-key=<프로젝트 키>`
 
@@ -36,7 +37,7 @@ node start.js
 ## 테스트
 
 ```
-npm test            # 전체 (약 40초)
+npm test            # 전체 (약 1분)
 npm run test:quick  # 서버를 띄우지 않는 단위 테스트만 (1초)
 ```
 
@@ -53,6 +54,9 @@ npm run test:quick  # 서버를 띄우지 않는 단위 테스트만 (1초)
 | `agent.test.js` | SQL 값 가리기, 에이전트가 붙은 앱의 예외 전달, ESM 앱, 서버 에이전트 |
 | `java-agent.test.js` | Java 에이전트의 외부 호출 추적 (send · sendAsync · OkHttp). JDK 가 없으면 건너뜀 |
 | `collector-upkeep.test.js` | 알림 재전송, 알림 잠시 끄기, 다시 켠 뒤의 "해소", 상태 확인 주소, 살아 있다는 신호, 백업, 알림 기록 조회, 시계 차이 · 늦은 기록, URL 내용 · 느림 확인 |
+| `mw-templates.test.js` | 지표 글자 읽기와 계산, 기본 템플릿 전부를 제품별 가짜 페이지로 |
+| `mw-alerts.test.js` | 미들웨어 알림: 지속 시간, 사라진 것, 줄어든 것 (시계를 흉내 냄) |
+| `middleware.test.js` | 추가 → 값 → 알림 → 해소, 권한, 직접 만든 템플릿, 재시작 뒤 유지 |
 
 ## 수집 서버의 구성
 
@@ -64,6 +68,8 @@ npm run test:quick  # 서버를 띄우지 않는 단위 테스트만 (1초)
 | `ingest.js` | 에이전트가 보낸 데이터 받기 |
 | `alerts.js`, `rules.js`, `mailer.js` | 알림 판단, 알림 기준, 웹훅 · 메일 보내기 |
 | `urlmon.js` | URL 모니터링 |
+| `mwmon.js`, `prom.js` | 미들웨어(웹서버 · 메시지 큐 · 캐시 · 컨테이너): 상태 주소를 읽고 저장하고 알림 판단 / 지표 글자를 읽어 값으로 계산 |
+| `templates.js`, `templates/*.json` | 제품별 템플릿 읽기와 검사 / 제품마다 파일 하나. 직접 만든 것은 `collector/data/templates/` 에 넣는다 |
 | `http-access.js` | 로그인과 권한 검사 (한 곳에서만 한다) |
 | `http-agent.js`, `http-read.js`, `http-admin.js` | 에이전트용 주소, 조회 API, 설정을 바꾸는 API |
 | `upkeep.js`, `backup-worker.js` | 수집 서버 자신을 돌보는 일: 상태 확인 주소(`/health`), 살아 있다는 신호, 백업, 인증서 만료 확인 |

@@ -44,7 +44,7 @@ function mergeRules(saved, keepPass) {
     for (const r of (Array.isArray(saved.notify.routes) ? saved.notify.routes : []).slice(0, 30)) {
       if (!r || typeof r !== 'object') continue;
       const target = oneLine(r.target, 120), to = mailAddrs(oneLine(r.to, 400)).join(', ');
-      if (/^(server|net|app|db|web|url|game):.+/.test(target) && to) out.notify.routes.push({ target, to, only: !!r.only });
+      if (/^(server|net|app|db|web|url|mw|game):.+/.test(target) && to) out.notify.routes.push({ target, to, only: !!r.only });
     }
   }
   if (saved.webhook) {

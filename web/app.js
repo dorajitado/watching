@@ -24,7 +24,8 @@ const HIST = {
 const rangeQuery = () => { if (FIXED) return `from=${FIXED.from}&to=${FIXED.to}`; const to = Date.now(); return `from=${to - (RANGE || 600000)}&to=${to}`; };
 const fmtStamp = (t) => { const d = new Date(t); return RANGE >= 86400000 || FIXED ? `${d.getMonth() + 1}/${d.getDate()} ${fmtTime(t).slice(0, 5)}` : fmtTime(t); };
 
-const KIND = { net: '네트워크 장비', server: '서버', app: '애플리케이션', db: '데이터베이스', web: '브라우저', game: '게임', url: 'URL' };
+const KIND = { net: '네트워크 장비', server: '서버', app: '애플리케이션', db: '데이터베이스', mw: '미들웨어', web: '브라우저', game: '게임', url: 'URL' };
+const KIND_ORDER = ['server', 'net', 'app', 'db', 'mw', 'web', 'url', 'game']; // 화면에 늘어놓는 순서
 // 대상 종류별 전용 메뉴
 const MENUS = {
   app: [['dash', '한눈에 보기'], ['tx', '요청 찾기'], ['stats', '통계'], ['err', '에러'], ['map', '호출 관계도'], ['logs', '로그'], ['runtime', '런타임 · 진단'], ['rel', '배포 비교']],
@@ -33,6 +34,7 @@ const MENUS = {
   url: [['dash', '한눈에 보기']],
   db: [['dash', '한눈에 보기'], ['sessions', '세션 · 락'], ['slow', '느린 쿼리']],
   net: [['dash', '한눈에 보기']],
+  mw: [['dash', '대시보드'], ['rules', '알림 기준'], ['conf', '연결 설정'], ['file', '템플릿']],
   web: [['dash', '한눈에 보기'], ['visits', '방문'], ['paths', '이동 경로'], ['pages', '페이지'], ['ajax', '서버 호출'], ['errors', '화면 에러'], ['releases', '배포 버전'], ['settings', '설정']],
 };
 // 메뉴마다 "여기서 무엇을 보는가" 한 줄
@@ -60,6 +62,12 @@ const MENU_HINT = {
     log: '에러 로그 — 게임에서 난 예외와 주요 사건입니다.',
   },
   net: { dash: '장비가 응답하는지 → 통신량 추이 → 포트별 상태 순서로 읽습니다. 켜져 있던 포트가 내려가면 맨 위에 나옵니다.' },
+  mw: {
+    dash: '수집 서버가 이 프로그램의 상태 페이지를 주기적으로 읽어 보여 줍니다. 위쪽 숫자가 정상이면 아래는 보지 않아도 됩니다.',
+    rules: '알림 기준 — 어느 수치를 넘으면 알릴지 정합니다. 처음 값은 템플릿이 정해 둔 것입니다.',
+    conf: '연결 설정 — 읽을 주소와 읽는 간격을 바꿉니다.',
+    file: '템플릿 — 이 화면을 만든 파일입니다. 새 프로그램은 이런 파일을 하나 더 넣으면 목록에 나타납니다.',
+  },
   url: { dash: '수집 서버가 이 주소를 주기적으로 열어 보고, 응답했는지와 걸린 시간을 기록합니다.' },
   db: {
     dash: '지금 상태 → 추이 → 복제 → 테이블 · 인덱스 순서로 읽습니다. 접속 수가 한도에 가깝거나 락 대기가 있으면 위쪽에 먼저 나옵니다.',
@@ -81,11 +89,12 @@ const MENU_HINT = {
 // ---------- 데이터 ----------
 // 대상별 보관함은 "물려받은 것이 없는" 객체로 둔다: constructor 같은 이름의 대상이 와도 자바스크립트의 기본 속성과 섞이지 않는다.
 const bare = (o) => Object.assign(Object.create(null), o || {});
-const D = { targets: new Map(), servers: bare(), apps: bare(), games: bare(), urls: bare(), webs: bare(), dbs: bare(), nets: bare(), events: [] };
+const D = { targets: new Map(), servers: bare(), apps: bare(), games: bare(), urls: bare(), webs: bare(), dbs: bare(), nets: bare(), mws: bare(), events: [] };
 const KEEP_MS = 10 * 60 * 1000; // 화면이 들고 있는 최근 기록 (수집 서버의 "최근 10분"과 같다. 그래프는 그중 최근 5분을 그린다)
 const newDb = () => ({ last: null, samples: [] });
 const newWeb = () => ({ stats: [] });
-const STORE = { net: 'nets', server: 'servers', app: 'apps', game: 'games', url: 'urls', web: 'webs', db: 'dbs' };
+const STORE = { net: 'nets', server: 'servers', app: 'apps', game: 'games', url: 'urls', web: 'webs', db: 'dbs', mw: 'mws' };
+const newMw = () => ({ tpl: '', product: '', url: '', kpis: [], line: null, last: null, spark: [], firing: [] });
 const newUrl = () => ({ url: '', checks: [] });
 // 알림 기준 (알림 설정 화면에서 정한 값). 화면의 정상·주의·문제 판정에도 같은 기준을 쓴다.
 let RULES = null;
@@ -109,8 +118,8 @@ const ruleText = (g, k, unit) => { const v = rule(g, k); return Number.isFinite(
 const newServer = () => ({ samples: [], procs: { list: [] } });
 const newApp = () => ({ tx: [], stats: [], active: { list: [] }, topology: [] });
 const newGame = () => ({ series: [], frames: [], spikes: [], logs: [], spans: [], notes: [] });
-const EMPTY = { net: newDb(), server: newServer(), app: newApp(), game: newGame(), url: newUrl(), web: newWeb(), db: newDb() };
-const MAKE = { net: () => newDb(), server: () => newServer(), app: () => newApp(), game: () => newGame(), url: () => newUrl(), web: () => newWeb(), db: () => newDb() };
+const EMPTY = { mw: newMw(), net: newDb(), server: newServer(), app: newApp(), game: newGame(), url: newUrl(), web: newWeb(), db: newDb() };
+const MAKE = { mw: () => newMw(), net: () => newDb(), server: () => newServer(), app: () => newApp(), game: () => newGame(), url: () => newUrl(), web: () => newWeb(), db: () => newDb() };
 const bucket = (kind, name) => (D[STORE[kind]][name] = D[STORE[kind]][name] || MAKE[kind]());
 
 // 지금 보고 있는 것: {kind, name, page}. kind 는 server·app·game 또는 events·add·none
@@ -164,7 +173,7 @@ const kpiTiles = (tiles) =>
     .map(([t, v, u, s, lv]) => `<div class="panel kpi${lv && lv !== 'ok' ? ' lv-' + lv : ''}"><h2>${esc(t)}${lv ? `<span class="st ${lv}">${LV[lv][0]} ${LV[lv][1]}</span>` : ''}</h2><div class="v${String(v).length > 8 ? ' long' : ''}">${esc(v)}<small>${esc(u)}</small></div><div class="s" title="${esc(s)}">${esc(s)}</div></div>`)
     .join('');
 const over = (v, limit, lv = 'warning') => (v >= limit ? lv : 'ok');
-const alive = (t) => !!t && (t.kind === 'web' ? true : t.kind === 'url' ? ((D.urls[t.name] || EMPTY.url).checks.at(-1) || {}).ok === true : Date.now() - t.last < 15000);
+const alive = (t) => !!t && (t.kind === 'web' ? true : t.kind === 'mw' ? !!((D.mws[t.name] || EMPTY.mw).last || {}).ok : t.kind === 'url' ? ((D.urls[t.name] || EMPTY.url).checks.at(-1) || {}).ok === true : Date.now() - t.last < 15000);
 
 // ---------- 툴팁 ----------
 const tip = $('tip');
@@ -1408,9 +1417,11 @@ $('events').addEventListener('mousedown', (e) => {
 });
 
 let project = null;
-let addKind = 'server';
+let addKind = ''; // 고른 종류 (비어 있으면 설치 안내를 펼치지 않는다)
 function renderAdd() {
   if (!showing('add')) return;
+  if (window.renderCatalog) window.renderCatalog(); // 미들웨어 제품 목록 (mw-view.js)
+  $('addGuide').hidden = !addKind;
   document.querySelectorAll('button[data-add]').forEach((b) => b.setAttribute('aria-pressed', b.dataset.add === addKind));
   const p = project || { port: 7700, key: '(수집 서버에서 읽는 중)', external: false };
   const url = `${p.tls ? 'https' : 'http'}://<수집 서버 주소>:${p.port}`;
@@ -1491,7 +1502,7 @@ function renderAdd() {
     `<label>들어 있어야 할 글자 <span class="note">선택</span><input class="inp" id="urlExpect" maxlength="200" placeholder="예: 로그인"></label>` +
     `<button class="btn primary" type="submit">추가</button><span class="msg" id="urlMsg"></span></form>` +
     `<p class="note">응답 코드가 400 이상이거나 8초 안에 응답이 없으면 실패로 기록합니다. "들어 있어야 할 글자"를 적으면 응답에 그 글자가 없을 때도 실패로 봅니다 (정상 코드로 뜨는 "점검 중" 페이지를 잡아냅니다). 느림 기준보다 오래 걸리면 "느림"으로 알립니다. https 주소는 인증서 만료일도 함께 지켜봅니다.</p>`;
-  $('addGuide').innerHTML = guides[addKind];
+  $('addGuide').innerHTML = guides[addKind] || '';
   const form = $('urlForm');
   if (form) form.addEventListener('submit', async (e) => {
     e.preventDefault();
@@ -1507,7 +1518,7 @@ function renderAdd() {
 $('addKinds').addEventListener('click', (e) => {
   const b = e.target.closest('button[data-add]');
   if (!b) return;
-  addKind = b.dataset.add;
+  addKind = addKind === b.dataset.add ? '' : b.dataset.add; // 한 번 더 누르면 접는다
   renderAdd();
 });
 fetch('/api/project').then((r) => r.json()).then((p) => { project = p; renderAdd(); }).catch(() => {});
@@ -1599,6 +1610,13 @@ function healthRaw(t) {
     if (s.load > 0 && s.load >= rule('web', 'load')) add('warning', `페이지 로딩이 느림 (평균 ${fmtMs(s.load)}, 기준 ${fmtMs(rule('web', 'load'))})`, 'pages');
     return out;
   }
+  if (t.kind === 'mw') {
+    const b = D.mws[t.name] || EMPTY.mw, s = b.last;
+    if (!s) return { level: 'idle', reasons: ['첫 확인을 기다리는 중'], page: 'dash' };
+    if (!s.ok) { add(b.firing.some((f) => f.id === 'down') || Date.now() - (s.okAt || 0) > 30000 ? 'critical' : 'warning', `읽지 못함 — ${s.error}`); return out; }
+    for (const f of b.firing) add(f.level === 'critical' ? 'critical' : 'warning', f.detail ? `${f.title} — ${f.detail}` : f.title);
+    return out;
+  }
   if (t.kind === 'net' && alive(t)) {
     const s = (D.nets[t.name] || EMPTY.net).last;
     if (!s) return out;
@@ -1654,6 +1672,11 @@ function healthRaw(t) {
 }
 // 지금 수치를 한 문장으로
 function describe(t) {
+  if (t.kind === 'mw') {
+    const b = D.mws[t.name] || EMPTY.mw, s = b.last;
+    if (!s) return '';
+    return s.ok ? `${b.kpis.map((k) => `${k.title} ${mwText(k, s.values)}`).join(' · ')}` : `마지막으로 읽은 때 ${s.okAt ? fmtTime(s.okAt) : '없음'} · ${b.url}`;
+  }
   if (t.kind === 'net') {
     const s = (D.nets[t.name] || EMPTY.net).last;
     if (!s) return '';
@@ -1692,6 +1715,15 @@ function describe(t) {
   const s = g.series.at(-1);
   return s ? `FPS ${s.fps.toFixed(0)} · 현재 씬 ${s.scene} · 최근 1분 끊김 ${g.spikes.filter((p) => p.t >= Date.now() - 60000).length}회` : '';
 }
+// 미들웨어의 값 하나를 글자로: 단위 · "A / B" · 낱말(정상·주의·위험) · 걸린 시간
+const mwNum = (v) => (v == null ? '–' : Math.abs(v) >= 100 || Number.isInteger(v) ? Math.round(v).toLocaleString('ko-KR') : v.toFixed(Math.abs(v) >= 10 ? 1 : 2).replace(/\.?0+$/, ''));
+function mwText(k, values, bare) {
+  const v = values[k.value], of = k.of ? values[k.of] : null;
+  if (v == null) return '–';
+  if (k.words) return k.words[v] || mwNum(v);
+  if (k.fmt === 'dur') return fmtDur(v);
+  return `${mwNum(v)}${of ? ` / ${mwNum(of)}` : ''}${bare ? '' : k.unit || ''}`;
+}
 // 작은 추이 선 (최근 5분)
 function spark(values) {
   const v = values.slice(-90);
@@ -1721,6 +1753,10 @@ function targetCard(t, h) {
     const s = w.stats.at(-1);
     if (s) nums = [['화면 연 횟수 (1분)', `${s.pv}번`], ['서버 호출 평균', s.ajax ? fmtMs(s.ajaxAvg) : '–'], ['화면 에러 (1분)', `${s.err}건`]];
     line = w.stats.filter((x) => x.t >= since).map((x) => x.pv); what = '화면을 연 횟수'; sub = s ? `지금 접속 ${s.users}곳` : '';
+  } else if (t.kind === 'mw') {
+    const b = D.mws[t.name] || EMPTY.mw;
+    if (b.last && b.last.ok) nums = b.kpis.slice(0, 3).map((k) => [k.title, mwText({ ...k, of: null }, b.last.values)]); // 카드는 좁아서 "A / B" 의 A 만
+    line = b.spark; what = b.line ? b.line.title : ''; sub = `${b.product} · ${t.host || ''}`;
   } else if (t.kind === 'net') {
     const b = D.nets[t.name] || EMPTY.net;
     const s = b.last;
@@ -1744,7 +1780,7 @@ function targetCard(t, h) {
   }
   const why = h.reasons.length ? `<div class="cw c-${h.level === 'off' ? 'critical' : h.level}" title="${esc(h.reasons.join(' · '))}">${esc(h.reasons.join(' · '))}</div>` : `<div class="cw" title="${esc(sub)}">${esc(sub) || '&nbsp;'}</div>`;
   return `<div class="card ${h.level === 'off' ? 'critical' : h.level}" data-go="${t.kind}/${esc(t.name)}" role="button" tabindex="0"><div class="ct"><b>${esc(t.name)}</b>${badge(h)}</div>${why}${
-    nums.length ? `<div class="cn">${nums.map(([k, v]) => `<div><span>${k}</span><b>${esc(v)}</b></div>`).join('')}</div><div>${spark(line)}<div class="note">${what} · 최근 5분</div></div>` : '<div class="note">표시할 수치가 아직 없습니다</div>'
+    nums.length ? `<div class="cn">${nums.map(([k, v]) => `<div><span>${esc(k)}</span><b>${esc(v)}</b></div>`).join('')}</div><div>${spark(line)}<div class="note">${esc(what)} · 최근 5분</div></div>` : '<div class="note">표시할 수치가 아직 없습니다</div>'
   }</div>`;
 }
 
@@ -1767,14 +1803,14 @@ function renderHome() {
           .map(([t, h]) => `<div data-go="${t.kind}/${esc(t.name)}">${badge(h)}<b>${esc(t.name)}</b><span class="note">${KIND[t.kind]}</span><span>${esc(h.reasons.join(' · '))}</span><span class="go">보러 가기 →</span></div>`)
           .join('')}</div></div></div>`;
   // ② 대상별 카드
-  $('hCards').innerHTML = ['server', 'net', 'app', 'db', 'web', 'url', 'game']
+  $('hCards').innerHTML = KIND_ORDER
     .map((k) => {
       const list = hs.filter(([t]) => t.kind === k);
       return list.length ? `<div class="sect">${KIND[k]} <span class="note">${list.length}개 · 카드를 누르면 자세히 봅니다</span></div><div class="cards">${list.map(([t, h]) => targetCard(t, h)).join('')}</div>` : '';
     })
     .join('');
   $('hInfo').innerHTML = [
-    ['지켜보는 대상', `서버 ${of('server').length} · 애플리케이션 ${of('app').length} · DB ${of('db').length} · 브라우저 ${of('web').length} · URL ${of('url').length} · 게임 ${of('game').length}`],
+    ['지켜보는 대상', `서버 ${of('server').length} · 애플리케이션 ${of('app').length} · DB ${of('db').length} · 미들웨어 ${of('mw').length} · 브라우저 ${of('web').length} · URL ${of('url').length} · 게임 ${of('game').length}`],
     ['최근 5분 알림', `${ev5.length}건`],
     ['저장된 데이터', storageInfo ? fmtBytes(storageInfo.size) : '–'],
     ['보관 기간', storageInfo ? `지표 ${storageInfo.keepDays}일 (5분 평균은 ${storageInfo.keepLongDays}일) · 요청 기록 ${storageInfo.keepTxHours}시간` : '–'],
@@ -2014,7 +2050,7 @@ async function loadAlertSettings() {
 // 대상별 받는 사람
 let ROUTES = [];
 function routeTargets() {
-  const kinds = ['server', 'net', 'app', 'db', 'web', 'url', 'game'].filter((k) => KIND[k]);
+  const kinds = KIND_ORDER;
   const list = [];
   for (const k of kinds) {
     const ts = [...D.targets.values()].filter((t) => t.kind === k);
@@ -2074,9 +2110,9 @@ function renderSide() {
   // 프로젝트가 둘 이상일 때만 목록 맨 위에 고르는 칸이 나온다
   const projPick = projs.length > 1 ? `<label class="note" style="display:block;padding:2px 8px 8px">프로젝트<select class="inp" id="projSel" style="width:100%;margin-top:3px"><option value="">전체</option>${projs.map((p) => `<option value="${esc(p.id)}" ${window.PROJECT === p.id ? 'selected' : ''}>${esc(p.name)}</option>`).join('')}</select></label>` : '';
   let html = projPick + `<button data-go="home/" aria-current="${cur.kind === 'home'}"><span class="nm">전체 현황</span></button><button data-go="boards/" aria-current="${cur.kind === 'boards'}"><span class="nm">내 대시보드</span></button><button data-go="report/" aria-current="${cur.kind === 'report'}"><span class="nm">보고서</span></button>`;
-  for (const kind of ['server', 'net', 'app', 'db', 'web', 'url', 'game']) {
+  for (const kind of KIND_ORDER) {
     const list = items.filter((t) => t.kind === kind).sort((a, b) => a.name.localeCompare(b.name));
-    if (!list.length && (kind === 'game' || kind === 'url' || kind === 'web' || kind === 'db' || kind === 'net')) continue; // 없는 종류는 자리를 차지하지 않는다
+    if (!list.length && kind !== 'server' && kind !== 'app') continue; // 없는 종류는 자리를 차지하지 않는다
     html += `<h3>${KIND[kind]} ${list.length ? `<span class="note">${list.length}</span>` : ''}</h3>`;
     html += list.length
       ? list.map((t) => {
@@ -2112,7 +2148,7 @@ const PAGE_TITLE = { api: 'API 연동', boards: '내 대시보드', report: '보
 const PAGE_DESC = {
   events: '알림 기준을 넘은 순간(발생)과 정상으로 돌아온 순간(해소)이 시간순으로 남습니다.',
   alerts: '어느 수치를 넘으면 문제로 볼지 정합니다. 여기서 정한 기준이 화면의 정상 · 주의 · 문제 표시에도 그대로 쓰입니다.',
-  add: '지켜볼 대상을 추가합니다. 종류를 고르면 그 종류의 설치 방법이 아래에 나옵니다.',
+  add: '지켜볼 대상을 추가합니다. 고르면 준비할 것과 추가하는 방법이 나옵니다.',
   roadmap: '상용 제품이 제공하는 기능과 지금 만들어진 기능을 나란히 놓고 봅니다.',
 };
 const NEXT = { sessions: '세션 · 락 보기', watch: '감시 목록 보기', err: '에러 원인 보기', tx: '느린 요청 찾기', proc: '어떤 프로그램인지 보기', disk: '디스크 보기', spike: '끊긴 위치 보기', errors: '화면 에러 보기', ajax: '서버 호출 보기', pages: '느린 페이지 보기' };
@@ -2143,7 +2179,7 @@ $('titleState').addEventListener('click', async (e) => {
   if (!e.target.closest('button[data-deltarget]')) return;
   const kind = cur.kind, name = cur.name, t = D.targets.get(`${kind}:${name}`);
   if (!t) return;
-  const live = kind !== 'url' && kind !== 'web' && alive(t);
+  const live = kind !== 'url' && kind !== 'web' && kind !== 'mw' && alive(t);
   const ok = await askConfirm(
     `"${name}" (${KIND[kind] || kind})을(를) 목록에서 빼고, 지금까지 쌓인 기록을 모두 지웁니다. 지운 기록은 되돌릴 수 없습니다.` +
       (live ? '\n\n이 대상은 지금도 데이터를 보내고 있습니다. 에이전트(또는 스크립트)를 먼저 끄지 않으면 곧 새 대상으로 다시 나타납니다.' : kind === 'web' ? '\n\n사이트에 스크립트가 남아 있으면 다음 방문 때 다시 나타납니다.' : ''),
@@ -2216,6 +2252,8 @@ function go(kind, name, page) {
   if (id === 'app-stats' || id === 'app-err') loadStats();
   if (id === 'app-dash') { $('aTop').innerHTML = ''; loadDashTop(); }
   if (cur.kind === 'web' && typeof loadWeb === 'function') loadWeb(true);
+  if (cur.kind === 'mw' && window.loadMw) window.loadMw(true);
+  if (id === 'add' && window.openCatalog) window.openCatalog();
   renderPage();
   redraw();
 }
@@ -2383,6 +2421,7 @@ async function loadMe() {
   // 일부 대상만 보는 계정에는 전체를 합친 화면의 메뉴를 숨긴다
   if (ME.scope && ME.scope.length) for (const g of ['report/', 'usage/', 'audit/', 'system/', 'api/']) { const b = document.querySelector(`[data-go="${g}"]`); if (b) b.hidden = true; }
   renderSide();
+  if (cur.kind === 'mw' && window.loadMw) window.loadMw(true); // 주소로 바로 연 화면은 누구인지 알기 전에 그려졌을 수 있다
 }
 // ---------- 계정별로 볼 수 있는 대상 고르기 ----------
 let USERS = [];
@@ -2461,7 +2500,7 @@ function connect() {
   es.onerror = () => setConn(false);
   on('init', (d) => {
     D.targets = new Map(d.targets.map((t) => [`${t.kind}:${t.name}`, t]));
-    D.servers = bare(d.servers); D.apps = bare(d.apps); D.games = bare(d.games); D.urls = bare(d.urls); D.webs = bare(d.webs); D.dbs = bare(d.dbs); D.nets = bare(d.nets); D.events = d.events; D.mute = d.mute || null; if (window.renderMute) window.renderMute();
+    D.servers = bare(d.servers); D.apps = bare(d.apps); D.games = bare(d.games); D.urls = bare(d.urls); D.webs = bare(d.webs); D.dbs = bare(d.dbs); D.nets = bare(d.nets); D.mws = bare(d.mws); D.events = d.events; D.mute = d.mute || null; if (window.renderMute) window.renderMute();
     pickInitial();
   });
   on('target', (t) => seen(t.kind, t.name, t));
@@ -2486,6 +2525,15 @@ function connect() {
   on('url', (c) => { seen('url', c.agent); const u = bucket('url', c.agent); u.url = c.url; u.interval = c.interval; u.slowMs = c.slowMs || 0; u.expect = c.expect || ''; if (c.certUntil) u.certUntil = c.certUntil; u.checks.push(c); if (isCur('url', c.agent)) renderUrl(); });
   on('web', (d) => { seen('web', d.agent); bucket('web', d.agent).stats.push(d); });
   on('net', (d) => { seen('net', d.agent, { host: d.host }); const b = bucket('net', d.agent); b.last = d; b.samples.push(d); if (b.samples.length > 120) b.samples.shift(); });
+  on('mw', (d) => {
+    if (d.ok) seen('mw', d.agent);
+    const b = bucket('mw', d.agent);
+    b.last = d; b.firing = d.firing;
+    const v = d.ok && b.line ? d.values[b.line.value] : null;
+    if (v != null) { b.spark.push(v); while (b.spark.length > Math.max(5, Math.ceil(300 / (b.interval || 10)))) b.spark.shift(); }
+    if (isCur('mw', d.agent) && window.liveMw) window.liveMw(d);
+  });
+  on('mw-conf', (d) => { const b = bucket('mw', d.agent); if (b.url && b.url !== d.url) b.spark = []; Object.assign(b, d); });
   on('db', (d) => { seen('db', d.agent, { engine: d.engine }); const b = bucket('db', d.agent); b.last = d; b.samples.push(d); if (b.samples.length > 120) b.samples.shift(); });
   on('target-gone', (t) => { D.targets.delete(`${t.kind}:${t.name}`); delete D[STORE[t.kind]][t.name]; if (isCur(t.kind, t.name)) go('home', ''); else renderSide(); });
   on('event', (e) => { D.events.push(e); renderEvents(); if (window.watchingNotify) window.watchingNotify(e); });

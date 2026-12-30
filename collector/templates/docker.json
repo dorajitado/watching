@@ -1,0 +1,51 @@
+{
+  "name": "Docker 컨테이너", "cat": "cont", "how": "helper",
+  "desc": "컨테이너별 CPU · 메모리 · 재시작",
+  "read": "prometheus", "port": 8080, "path": "/metrics",
+  "prep": {
+    "text": "컨테이너가 도는 서버에 도우미(cAdvisor)를 하나 띄웁니다",
+    "code": "docker run -d --restart unless-stopped --name cadvisor -p 8080:8080 -v /:/rootfs:ro -v /var/run:/var/run:ro -v /sys:/sys:ro -v /var/lib/docker/:/var/lib/docker:ro gcr.io/cadvisor/cadvisor:latest"
+  },
+  "limit": "리눅스 서버용입니다. 윈도우 · 맥의 Docker Desktop 에서는 컨테이너 이름이 나오지 않을 수 있습니다.",
+  "values": {
+    "cores":   { "metric": "machine_cpu_cores" },
+    "cpuUsed": { "metric": "container_cpu_usage_seconds_total", "where": { "name": "!" }, "calc": "rate" },
+    "cpu":     { "pct": ["cpuUsed", "cores"] },
+    "mem":     { "metric": "container_memory_working_set_bytes", "where": { "name": "!" }, "div": 1073741824 },
+    "running": { "metric": "container_last_seen", "where": { "name": "!" }, "agg": "count" },
+    "restarts": { "rows": [["restarts", ">", 0]] }
+  },
+  "need": ["running"],
+  "kpis": [
+    { "value": "running", "title": "실행 중", "unit": "개" },
+    { "value": "cpu", "title": "CPU 합계", "unit": "%", "note": "이 서버의 CPU 전체 중" },
+    { "value": "mem", "title": "메모리 합계", "unit": "GB" },
+    { "value": "restarts", "title": "다시 시작한 컨테이너", "unit": "개", "note": "최근 5분" }
+  ],
+  "charts": [
+    { "value": "cpu", "title": "CPU 합계", "unit": "%" },
+    { "value": "mem", "title": "메모리 합계", "unit": "GB" },
+    { "value": "running", "title": "실행 중", "unit": "개" },
+    { "value": "restarts", "title": "다시 시작한 컨테이너 (최근 5분)", "unit": "개" }
+  ],
+  "table": {
+    "title": "컨테이너", "name": "이름", "by": ["name"], "sort": "cpu",
+    "cols": [
+      { "id": "cpu", "title": "CPU (코어 1개 = 100%)", "unit": "%", "metric": "container_cpu_usage_seconds_total", "where": { "name": "!" }, "calc": "rate", "mul": 100 },
+      { "id": "mem", "title": "메모리", "unit": "MB", "metric": "container_memory_working_set_bytes", "where": { "name": "!" }, "div": 1048576 },
+      { "id": "max", "title": "메모리 한도", "unit": "MB", "metric": "container_spec_memory_limit_bytes", "where": { "name": "!" }, "div": 1048576, "hide": true },
+      { "id": "memPct", "title": "한도 대비", "unit": "%", "pct": ["mem", "max"] },
+      { "id": "restarts", "title": "다시 시작 (5분)", "unit": "번", "metric": "container_cpu_usage_seconds_total", "where": { "name": "!" }, "calc": "resets" }
+    ],
+    "states": [
+      { "if": [["restarts", ">", 0]], "text": "다시 시작함", "level": "warning" },
+      { "if": [["memPct", ">", 90]], "text": "메모리 거의 참", "level": "warning" }
+    ],
+    "ok": "실행 중"
+  },
+  "alerts": [
+    { "id": "restart", "title": "컨테이너가 다시 시작됨", "rows": [["restarts", ">", 0]], "text": "최근 5분 안에 다시 시작함", "for": 0, "level": "warning" },
+    { "id": "gone", "title": "컨테이너가 사라짐", "gone": true, "for": 30, "level": "serious" },
+    { "id": "mem", "title": "메모리가 거의 참", "rows": [["memPct", ">", 90]], "text": "메모리 한도의 90% 를 넘음", "for": 60, "level": "warning" }
+  ]
+}

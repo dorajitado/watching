@@ -1,0 +1,51 @@
+{
+  "name": "HAProxy", "cat": "web", "how": "easy",
+  "desc": "뒤쪽 서버 상태 · 세션 · 5xx 응답",
+  "read": "prometheus", "port": 8404, "path": "/metrics",
+  "prep": {
+    "text": "HAProxy 설정에 지표 주소를 엽니다",
+    "code": "frontend metrics\n  bind :8404\n  mode http\n  http-request use-service prometheus-exporter if { path /metrics }"
+  },
+  "limit": "HAProxy 2.4 이상이고, Prometheus 기능을 넣어 만든 것이어야 합니다. haproxy -vv 결과에 prometheus-exporter 가 있으면 됩니다.",
+  "values": {
+    "sess":  { "metric": "haproxy_frontend_current_sessions" },
+    "req":   { "metric": "haproxy_frontend_http_requests_total", "calc": "rate" },
+    "e5":    { "metric": "haproxy_backend_http_responses_total", "where": { "code": "5xx" }, "calc": "rate" },
+    "resp":  { "metric": "haproxy_backend_http_responses_total", "calc": "rate" },
+    "e5Pct": { "pct": ["e5", "resp"] },
+    "dead":  { "rows": [["down", "=", 1]] },
+    "live":  { "rows": [["up", "=", 1]] },
+    "all":   { "rows": [] }
+  },
+  "need": ["sess"],
+  "kpis": [
+    { "value": "sess", "title": "지금 세션", "unit": "개" },
+    { "value": "req", "title": "초당 요청", "unit": "건" },
+    { "value": "e5Pct", "title": "5xx 응답", "unit": "%", "note": "뒤쪽 서버가 준 응답 중" },
+    { "value": "dead", "of": "all", "title": "죽은 서버", "unit": "대", "note": "뒤쪽 서버" }
+  ],
+  "charts": [
+    { "value": "sess", "title": "지금 세션", "unit": "개" },
+    { "value": "req", "title": "초당 요청", "unit": "건/초" },
+    { "value": "e5Pct", "title": "5xx 응답 비율", "unit": "%" },
+    { "value": "live", "title": "살아 있는 서버", "unit": "대" }
+  ],
+  "table": {
+    "title": "뒤쪽 서버", "name": "이름", "by": ["proxy", "server"], "sort": "sess",
+    "cols": [
+      { "id": "up", "metric": "haproxy_server_status", "where": { "state": "UP" }, "hide": true },
+      { "id": "down", "metric": "haproxy_server_status", "where": { "state": "DOWN" }, "hide": true },
+      { "id": "maint", "metric": "haproxy_server_status", "where": { "state": ["MAINT", "DRAIN", "NOLB"] }, "hide": true },
+      { "id": "sess", "title": "세션", "unit": "개", "metric": "haproxy_server_current_sessions" }
+    ],
+    "states": [
+      { "if": [["down", "=", 1]], "text": "죽음", "level": "critical" },
+      { "if": [["maint", "=", 1]], "text": "점검 중", "level": "idle" }
+    ],
+    "ok": "정상"
+  },
+  "alerts": [
+    { "id": "dead", "title": "뒤쪽 서버가 죽음", "rows": [["down", "=", 1]], "text": "서버 상태가 DOWN", "for": 0, "level": "critical" },
+    { "id": "e5", "title": "5xx 급증", "value": "e5Pct", "op": ">", "limit": 5, "for": 30, "level": "serious" }
+  ]
+}

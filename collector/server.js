@@ -1,13 +1,14 @@
 // 수집 서버: 에이전트가 보낸 데이터를 "대상"별로 메모리에 보관하고,
 // 대시보드에 SSE로 실시간 전달하며, 임계치 기반 이벤트를 만든다.
 //
-// 대상(target)은 모니터링하는 것 하나를 뜻한다. 종류는 세 가지이고,
-// 에이전트가 처음 데이터를 보내는 순간 자동으로 등록된다.
+// 대상(target)은 모니터링하는 것 하나를 뜻한다.
+// 에이전트가 있는 종류는 처음 데이터를 보내는 순간 자동으로 등록되고, URL 과 미들웨어는 화면에서 등록한다.
 //   server : 서버 에이전트가 설치된 서버 한 대
 //   app    : 트레이서가 붙은 애플리케이션 하나
 //   game   : 모니터링 스크립트가 들어간 게임 클라이언트 하나
 //   web    : 브라우저 스크립트(browser.js)를 넣은 웹사이트 하나
 //   url    : 수집 서버가 주기적으로 열어 보는 주소 하나
+//   mw     : 수집 서버가 상태 페이지를 읽는 미들웨어 하나 (Nginx · RabbitMQ · Redis 등)
 //
 // 이 파일은 시작점이다: 모듈을 만들어 서로 잇고, 주기 작업과 HTTP 서버를 켠다. 실제 일은 아래 파일들이 한다.
 //   config.js       포트 · 프로젝트 키 · HTTPS 같은 시작 설정
@@ -15,6 +16,7 @@
 //   core.js         대상 목록 · 최근 데이터 · 권한 · 실시간 연결
 //   alerts.js       알림 판단과 전송                      mailer.js  웹훅 · 메일 보내기
 //   ingest.js       에이전트 데이터 수신                  urlmon.js  URL 모니터링
+//   mwmon.js        미들웨어 모니터링                    templates.js · templates/  제품별 템플릿
 //   http-access.js  로그인 · 권한 검사                    http-agent.js  에이전트가 쓰는 주소
 //   http-read.js    조회 API                              http-admin.js  설정을 바꾸는 API
 const http = require('node:http');
@@ -94,9 +96,10 @@ setInterval(() => rum.tick(), 5000);
 require('./ingest')(S);
 require('./urlmon')(S);
 require('./upkeep')(S);
+require('./mwmon')(S);
 
 // 대상 지우기: 목록에서 빼고 그 대상의 기록을 모두 지운다. 에이전트가 아직 데이터를 보내고 있으면 다음 데이터가 올 때 새 대상으로 다시 생긴다.
-const DROP_KINDS = ['server', 'app', 'web', 'db', 'net', 'game', 'url'];
+const DROP_KINDS = ['server', 'app', 'web', 'db', 'net', 'game', 'url', 'mw'];
 S.removeTarget = function removeTarget(kind, name) {
   const key = `${kind}:${name}`;
   if (!DROP_KINDS.includes(kind) || !targets.has(key)) return null;
@@ -110,6 +113,7 @@ S.removeTarget = function removeTarget(kind, name) {
   if (kind === 'web') { rum.drop(name); if (S.webFunnels && S.webFunnels[name]) { delete S.webFunnels[name]; storage.setSetting('webFunnels', S.webFunnels); } }
   if (kind === 'db') dbmon.drop(name);
   if (kind === 'net') netmon.drop(name);
+  if (kind === 'mw') S.removeMw(name);
   for (const [k, f] of firing) if (f && f.target && f.target.kind === kind && f.target.name === name) { firing.delete(k); alertState.delete(k); }
   for (const k of [...heldSince.keys()]) if (String(k).includes(key)) heldSince.delete(k);
   if (S.projTags && S.projTags[key]) { delete S.projTags[key]; storage.setSetting('targetProjects', S.projTags); }

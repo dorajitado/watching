@@ -7,7 +7,7 @@ const LEVEL = {
   ok: { label: '해소', icon: '✓', color: '#178a34', tint: '#e8f6ec' },
 };
 const ORDER = ['critical', 'serious', 'warning', 'ok'];
-const KIND = { server: '서버', app: '애플리케이션', game: '게임', url: 'URL' };
+const KIND = { server: '서버', net: '네트워크 장비', app: '애플리케이션', db: '데이터베이스', web: '브라우저', url: 'URL', mw: '미들웨어', game: '게임' };
 const FONT = "-apple-system,'Segoe UI','Malgun Gothic','Apple SD Gothic Neo',sans-serif";
 const esc = (v) => String(v == null ? '' : v).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]);
 const lv = (ev) => LEVEL[ev.level] || LEVEL.warning;

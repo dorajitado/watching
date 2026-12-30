@@ -5,7 +5,7 @@ module.exports = function createReadRoutes(S) {
   const { PORT, project, HOST, tlsFiles, SCHEME, tlsInfo, RETENTION_MS, storage, auth, targets, servers, apps, games, txById, urlChecks, events, clients, scoped, can, txPoint, publicRules, anomaly, otel, otelMore, report, ops, logs, releases, dbmon, netmon, sourcemaps, funnelsOf, geo, TRUST_PROXY, rum, customState, topology, rtInfo, sendJson, PASS } = S;
 
   function snapshot(me) {
-    const out = { now: Date.now(), mute: S.muteState(), targets: [...targets.values()], events, servers: {}, apps: {}, games: {}, urls: {}, webs: rum.snapshot(), dbs: dbmon.snapshot(), nets: netmon.snapshot() };
+    const out = { now: Date.now(), mute: S.muteState(), targets: [...targets.values()], events, servers: {}, apps: {}, games: {}, urls: {}, webs: rum.snapshot(), dbs: dbmon.snapshot(), nets: netmon.snapshot(), mws: S.mwmon.snapshot() };
     for (const u of S.urls) out.urls[u.name] = { url: u.url, interval: u.interval, slowMs: u.slow || 0, expect: u.expect || '', checks: urlChecks.get(u.name) || [] };
     for (const [n, s] of servers) out.servers[n] = s;
     for (const [n, a] of apps) out.apps[n] = { tx: a.tx.map(txPoint), stats: a.stats, active: a.active, topology: topology(n, a) };
@@ -13,7 +13,7 @@ module.exports = function createReadRoutes(S) {
     if (scoped(me)) {
       out.targets = out.targets.filter((t) => can(me, t.kind, t.name));
       out.events = out.events.filter((e) => e.target && can(me, e.target.kind, e.target.name));
-      for (const [k, kind] of [['servers', 'server'], ['apps', 'app'], ['games', 'game'], ['urls', 'url'], ['webs', 'web'], ['dbs', 'db'], ['nets', 'net']]) {
+      for (const [k, kind] of [['servers', 'server'], ['apps', 'app'], ['games', 'game'], ['urls', 'url'], ['webs', 'web'], ['dbs', 'db'], ['nets', 'net'], ['mws', 'mw']]) {
         const o = out[k] || {};
         out[k] = Object.fromEntries(Object.entries(o).filter(([n]) => can(me, kind, n)));
       }
@@ -54,6 +54,13 @@ module.exports = function createReadRoutes(S) {
     if (url.pathname.startsWith('/api/net/') && req.method === 'GET') {
       const to = Number(url.searchParams.get('to')) || Date.now();
       return sendJson(res, 200, netmon.view(dec(url.pathname.slice(9)), Number(url.searchParams.get('from')) || to - 1800000, to));
+    }
+    // 미들웨어: 추가할 수 있는 제품 목록, 대상 하나의 기록과 설정
+    if (url.pathname === '/api/mw-templates' && req.method === 'GET') return sendJson(res, 200, S.mwmon.catalog(!me || me.role === 'admin'));
+    if (url.pathname.startsWith('/api/mw/') && req.method === 'GET') {
+      const to = Number(url.searchParams.get('to')) || Date.now();
+      const v = S.mwmon.view(dec(url.pathname.slice(8)), Number(url.searchParams.get('from')) || to - 1800000, to);
+      return v ? sendJson(res, 200, v) : sendJson(res, 404, { error: '없는 대상입니다' });
     }
     if (url.pathname === '/api/report' && req.method === 'GET') {
       const to = Number(url.searchParams.get('to')) || Date.now();

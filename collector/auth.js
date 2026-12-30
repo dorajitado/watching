@@ -24,7 +24,7 @@ module.exports = function createAuth(storage, opt = {}) {
   const same = (a, b) => a.length === b.length && crypto.timingSafeEqual(Buffer.from(a), Buffer.from(b));
   const find = (name) => users.find((u) => u.name.toLowerCase() === String(name || '').toLowerCase());
   // 볼 수 있는 대상(scope): ['app:shop-api', 'server:*'] 처럼 적는다. 비어 있으면 전체. 관리자는 항상 전체.
-  const cleanScope = (v) => [...new Set((Array.isArray(v) ? v : []).map((x) => String(x)).filter((x) => /^(server|net|app|db|web|url|game|project):.{1,120}$/.test(x)))].slice(0, 200);
+  const cleanScope = (v) => [...new Set((Array.isArray(v) ? v : []).map((x) => String(x)).filter((x) => /^(server|net|app|db|web|url|mw|game|project):.{1,120}$/.test(x)))].slice(0, 200);
   const scopeOf = (u) => (u.role === 'admin' ? [] : cleanScope(u.scope));
   const pub = (u) => ({ name: u.name, role: u.role, created: u.created, scope: scopeOf(u) });
   const admins = () => users.filter((u) => u.role === 'admin').length;

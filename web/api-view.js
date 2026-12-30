@@ -10,7 +10,7 @@
   const enc = encodeURIComponent;
   // [무엇을, 주소, 설명] — 예시는 지금 있는 대상 이름으로 채운다
   function endpoints() {
-    const app = first('app'), sv = first('server'), db = first('db'), web = first('web'), net = first('net'), url = first('url');
+    const app = first('app'), sv = first('server'), db = first('db'), web = first('web'), net = first('net'), url = first('url'), mw = first('mw');
     const list = [];
     if (sv) list.push(['서버 지표', `/api/history?kind=server&name=${enc(sv)}`, 'CPU · 메모리 · 네트워크 등 시간순 값. from, to (밀리초 시각)로 기간을 정합니다. 안 주면 최근 값.']);
     if (app) list.push(['애플리케이션 처리량 · 응답시간', `/api/history?kind=app&name=${enc(app)}`, '1초 단위의 초당 요청(tps) · 평균 응답(avg) · 에러(err).']);
@@ -21,6 +21,7 @@
     if (web) list.push(['브라우저(사이트) 요약', `/api/web/${enc(web)}/summary`, '방문 수 · 로딩 시간 · 화면 에러 · 서버 호출.']);
     if (url) list.push(['URL 응답시간', `/api/history?kind=url&name=${enc(url)}`, '확인할 때마다의 응답시간과 성공 여부.']);
     if (net) list.push(['네트워크 장비', `/api/net/${enc(net)}`, '포트별 연결 상태와 통신량.']);
+    if (mw) list.push(['미들웨어', `/api/mw/${enc(mw)}`, '웹서버 · 메시지 큐 · 캐시의 지금 값(last)과 시간순 값(points). from, to (밀리초 시각)로 기간을 정합니다.']);
     list.push(['보고서', '/api/report', '기간 요약(요청 수 · 응답 · 에러율 · 자원 · 알림). from, to 를 안 주면 최근 24시간.']);
     list.push(['사용량', '/api/usage?days=30', '대상별로 받은 데이터 양.']);
     return list;

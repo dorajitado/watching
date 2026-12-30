@@ -16,7 +16,7 @@
     const gb = total / 1073741824;
     const p = d.price;
     const hasPrice = Object.values(p).some((v) => v > 0);
-    const cost = ['server', 'net', 'app', 'db', 'web', 'game'].reduce((a, k) => a + (byKind[k] || 0) * (p[k] || 0), 0) + gb * (p.gb || 0);
+    const cost = ['server', 'net', 'app', 'db', 'mw', 'web', 'game'].reduce((a, k) => a + (byKind[k] || 0) * (p[k] || 0), 0) + gb * (p.gb || 0);
     const peak = Math.max(1, ...d.daily.map((x) => x.bytes));
     const editing = el.querySelector('.usPrice') && el.contains(document.activeElement);
     if (editing) return; // 단가를 적는 중에는 화면을 갈아엎지 않는다
@@ -35,9 +35,9 @@
       '<div class="note" style="margin-top:6px">브라우저 모니터링이 보낸 데이터와 URL 확인은 여기에 포함되지 않습니다.</div></div>' +
       '<div class="panel usPrice" style="margin-top:10px"><h2>요금 계산 <span class="note">단가를 넣으면 위 사용량으로 예상 요금을 계산합니다 (0 = 계산 안 함)</span></h2>' +
       '<div style="display:flex;gap:14px;flex-wrap:wrap;align-items:flex-end">' +
-      [['server', '서버 1대'], ['net', '네트워크 장비 1대'], ['app', '애플리케이션 1개'], ['db', '데이터베이스 1개'], ['web', '브라우저(사이트) 1개'], ['game', '게임 1개'], ['gb', '데이터 1GB']].map(([k, label]) => `<label class="note">${label}<br><input class="inp" data-price="${k}" type="number" min="0" step="100" value="${p[k] || 0}" style="width:130px" ${admin() ? '' : 'disabled'}> 원</label>`).join('') +
+      [['server', '서버 1대'], ['net', '네트워크 장비 1대'], ['app', '애플리케이션 1개'], ['db', '데이터베이스 1개'], ['mw', '미들웨어 1개'], ['web', '브라우저(사이트) 1개'], ['game', '게임 1개'], ['gb', '데이터 1GB']].map(([k, label]) => `<label class="note">${label}<br><input class="inp" data-price="${k}" type="number" min="0" step="100" value="${p[k] || 0}" style="width:130px" ${admin() ? '' : 'disabled'}> 원</label>`).join('') +
       (admin() ? '<button class="chip" data-saveprice="1">단가 저장</button>' : '<span class="note">보기 전용 계정은 바꿀 수 없습니다</span>') + '<span class="note usMsg"></span></div>' +
-      (hasPrice ? `<table class="rules" style="margin-top:10px"><tbody>${[['server', '서버'], ['net', '네트워크 장비'], ['app', '애플리케이션'], ['db', '데이터베이스'], ['web', '브라우저'], ['game', '게임']].filter(([k]) => p[k] > 0).map(([k, label]) => `<tr><td>${label}</td><td>${byKind[k] || 0}개 × ${won(p[k])}</td><td><b>${won((byKind[k] || 0) * p[k])}</b></td></tr>`).join('')}${p.gb > 0 ? `<tr><td>데이터</td><td>${gb.toFixed(3)} GB × ${won(p.gb)}</td><td><b>${won(gb * p.gb)}</b></td></tr>` : ''}<tr><td><b>합계</b></td><td>최근 ${d.days}일</td><td><b>${won(cost)}</b></td></tr></tbody></table>` : '') + '</div>';
+      (hasPrice ? `<table class="rules" style="margin-top:10px"><tbody>${[['server', '서버'], ['net', '네트워크 장비'], ['app', '애플리케이션'], ['db', '데이터베이스'], ['mw', '미들웨어'], ['web', '브라우저'], ['game', '게임']].filter(([k]) => p[k] > 0).map(([k, label]) => `<tr><td>${label}</td><td>${byKind[k] || 0}개 × ${won(p[k])}</td><td><b>${won((byKind[k] || 0) * p[k])}</b></td></tr>`).join('')}${p.gb > 0 ? `<tr><td>데이터</td><td>${gb.toFixed(3)} GB × ${won(p.gb)}</td><td><b>${won(gb * p.gb)}</b></td></tr>` : ''}<tr><td><b>합계</b></td><td>최근 ${d.days}일</td><td><b>${won(cost)}</b></td></tr></tbody></table>` : '') + '</div>';
   }
 
   async function loadAudit() {

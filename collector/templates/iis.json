@@ -1,0 +1,46 @@
+{
+  "name": "IIS", "cat": "web", "how": "helper",
+  "desc": "연결 · 요청 · 500 에러 · 앱 풀 상태",
+  "read": "prometheus", "port": 9182, "path": "/metrics",
+  "prep": {
+    "text": "윈도우 서버에 도우미(windows_exporter)를 설치합니다. 설치 파일은 github.com/prometheus-community/windows_exporter 의 Releases 에 있습니다",
+    "code": "msiexec /i <받은 파일>.msi ENABLED_COLLECTORS=iis"
+  },
+  "limit": "에러 비율은 500 만 셉니다. 윈도우 로그인을 쓰는 사이트는 정상일 때도 401 이 계속 나기 때문입니다.",
+  "values": {
+    "conn":   { "metric": "windows_iis_current_connections" },
+    "req":    { "metric": "windows_iis_requests_total", "calc": "rate" },
+    "err":    { "metric": "windows_iis_worker_request_errors_total", "where": { "status_code": "500" }, "calc": "rate" },
+    "resp":   { "metric": ["windows_iis_worker_responses_total", "windows_iis_worker_requests_total"], "calc": "rate" },
+    "errPct": { "pct": ["err", "resp"] },
+    "recv":   { "metric": "windows_iis_received_bytes_total", "calc": "rate", "div": 1024 },
+    "stopped": { "rows": [["run", "=", 0]] },
+    "pools":  { "rows": [] }
+  },
+  "need": ["conn"],
+  "kpis": [
+    { "value": "conn", "title": "지금 연결", "unit": "개" },
+    { "value": "req", "title": "초당 요청", "unit": "건" },
+    { "value": "errPct", "title": "500 에러", "unit": "%", "note": "응답 중 500 의 비율" },
+    { "value": "stopped", "of": "pools", "title": "멈춘 앱 풀", "unit": "개" }
+  ],
+  "charts": [
+    { "value": "conn", "title": "지금 연결", "unit": "개" },
+    { "value": "req", "title": "초당 요청", "unit": "건/초" },
+    { "value": "errPct", "title": "500 에러 비율", "unit": "%" },
+    { "value": "recv", "title": "받은 양", "unit": "KB/초" }
+  ],
+  "table": {
+    "title": "앱 풀", "name": "이름", "by": ["app"], "sort": "req",
+    "cols": [
+      { "id": "run", "metric": "windows_iis_current_application_pool_state", "where": { "state": "Running" }, "hide": true },
+      { "id": "req", "title": "초당 요청", "unit": "건", "metric": "windows_iis_worker_requests_total", "calc": "rate", "zero": true }
+    ],
+    "states": [{ "if": [["run", "=", 0]], "text": "멈춤", "level": "critical" }],
+    "ok": "실행 중"
+  },
+  "alerts": [
+    { "id": "pool", "title": "앱 풀이 멈춤", "rows": [["run", "=", 0]], "text": "앱 풀 상태가 실행 중이 아님", "for": 0, "level": "critical" },
+    { "id": "err", "title": "500 에러 급증", "value": "errPct", "op": ">", "limit": 5, "for": 30, "level": "serious" }
+  ]
+}

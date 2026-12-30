@@ -54,6 +54,8 @@ module.exports = function createOps({ storage }) {
     '/api/mail-test': () => ['시험 메일 보내기', ''],
     '/api/webhook-test': () => ['시험 웹훅 보내기', ''],
     '/api/urls': (b) => ['URL 대상 추가', `${b.name} · ${b.url}`],
+    '/api/mw': (b) => [b.edit ? '미들웨어 설정 변경' : '미들웨어 추가', `${clean(b.name, 40)}${b.url ? ' · ' + clean(b.url, 200) : ''}`],
+    '/api/mw-test': (b) => ['미들웨어 연결 확인', clean(b.url, 200)],
     '/api/watches': (b) => ['프로세스 · 포트 감시 추가', `${b.server} · ${b.kind} ${b.value}`],
     '/api/geo-download': () => ['접속 지역 데이터 내려받기', 'db-ip.com'],
     '/api/web-origins': (b) => ['브라우저 허용 주소 변경', names(b.origins, (o) => o)],
@@ -120,7 +122,7 @@ module.exports = function createOps({ storage }) {
     db.prepare('DELETE FROM usage WHERE day < ?').run(day(Date.now() - 400 * 24 * 3600 * 1000));
   }, 3600000).unref();
 
-  const PRICE_DEF = { server: 0, net: 0, app: 0, db: 0, web: 0, game: 0, gb: 0 };
+  const PRICE_DEF = { server: 0, net: 0, app: 0, db: 0, mw: 0, web: 0, game: 0, gb: 0 };
   let price = { ...PRICE_DEF, ...(storage.getSetting('billing') || {}) };
   return {
     request, auth, usage, viewed, verify,

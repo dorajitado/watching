@@ -1,0 +1,33 @@
+{
+  "name": "MongoDB", "cat": "data", "how": "helper",
+  "desc": "접속 수 · 초당 작업 · 메모리",
+  "read": "prometheus", "port": 9216, "path": "/metrics",
+  "prep": {
+    "text": "도우미(mongodb_exporter)를 하나 띄웁니다. 계정이 있으면 mongodb://계정:비밀번호@주소 로 적습니다",
+    "code": "docker run -d --restart unless-stopped -p 9216:9216 percona/mongodb_exporter:0.53 --mongodb.uri=mongodb://<MongoDB 주소>:27017 --collector.diagnosticdata"
+  },
+  "up": "mongodb_up",
+  "values": {
+    "conn":   { "metric": "mongodb_ss_connections", "where": { "conn_type": "current" } },
+    "ops":    { "metric": "mongodb_ss_opcounters", "calc": "rate" },
+    "mem":    { "metric": "mongodb_ss_mem_resident", "div": 1024 },
+    "net":    { "metric": "mongodb_ss_network_bytesOut", "calc": "rate", "div": 1048576 },
+    "uptime": { "metric": "mongodb_ss_uptime" }
+  },
+  "need": ["conn"],
+  "kpis": [
+    { "value": "conn", "title": "접속", "unit": "개" },
+    { "value": "ops", "title": "초당 작업", "unit": "건" },
+    { "value": "mem", "title": "메모리", "unit": "GB" },
+    { "value": "uptime", "title": "가동 시간", "fmt": "dur" }
+  ],
+  "charts": [
+    { "value": "conn", "title": "접속", "unit": "개" },
+    { "value": "ops", "title": "초당 작업", "unit": "건/초" },
+    { "value": "mem", "title": "메모리", "unit": "GB" },
+    { "value": "net", "title": "보낸 양", "unit": "MB/초" }
+  ],
+  "alerts": [
+    { "id": "conn", "title": "접속이 너무 많음", "value": "conn", "op": ">", "limit": 500, "for": 30, "level": "warning" }
+  ]
+}

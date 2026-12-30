@@ -1,0 +1,5 @@
+{
+  "name": "직접 입력", "cat": "etc", "how": "easy",
+  "desc": "목록에 없는 프로그램. Prometheus 주소만 있으면 됩니다",
+  "read": "prometheus", "path": "/metrics", "pick": true
+}

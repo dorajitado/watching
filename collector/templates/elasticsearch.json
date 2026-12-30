@@ -1,0 +1,39 @@
+{
+  "name": "Elasticsearch", "cat": "data", "how": "helper",
+  "desc": "클러스터 상태 · 힙 · 디스크",
+  "read": "prometheus", "port": 9114, "path": "/metrics", "interval": 30,
+  "prep": {
+    "text": "도우미(elasticsearch_exporter)를 하나 띄웁니다",
+    "code": "docker run -d --restart unless-stopped -p 9114:9114 quay.io/prometheuscommunity/elasticsearch-exporter:latest --es.uri=http://<Elasticsearch 주소>:9200 --es.all"
+  },
+  "limit": "읽을 때마다 Elasticsearch 에 물어보므로 30초마다 읽습니다. 서버가 한 대뿐이면 복제본을 둘 곳이 없어 늘 \"주의(yellow)\"로 나옵니다. 그럴 때는 그 알림을 끄세요.",
+  "values": {
+    "state":   { "metric": "elasticsearch_cluster_health_status", "weights": { "label": "color", "map": { "green": 0, "yellow": 1, "red": 2 } } },
+    "heapUsed": { "metric": "elasticsearch_jvm_memory_used_bytes", "where": { "area": "heap" } },
+    "heapMax": { "metric": "elasticsearch_jvm_memory_max_bytes", "where": { "area": "heap" } },
+    "heapPct": { "pct": ["heapUsed", "heapMax"] },
+    "free":    { "metric": "elasticsearch_filesystem_data_available_bytes", "div": 1073741824 },
+    "size":    { "metric": "elasticsearch_filesystem_data_size_bytes", "div": 1073741824 },
+    "freePct": { "pct": ["free", "size"] },
+    "unassigned": { "metric": "elasticsearch_cluster_health_unassigned_shards" },
+    "nodes":   { "metric": "elasticsearch_cluster_health_number_of_nodes" }
+  },
+  "need": ["state"],
+  "kpis": [
+    { "value": "state", "title": "클러스터", "words": { "0": "정상", "1": "주의", "2": "위험" }, "note": "green · yellow · red" },
+    { "value": "heapPct", "title": "힙 메모리", "unit": "%" },
+    { "value": "free", "of": "size", "title": "남은 디스크", "unit": "GB" },
+    { "value": "unassigned", "title": "배치 안 된 샤드", "unit": "개" }
+  ],
+  "charts": [
+    { "value": "heapPct", "title": "힙 메모리", "unit": "%" },
+    { "value": "freePct", "title": "남은 디스크", "unit": "%" },
+    { "value": "unassigned", "title": "배치 안 된 샤드", "unit": "개" },
+    { "value": "nodes", "title": "노드", "unit": "대" }
+  ],
+  "alerts": [
+    { "id": "red", "title": "클러스터 위험 (red)", "value": "state", "op": ">=", "limit": 2, "for": 0, "level": "critical", "text": "읽거나 쓸 수 없는 데이터가 있음", "fixed": true },
+    { "id": "yellow", "title": "클러스터 주의 (yellow)", "value": "state", "op": "=", "limit": 1, "for": 60, "level": "warning", "text": "복제본이 다 만들어지지 않음", "fixed": true },
+    { "id": "disk", "title": "디스크 부족", "value": "freePct", "op": "<", "limit": 15, "for": 0, "level": "serious", "unit": "%" }
+  ]
+}

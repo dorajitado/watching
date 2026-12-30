@@ -387,6 +387,43 @@
   .kinds button[aria-pressed="true"] { border-color: var(--blue); }
   .kinds b { display: block; font-size: 14px; margin-bottom: 4px; }
   .kinds span { color: var(--ink-2); font-size: 12px; }
+  .page[data-page^="mw-"].on, .page[data-page="add"].on { grid-template-columns: minmax(0, 1fr); }
+  .page[data-page^="mw-"] > *, #addPick, #addSetup { min-width: 0; }
+  #mwKpis { grid-template-columns: repeat(auto-fit, minmax(130px, 1fr)); }
+  #mwRules .rules .inp { width: auto; }
+  #mwRules .rules input[type="number"] { width: 84px; }
+  #mwRules .rules td { vertical-align: top; }
+  #mwRules .rules td > .note { white-space: normal; }
+  #mwRules .rules td:nth-child(2) { min-width: 170px; }
+  .kinds.cat { grid-template-columns: repeat(auto-fill, minmax(210px, 1fr)); }
+  .kinds.cat button { display: flex; flex-direction: column; align-items: flex-start; }
+  .kinds.cat span { flex: 1; }
+  .base { display: flex; gap: 8px; flex-wrap: wrap; }
+  .base .chip { font-size: 12px; padding: 5px 13px; }
+  h3.sect { font-size: 13px; margin: 16px 0 8px; }
+  #addGuide { margin-top: 10px; }
+  #addCat > .note { font-size: 12px; line-height: 1.7; margin-top: 14px; }
+  .how { font-style: normal; font-weight: 500; font-size: 11px; border: 1px solid var(--axis); border-radius: 999px; padding: 1px 9px; margin-top: 10px; color: var(--ink); }
+  .panel h2 .how { margin: 0; }
+  .how::before { content: '●'; font-size: 8px; margin-right: 5px; vertical-align: 1px; }
+  .how.easy::before { color: var(--good); } .how.helper::before { color: var(--warn); } .how.have::before { color: var(--blue); }
+  .set { align-items: start; }
+  .set > .row { align-content: start; }
+  .stp { margin: 0 0 16px; display: grid; gap: 6px; }
+  .stp label { display: grid; gap: 4px; color: var(--ink-2); font-size: 12px; }
+  .stp .inp { width: 100%; }
+  .stp pre { margin: 0; }
+  .lim { border-left: 3px solid var(--warn); padding: 6px 10px; margin: 10px 0; color: var(--ink-2); font-size: 12px; line-height: 1.6; }
+  .ck { display: flex; gap: 8px; align-items: baseline; padding: 6px 0; border-bottom: 1px solid var(--grid); flex-wrap: wrap; }
+  .ck[hidden] { display: none; }
+  .ck .note { margin-left: auto; }
+  .ck .mono { overflow-wrap: anywhere; }
+  .ck input { accent-color: var(--blue); }
+  .picks { max-height: 420px; overflow: auto; }
+  .gl { margin: 0; padding-left: 18px; line-height: 1.9; }
+  .prev { display: grid; grid-template-columns: repeat(auto-fit, minmax(120px, 1fr)); gap: 8px; padding: 10px; background: var(--surface-2); border-radius: 6px; }
+  .prev span { display: block; color: var(--ink-2); font-size: 11px; }
+  .btn:disabled { opacity: .4; cursor: default; }
   .guide ol { margin: 4px 0; padding-left: 20px; }
   .guide li { margin: 8px 0; }
   .guide pre {
@@ -592,6 +629,15 @@
       </div>
       <div class="panel" id="netIfs"></div>
     </section>
+    <section class="page" data-page="mw-dash">
+      <div id="mwNote"></div>
+      <div class="row kpis" id="mwKpis"></div>
+      <div class="row c2" id="mwCharts"></div>
+      <div class="panel" id="mwTable" hidden></div>
+    </section>
+    <section class="page" data-page="mw-rules"><div id="mwRules"></div></section>
+    <section class="page" data-page="mw-conf"><div id="mwConf"></div></section>
+    <section class="page" data-page="mw-file"><div id="mwFile"></div></section>
     <section class="page" data-page="app-logs"><div class="logsBox"></div></section>
     <section class="page" data-page="server-logs"><div class="logsBox"></div></section>
     <section class="page" data-page="app-rel"><div id="appRelBox"></div></section>
@@ -972,16 +1018,24 @@
     </section>
 
     <section class="page" data-page="add">
-      <div class="kinds" id="addKinds">
-        <button data-add="server" aria-pressed="true"><b>서버</b><span>CPU · 메모리 · 디스크 · 프로세스. 대상 서버에 에이전트를 설치합니다.</span></button>
-        <button data-add="app" aria-pressed="false"><b>애플리케이션</b><span>요청별 응답시간 · SQL · 에러. 앱 안에 트레이서를 넣습니다.</span></button>
-        <button data-add="db" aria-pressed="false"><b>데이터베이스</b><span>접속 수 · 락 · 느린 쿼리 · 실행 계획. DB 에 접속하는 에이전트를 실행합니다.</span></button>
-        <button data-add="net" aria-pressed="false"><b>네트워크 장비</b><span>스위치 · 라우터의 포트 상태 · 통신량 (SNMP). 장비에 설치할 것이 없습니다.</span></button>
-        <button data-add="web" aria-pressed="false"><b>브라우저</b><span>페이지 로딩 · 화면 에러 · 서버 호출 속도. 웹페이지에 스크립트 한 줄을 넣습니다.</span></button>
-        <button data-add="game" aria-pressed="false"><b>게임</b><span>프레임 · 끊김 위치 · 전투 구간. 게임 프로젝트에 스크립트를 넣습니다.</span></button>
-        <button data-add="url" aria-pressed="false"><b>URL</b><span>주소를 주기적으로 호출해 응답 여부와 시간을 확인합니다. 설치할 것이 없습니다.</span></button>
+      <div id="addPick">
+        <div class="panel"><h2>무엇을 지켜볼까요?</h2><div class="quick"><input class="inp" id="addQ" type="search" placeholder="이름으로 찾기  예: nginx, 큐, redis" aria-label="추가할 것 찾기" style="flex:1;min-width:200px"><span class="quick" id="addCats"></span></div></div>
+        <div id="addBase">
+          <h3 class="sect">기본 <span class="note">에이전트나 스크립트를 넣어 지켜보는 것</span></h3>
+          <div class="base" id="addKinds">
+            <button class="chip" type="button" data-add="server" aria-pressed="false" title="CPU · 메모리 · 디스크 · 프로세스. 대상 서버에 에이전트를 설치합니다.">서버</button>
+            <button class="chip" type="button" data-add="app" aria-pressed="false" title="요청별 응답시간 · SQL · 에러. 앱 안에 트레이서를 넣습니다.">애플리케이션</button>
+            <button class="chip" type="button" data-add="db" aria-pressed="false" title="접속 수 · 락 · 느린 쿼리 · 실행 계획. DB 에 접속하는 에이전트를 실행합니다.">데이터베이스</button>
+            <button class="chip" type="button" data-add="net" aria-pressed="false" title="스위치 · 라우터의 포트 상태 · 통신량 (SNMP). 장비에 설치할 것이 없습니다.">네트워크 장비</button>
+            <button class="chip" type="button" data-add="web" aria-pressed="false" title="페이지 로딩 · 화면 에러 · 서버 호출 속도. 웹페이지에 스크립트 한 줄을 넣습니다.">브라우저</button>
+            <button class="chip" type="button" data-add="game" aria-pressed="false" title="프레임 · 끊김 위치 · 전투 구간. 게임 프로젝트에 스크립트를 넣습니다.">게임</button>
+            <button class="chip" type="button" data-add="url" aria-pressed="false" title="주소를 주기적으로 호출해 응답 여부와 시간을 확인합니다. 설치할 것이 없습니다.">URL</button>
+          </div>
+          <div class="panel guide" id="addGuide" hidden></div>
+        </div>
+        <div id="addCat"></div>
       </div>
-      <div class="panel guide" id="addGuide"></div>
+      <div id="addSetup" hidden></div>
     </section>
 
     <section class="page" data-page="users">
@@ -1065,6 +1119,7 @@
 <script src="notify-view.js"></script>
 <script src="boards-view.js"></script>
 <script src="net-view.js"></script>
+<script src="mw-view.js"></script>
 <script src="replay-player.js"></script>
 <script src="roadmap.js"></script>
 </body>

@@ -144,7 +144,7 @@ module.exports = function createAlerts(S) {
   //  · 수집 서버가 꺼질 때까지 살아 있던 대상 → 켠 뒤 정해 둔 시간 안에 돌아오지 않으면 "응답 없음"으로 알린다 (꺼져 있는 사이에 죽은 서버를 놓치지 않게).
   const START_AT = Date.now();
   const aliveUntil = Math.max(Number(storage.getSetting('aliveAt')) || 0, ...[...targets.values()].map((t) => t.last || 0)); // 수집 서버가 마지막으로 살아 있던 때
-  for (const t of targets.values()) if (t.kind !== 'url' && t.kind !== 'web' && t.last && aliveUntil - t.last > 60000) alertState.set(`alive:${t.kind}:${t.name}`, true);
+  for (const t of targets.values()) if (t.kind !== 'url' && t.kind !== 'web' && t.kind !== 'mw' && t.last && aliveUntil - t.last > 60000) alertState.set(`alive:${t.kind}:${t.name}`, true);
   setInterval(() => storage.setSetting('aliveAt', Date.now()), 20000).unref();
   const firing = new Map(); // 지금 이어지고 있는 알림: key → { level, title, detail, target, since, last }
   // 켜져 있던 알림은 저장해 두었다가 다시 켤 때 되살린다. 그래야 꺼져 있는 사이에 풀린 문제가 "해소"로 기록된다 (되살리지 않으면 "심각"만 남는다).
@@ -229,7 +229,7 @@ module.exports = function createAlerts(S) {
   // 연결 끊김 감지 (1초마다 불린다)
   function checkAlive(now) {
     for (const t of targets.values()) {
-      if (t.kind === 'url' || t.kind === 'web') continue; // URL은 수집 서버가 직접 확인하고, 브라우저는 방문자가 없으면 조용한 것이 정상이다
+      if (t.kind === 'url' || t.kind === 'web' || t.kind === 'mw') continue; // URL과 미들웨어는 수집 서버가 직접 확인하고, 브라우저는 방문자가 없으면 조용한 것이 정상이다
       if (t.kind === 'app' && t.os === 'otel') continue; // OpenTelemetry 앱은 요청이 있을 때만 보낸다. 조용한 것이 정상이다
       // 켜기 전부터 끊겨 있던 대상은 그대로 "끊김"으로 두고, 나머지는 켠 시각부터 센다 (켜자마자 한꺼번에 울리지 않게)
       const silent = S.rules.silent.on && now - (alertState.get(`alive:${t.kind}:${t.name}`) && t.last < START_AT ? t.last : Math.max(t.last, START_AT)) > S.rules.silent.value * 1000;
