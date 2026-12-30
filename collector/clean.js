@@ -7,7 +7,7 @@ const isLocal = (req) => ['127.0.0.1', '::1', '::ffff:127.0.0.1'].includes(req.s
 const badName = (n) => typeof n !== 'string' || !n || n in Object.prototype;
 // 에이전트가 보낸 수치 묶음을 믿을 수 있는 모양으로 다듬는다: 글자가 올 자리(strKeys)가 아닌 곳의 글자는 숫자로 바꾸고, 바꿀 수 없으면 버린다.
 // (숫자 자리에 넣은 HTML 이 화면에 그대로 들어가지 않게 한다. soft 면 글자를 남기되 < > 를 지운다.)
-const STR_KEYS = new Set(['type', 'agent', 'os', 'name', 'host', 'release', 'arch', 'cpuModel', 'ips', 'cmds', 'cmd', 'mount', 'fs', 'kernel', 'user', 'model', 'dev', 'id', 'version', 'distro', 'driver', 'kind', 'state', 'vendor', 'runtime', 'gc']);
+const STR_KEYS = new Set(['type', 'agent', 'lang', 'os', 'name', 'host', 'release', 'arch', 'cpuModel', 'ips', 'cmds', 'cmd', 'mount', 'fs', 'kernel', 'user', 'model', 'dev', 'id', 'version', 'distro', 'driver', 'kind', 'state', 'vendor', 'runtime', 'gc']);
 function strict(v, soft, okStr, depth = 0) {
   if (v == null || typeof v === 'boolean') return v;
   if (typeof v === 'number') return Number.isFinite(v) ? v : null;
