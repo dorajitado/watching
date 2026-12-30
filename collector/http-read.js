@@ -1,0 +1,181 @@
+// 조회 API 와 실시간 연결 (로그인한 뒤에 쓰는 것, 읽기만 한다).
+const { dec } = require('./clean');
+
+module.exports = function createReadRoutes(S) {
+  const { PORT, project, HOST, tlsFiles, SCHEME, tlsInfo, RETENTION_MS, storage, auth, targets, servers, apps, games, txById, urlChecks, events, clients, scoped, can, txPoint, publicRules, anomaly, otel, otelMore, report, ops, logs, releases, dbmon, netmon, sourcemaps, funnelsOf, geo, TRUST_PROXY, rum, customState, topology, rtInfo, sendJson, PASS } = S;
+
+  function snapshot(me) {
+    const out = { now: Date.now(), targets: [...targets.values()], events, servers: {}, apps: {}, games: {}, urls: {}, webs: rum.snapshot(), dbs: dbmon.snapshot(), nets: netmon.snapshot() };
+    for (const u of S.urls) out.urls[u.name] = { url: u.url, interval: u.interval, checks: urlChecks.get(u.name) || [] };
+    for (const [n, s] of servers) out.servers[n] = s;
+    for (const [n, a] of apps) out.apps[n] = { tx: a.tx.map(txPoint), stats: a.stats, active: a.active, topology: topology(n, a) };
+    for (const [n, g] of games) out.games[n] = { series: g.series, frames: g.frames, spikes: g.spikes, logs: g.logs, spans: g.spans, notes: g.notes };
+    if (scoped(me)) {
+      out.targets = out.targets.filter((t) => can(me, t.kind, t.name));
+      out.events = out.events.filter((e) => e.target && can(me, e.target.kind, e.target.name));
+      for (const [k, kind] of [['servers', 'server'], ['apps', 'app'], ['games', 'game'], ['urls', 'url'], ['webs', 'web'], ['dbs', 'db'], ['nets', 'net']]) {
+        const o = out[k] || {};
+        out[k] = Object.fromEntries(Object.entries(o).filter(([n]) => can(me, kind, n)));
+      }
+    }
+    return out;
+  }
+
+  // 처리했으면 그 결과를, 맡는 주소가 아니면 PASS 를 돌려준다 (그러면 화면 파일을 찾는다)
+  function readRoutes(req, res, url, me) {
+    if (url.pathname === '/api/projects' && req.method === 'GET') return sendJson(res, 200, { projects: [{ id: 'default', name: project.name && project.name !== 'default' ? project.name : '기본 프로젝트' }, ...S.extraProjects.map((p) => ({ id: p.id, name: p.name, prefix: p.prefix, created: p.created }))].filter((p) => !scoped(me) || me.scope.includes('project:' + p.id)) });
+    if (url.pathname === '/api/users' && req.method === 'GET') return me.role === 'admin' ? sendJson(res, 200, auth.list()) : sendJson(res, 403, { error: '관리자만 볼 수 있습니다' });
+
+    // ---------- 설정 API (이 PC의 대시보드에서만) ----------
+    if (url.pathname === '/api/custom-rules' && req.method === 'GET') return sendJson(res, 200, { rules: customState() });
+    if (url.pathname.startsWith('/api/db/') && req.method === 'GET') {
+      const to = Number(url.searchParams.get('to')) || Date.now();
+      return sendJson(res, 200, dbmon.view(dec(url.pathname.slice(8)), Number(url.searchParams.get('from')) || to - 600000, to));
+    }
+    if (url.pathname.startsWith('/api/db-cmd/') && req.method === 'GET') {
+      const c = dbmon.cmd(url.pathname.slice(12));
+      return c ? sendJson(res, 200, c) : sendJson(res, 404, { error: 'not found' });
+    }
+    if (url.pathname.startsWith('/api/net/') && req.method === 'GET') {
+      const to = Number(url.searchParams.get('to')) || Date.now();
+      return sendJson(res, 200, netmon.view(dec(url.pathname.slice(9)), Number(url.searchParams.get('from')) || to - 1800000, to));
+    }
+    if (url.pathname === '/api/report' && req.method === 'GET') {
+      const to = Number(url.searchParams.get('to')) || Date.now();
+      const from = Math.max(to - 31 * 86400000, Number(url.searchParams.get('from')) || to - 86400000);
+      return sendJson(res, 200, { ...report.build(from, to), sched: report.sched(), mailReady: !!(S.rules.mail && S.rules.mail.host && S.rules.mail.to) });
+    }
+    if (url.pathname === '/api/dashboards' && req.method === 'GET') return sendJson(res, 200, { boards: report.boards(), mine: me.api ? [] : report.myBoards(me.name) });
+    if (url.pathname === '/api/anomaly' && req.method === 'GET') return sendJson(res, 200, anomaly.view(url.searchParams.get('kind'), url.searchParams.get('name')));
+    if (url.pathname === '/api/audit' && req.method === 'GET' && url.searchParams.get('format') === 'csv') {
+      if (me.role !== 'admin') return sendJson(res, 403, { error: '관리자만 내보낼 수 있습니다' });
+      const p = Object.fromEntries(url.searchParams);
+      ops.auth(me, 'EXPORT', '/api/audit', {}, 200, req.socket.remoteAddress);
+      const two = (n) => String(n).padStart(2, '0'); const d = new Date();
+      res.writeHead(200, { 'content-type': 'text/csv; charset=utf-8', 'content-disposition': `attachment; filename="watching-audit-${d.getFullYear()}${two(d.getMonth() + 1)}${two(d.getDate())}.csv"`, 'cache-control': 'no-store' });
+      return res.end(ops.auditCsv(p));
+    }
+    if (url.pathname === '/api/api-keys' && req.method === 'GET') return me.role === 'admin' ? sendJson(res, 200, { keys: S.apiKeys.map(({ hash, ...k }) => k) }) : sendJson(res, 403, { error: '관리자만 볼 수 있습니다' });
+    if (url.pathname === '/api/audit-verify' && req.method === 'GET') return me.role === 'admin' && !me.api ? sendJson(res, 200, ops.verify()) : sendJson(res, 403, { error: '관리자만 볼 수 있습니다' });
+    if (url.pathname === '/api/audit' && req.method === 'GET' && me.role === 'admin') ops.viewed(me, '감사 기록 조회', '', req.socket.remoteAddress);
+    if (url.pathname === '/api/audit' && req.method === 'GET') return me.role === 'admin' ? sendJson(res, 200, ops.audit(Object.fromEntries(url.searchParams))) : sendJson(res, 403, { error: '관리자만 볼 수 있습니다' });
+    if (url.pathname === '/api/usage' && req.method === 'GET') return sendJson(res, 200, ops.usageView(url.searchParams.get('days')));
+    if (url.pathname === '/api/logs' && req.method === 'GET') return sendJson(res, 200, logs.search(Object.fromEntries(url.searchParams)));
+    if (url.pathname === '/api/log-rules' && req.method === 'GET') return sendJson(res, 200, { rules: logs.rules() });
+    if (url.pathname === '/api/settings' && req.method === 'GET') {
+      if (me.role === 'admin' && !me.api) return sendJson(res, 200, { rules: publicRules(), urls: S.urls, watches: S.watches, webhookLast: S.webhookLast, mailLast: S.mailLast });
+      // 관리자가 아닌 계정 · 조회용 API 키: 알림을 보내는 주소(웹훅 · 메일 서버 · 받는 사람)는 가리고, 볼 수 있는 대상의 것만 준다
+      const pr = publicRules(), blank = (o) => Object.fromEntries(Object.entries(o || {}).map(([k, v]) => [k, typeof v === 'string' ? '' : Array.isArray(v) && k !== 'levels' ? [] : v]));
+      pr.webhook = { ...pr.webhook, url: '', hasUrl: !!S.rules.webhook.url };
+      pr.mail = blank(pr.mail);
+      pr.notify = { ...pr.notify, routes: [] };
+      pr.overrides = Object.fromEntries(Object.entries(pr.overrides || {}).filter(([k]) => { const i = k.indexOf(':'); return can(me, k.slice(0, i), k.slice(i + 1)); }));
+      return sendJson(res, 200, { rules: pr, urls: S.urls.filter((u) => can(me, 'url', u.name)), watches: S.watches.filter((w) => can(me, 'server', w.server || w.agent || w.target || '')), webhookLast: null, mailLast: null });
+    }
+
+    // "대상 추가" 안내에 쓰는 값
+    if (url.pathname === '/api/project') {
+      return sendJson(res, 200, { name: project.name, key: me.role === 'admin' ? project.key : '(관리자만 볼 수 있습니다)', port: PORT, host: HOST, external: HOST !== '127.0.0.1', tls: !!tlsFiles, browserKey: project.browserKey, ...tlsInfo });
+    }
+
+    if (url.pathname === '/stream') {
+      res.writeHead(200, {
+        'content-type': 'text/event-stream; charset=utf-8',
+        'cache-control': 'no-cache',
+        connection: 'keep-alive',
+      });
+      res.me = me;
+      res.req = req;
+      res.write(`event: init\ndata: ${JSON.stringify(snapshot(me))}\n\n`);
+      clients.add(res);
+      req.on('close', () => clients.delete(res));
+      return;
+    }
+
+    // 런타임 지표 · 커넥션 풀 · 진단 목록
+    const rm = /^\/api\/app\/([^/]+)\/runtime$/.exec(url.pathname);
+    if (rm) {
+      const name = dec(rm[1]);
+      const to = Number(url.searchParams.get('to')) || Date.now();
+      const from = Number(url.searchParams.get('from')) || to - RETENTION_MS;
+      const diags = storage.diagList(name).map((d) => (d.status === 'wait' && Date.now() - d.t > 90000 ? { ...d, status: 'timeout' } : d));
+      return sendJson(res, 200, { info: rtInfo.get(name) || null, last: storage.rtLast(name), rows: storage.rtRows(name, from, to), pools: storage.rtPools(name, from, to), diags });
+    }
+    if (url.pathname.startsWith('/api/diag/')) {
+      const d = storage.diagOne(dec(url.pathname.slice(10)));
+      return d ? sendJson(res, 200, d.status === 'wait' && Date.now() - d.t > 90000 ? { ...d, status: 'timeout' } : d) : sendJson(res, 404, { error: 'not found' });
+    }
+    if (url.pathname.startsWith('/api/trace/')) {
+      const id = dec(url.pathname.slice(11));
+      if (!/^[0-9a-f]{32}$/.test(id)) return sendJson(res, 400, { error: 'bad trace id' });
+      storage.flush();
+      return sendJson(res, 200, { trace: id, rows: storage.traceRows(id) });
+    }
+    if (url.pathname.startsWith('/api/tx/')) {
+      const id = dec(url.pathname.slice(8));
+      const x = txById.get(id) || storage.txById(id); // 10분이 지난 것은 디스크에서
+      if (x && scoped(me) && !can(me, 'app', x.agent || '')) return sendJson(res, 403, { error: '이 대상을 볼 권한이 없습니다' });
+      // SQL 의 바인드 값 · 결과 미리 보기처럼 개인정보가 들어 있을 수 있는 요청 상세는 본 사실을 남긴다
+      if (x && Array.isArray(x.steps) && x.steps.some((s) => s && (s.params || s.raw || s.result || s.sample || s.preview))) ops.viewed(me, '요청 상세 조회 (SQL 값 포함)', `${x.agent || ''} · ${x.service || ''}`, req.socket.remoteAddress);
+      return x ? sendJson(res, 200, x) : sendJson(res, 404, { error: 'not found' });
+    }
+
+    // 기간: from·to (ms). 없으면 최근 10분.
+    const q = url.searchParams;
+    const to = Number(q.get('to')) || Date.now();
+    const from = Number(q.get('from')) || to - RETENTION_MS;
+
+    const otm = /^\/api\/app\/([^/]+)\/otel-metrics$/.exec(url.pathname);
+    if (otm) { const to = Number(url.searchParams.get('to')) || Date.now(); return sendJson(res, 200, otelMore.view(dec(otm[1]), Number(url.searchParams.get('from')) || to - 1800000, to)); }
+    const relm = /^\/api\/app\/([^/]+)\/releases$/.exec(url.pathname);
+    if (relm) return sendJson(res, 200, releases.view(dec(relm[1]), url.searchParams.get('rel') || ''));
+    // /api/app/<이름>/stats | tx | services
+    const m = /^\/api\/app\/([^/]+)\/(stats|tx|services|range)$/.exec(url.pathname);
+    if (m) {
+      const name = dec(m[1]);
+      storage.flush(); // 방금 들어온 것까지 포함해서 읽는다
+      if (m[2] === 'stats') return sendJson(res, 200, storage.appStats(name, from, to));
+      if (m[2] === 'services') return sendJson(res, 200, storage.services(name, from, to));
+      if (m[2] === 'range') return sendJson(res, 200, storage.appRange(name, from, to, Math.max(50, Math.min(10000, Number(q.get('apdex')) || 500))));
+      return sendJson(res, 200, storage.searchTx(name, from, to, {
+        service: q.get('service') || '',
+        min: Number(q.get('min') || 0),
+        onlyErr: q.get('error') === '1',
+        errKey: q.get('ek') || '',
+        limit: Math.max(1, Math.min(500, Number(q.get('limit') || 200))),
+        offset: Math.max(0, Number(q.get('offset') || 0)),
+        sort: q.get('sort') || 'slow',
+      }));
+    }
+
+    // 브라우저: /api/web/<이름>/summary | list ,  /api/rum/trace/<번호> = 브라우저의 서버 호출과 이어진 서버 쪽 요청
+    const wm = /^\/api\/web\/([^/]+)\/(summary|list|sessions|session|paths|releases|replay|settings)$/.exec(url.pathname);
+    if (wm) {
+      const name = dec(wm[1]);
+      if (wm[2] === 'paths') { const fl = funnelsOf(name); const f = fl.find((x) => x.name === q.get('funnel')) || fl[0]; return sendJson(res, 200, { ...rum.paths(name, from, to, f ? f.steps : []), saved: f ? f.steps : [], funnel: f ? f.name : '', funnels: fl.map((x) => x.name) }); }
+      if (wm[2] === 'releases') return sendJson(res, 200, rum.releases(name, from, to));
+      if (wm[2] === 'replay') { ops.viewed(me, '화면 다시 보기 조회', `${name} · 방문 ${String(q.get('sid') || '').slice(0, 12)}`, req.socket.remoteAddress); return sendJson(res, 200, rum.replay(name, q.get('sid') || '')); }
+      if (wm[2] === 'settings') return sendJson(res, 200, { admin: me.role === 'admin', origins: S.webOrigins, traffic: rum.traffic(), maps: sourcemaps.list(name), replay: storage.replayTotal(), geo: { ...geo.status(), proxy: TRUST_PROXY }, collector: `${SCHEME}://${req.headers.host}` });
+      if (wm[2] === 'summary') return sendJson(res, 200, rum.summary(name, from, to));
+      if (wm[2] === 'sessions') return sendJson(res, 200, rum.sessions(name, from, to, { q: q.get('q') || '', only: q.get('only') || '', sort: q.get('sort') || 'recent', page: Number(q.get('page')) || 0, cc: q.get('cc') || '' }));
+      if (wm[2] === 'session') { const one = rum.session(name, q.get('sid') || ''); return one ? sendJson(res, 200, one) : sendJson(res, 404, { error: 'not found' }); }
+      const type = ['page', 'ajax', 'error'].includes(q.get('type')) ? q.get('type') : 'ajax';
+      return sendJson(res, 200, rum.list(name, from, to, { type, item: q.get('item') || '', sort: q.get('sort') }));
+    }
+    if (url.pathname.startsWith('/api/rum/trace/')) {
+      storage.flush();
+      const link = storage.linkOf(dec(url.pathname.slice(15)));
+      return link ? sendJson(res, 200, link) : sendJson(res, 404, { error: 'not found' });
+    }
+
+    // 기간 그래프용 지표: /api/history?kind=server|app&name=&from=&to=
+    if (url.pathname === '/api/history') {
+      const kind = ['server', 'url', 'web'].includes(q.get('kind')) ? q.get('kind') : 'app';
+      return sendJson(res, 200, storage.history(kind, q.get('name') || '', from, to));
+    }
+    if (url.pathname === '/api/storage') return sendJson(res, 200, storage.info());
+    return PASS;
+  }
+
+  Object.assign(S, { snapshot, readRoutes });
+};

@@ -1,0 +1,207 @@
+// 설정을 바꾸는 API (POST · DELETE). 계정 관련 요청 말고는 관리자만 쓸 수 있다.
+const crypto = require('node:crypto');
+const { oneLine, cleanOrigins, cleanSteps, dec } = require('./clean');
+const { mergeRules } = require('./rules');
+const { sendWebhook, sendMail } = require('./mailer');
+const { buildMail } = require('./mail-template');
+
+module.exports = function createAdminRoutes(S) {
+  const { project, SCHEME, sha256, setProj, storage, auth, targets, servers, apps, broadcast, publicRules, checkWatches, DASH_URL, alertState, report, sendReport, ops, logs, dbmon, sourcemaps, funnelsOf, geo, rum, setCustomRules, customState, removeTarget, removeUrl, diagQueue, sendJson } = S;
+
+  function adminRoutes(req, res, url, me, local) {
+    // 다른 웹사이트가 이 PC의 브라우저를 통해 설정을 바꾸지 못하게 한다
+    const origin = req.headers.origin;
+    if (!String(req.headers['content-type'] || '').startsWith('application/json') || (origin && origin !== `${SCHEME}://${req.headers.host}`)) {
+      return sendJson(res, 403, { error: 'forbidden' });
+    }
+    const chunks = [];
+    req.on('data', (c) => chunks.length < 64 && chunks.push(c));
+    req.on('end', () => (async () => {
+      let body = {};
+      try {
+        body = JSON.parse(Buffer.concat(chunks).toString() || '{}');
+        if (!body || typeof body !== 'object') body = {};
+      } catch {
+        return sendJson(res, 400, { error: '형식이 잘못되었습니다' });
+      }
+      const a = auth.handle(req, res, url.pathname, body, me, local);
+      if (a) {
+        ops.auth(me, req.method, url.pathname, body, a[0], req.socket.remoteAddress);
+        return sendJson(res, a[0], a[1]);
+      }
+      if (!me) return sendJson(res, 401, { error: '로그인이 필요합니다' });
+      // 나만 보는 대시보드는 보기 전용 계정도 자기 것을 저장할 수 있다
+      if (url.pathname === '/api/my-dashboards' && req.method === 'POST') return sendJson(res, 200, { boards: report.setMyBoards(me.name, body.boards) });
+      if (me.role !== 'admin') return sendJson(res, 403, { error: '보기 전용 계정은 설정을 바꿀 수 없습니다' });
+      ops.request(me, req.method, url.pathname, body, req.socket.remoteAddress);
+      if (url.pathname === '/api/projects' && req.method === 'POST') {
+        const name = String(body.name || '').replace(/[\u0000-\u001f]/g, '').trim().slice(0, 40);
+        if (!name) return sendJson(res, 400, { error: '프로젝트 이름을 적어 주세요' });
+        if (S.extraProjects.length >= 50) return sendJson(res, 400, { error: '프로젝트는 50개까지 만들 수 있습니다' });
+        if (name === project.name || S.extraProjects.some((p) => p.name === name)) return sendJson(res, 400, { error: '같은 이름의 프로젝트가 이미 있습니다' });
+        const key = 'wp_' + crypto.randomBytes(24).toString('hex');
+        const p = { id: 'p' + crypto.randomBytes(4).toString('hex'), name, hash: sha256(key), prefix: key.slice(0, 9), created: Date.now() };
+        S.extraProjects.push(p);
+        storage.setSetting('projects', S.extraProjects);
+        return sendJson(res, 200, { key, project: { id: p.id, name: p.name, prefix: p.prefix, created: p.created } });
+      }
+      if (url.pathname.startsWith('/api/projects/') && req.method === 'DELETE') {
+        const id = dec(url.pathname.slice(14));
+        if (!S.extraProjects.some((p) => p.id === id)) return sendJson(res, 404, { error: '없는 프로젝트입니다' });
+        S.extraProjects = S.extraProjects.filter((p) => p.id !== id);
+        storage.setSetting('projects', S.extraProjects);
+        for (const t of targets.values()) if (t.project === id) { setProj(t, ''); broadcast('target', t); }
+        return sendJson(res, 200, {});
+      }
+      if (url.pathname === '/api/reports') return sendJson(res, 200, { sched: report.setSched(body) });
+      if (url.pathname === '/api/dashboards') return sendJson(res, 200, { boards: report.setBoards(body.boards) });
+      // 외부 연동용 API 키: 만들 때 한 번만 전체 값을 돌려주고, 저장은 해시로만 한다
+      if (url.pathname === '/api/api-keys' && req.method === 'POST') {
+        const name = oneLine(body.name, 40);
+        if (!name) return sendJson(res, 400, { error: '어디에 쓸 키인지 이름을 적어 주세요' });
+        if (S.apiKeys.length >= 20) return sendJson(res, 400, { error: 'API 키는 20개까지 만들 수 있습니다' });
+        const key = 'wk_' + crypto.randomBytes(24).toString('hex');
+        const k = { id: crypto.randomBytes(4).toString('hex'), name, prefix: key.slice(0, 9), hash: sha256(key), created: Date.now(), by: me.name, last: 0 };
+        S.apiKeys.push(k); storage.setSetting('apiKeys', S.apiKeys);
+        const { hash, ...pub } = k;
+        return sendJson(res, 200, { key, info: pub });
+      }
+      if (url.pathname.startsWith('/api/api-keys/') && req.method === 'DELETE') {
+        const id = dec(url.pathname.slice(14));
+        const n = S.apiKeys.length;
+        S.apiKeys = S.apiKeys.filter((k) => k.id !== id); storage.setSetting('apiKeys', S.apiKeys);
+        return sendJson(res, n === S.apiKeys.length ? 404 : 200, n === S.apiKeys.length ? { error: '없는 키입니다' } : {});
+      }
+      if (url.pathname === '/api/report-send') {
+        const to = Number(body.to) || Date.now();
+        const r = await sendReport('보고서', Number(body.from) || to - 86400000, to);
+        return sendJson(res, r.ok ? 200 : 400, r.ok ? {} : { error: r.error });
+      }
+      if (url.pathname === '/api/billing') return sendJson(res, 200, { price: ops.setPrice(body.price) });
+      if (url.pathname === '/api/diag') {
+        const app = String(body.app || '').slice(0, 80);
+        const kind = ['snapshot', 'cpu', 'heap', 'threads', 'histo'].includes(body.kind) ? body.kind : '';
+        if (!app || !kind || !apps.has(app)) return sendJson(res, 400, { error: '대상 또는 종류가 잘못되었습니다' });
+        const d = { id: crypto.randomBytes(6).toString('hex'), app, t: Date.now(), kind, status: 'wait', by: me.name };
+        storage.diagPut(d);
+        const q = diagQueue.get(app) || [];
+        q.push({ id: d.id, kind, sec: Math.min(30, Math.max(2, Number(body.sec) || 10)), t: d.t });
+        diagQueue.set(app, q.slice(-3));
+        return sendJson(res, 200, { id: d.id });
+      }
+      if (url.pathname === '/api/db-cmd') {
+        const kind = ['explain', 'cancel', 'terminate'].includes(body.kind) ? body.kind : '';
+        if (!kind) return sendJson(res, 400, { error: 'bad kind' });
+        const r = dbmon.request(String(body.name || ''), { kind, sql: body.sql, pid: body.pid }, me.name);
+        return sendJson(res, r.error ? 409 : 200, r);
+      }
+      if (url.pathname === '/api/log-rules') {
+        logs.setRules(body.rules);
+        return sendJson(res, 200, { rules: logs.rules() });
+      }
+      if (url.pathname === '/api/custom-rules') {
+        setCustomRules(body.rules);
+        return sendJson(res, 200, { rules: customState() });
+      }
+      if (url.pathname === '/api/settings') {
+        S.rules = mergeRules(body.rules, S.rules.mail.pass);
+        storage.setSetting('rules', S.rules);
+        return sendJson(res, 200, { rules: publicRules() });
+      }
+      if (url.pathname === '/api/mail-test') {
+        const m = mergeRules({ mail: body.mail || {} }, S.rules.mail.pass).mail;
+        // 실제 알림과 같은 모양으로 보낸다. many = 여러 건이 묶였을 때의 모양
+        const now = Date.now();
+        const sample = body.many
+          ? [
+              { level: 'critical', title: '프로세스 중지됨 (nginx)', detail: '이 이름으로 실행 중인 프로그램이 없습니다', target: { kind: 'server', name: 'web-01' }, t: now - 4000 },
+              { level: 'serious', title: '응답시간 지연', detail: '최근 10초 평균 2310ms', target: { kind: 'app', name: 'shop-api' }, t: now - 3000 },
+              { level: 'warning', title: 'CPU 사용률 높음', detail: '93%', target: { kind: 'server', name: 'web-01' }, t: now - 2000 },
+              { level: 'ok', title: '메모리 사용률 높음 해소', detail: '71%', target: { kind: 'server', name: 'db-01' }, t: now - 1000 },
+            ]
+          : [{ level: 'warning', title: 'CPU 사용률 높음', detail: '93% (기준 85%, 6초 지속)', target: { kind: 'server', name: [...servers.keys()][0] || 'web-01' }, t: now }];
+        const mail = buildMail(sample, { dashUrl: DASH_URL, test: true });
+        return sendJson(res, 200, await sendMail(m, mail.subject, mail.text, mail.html));
+      }
+      if (url.pathname === '/api/webhook-test') {
+        const target = String(body.url || '').trim();
+        if (!/^https?:\/\//i.test(target)) return sendJson(res, 400, { error: 'http:// 또는 https:// 로 시작하는 주소를 넣으세요' });
+        return sendJson(res, 200, await sendWebhook(target, '[Watching · 시험] 알림 전송 시험입니다.'));
+      }
+      if (url.pathname === '/api/urls' && req.method === 'POST') {
+        const name = String(body.name || '').trim().slice(0, 40);
+        const target = String(body.url || '').trim().slice(0, 500);
+        const interval = Math.min(3600, Math.max(10, Number(body.interval) || 30));
+        if (!name || /[\/]/.test(name)) return sendJson(res, 400, { error: '이름을 넣으세요 (/ 는 쓸 수 없습니다)' });
+        if (!/^https?:\/\//i.test(target)) return sendJson(res, 400, { error: 'http:// 또는 https:// 로 시작하는 주소를 넣으세요' });
+        if (S.urls.some((u) => u.name === name)) return sendJson(res, 400, { error: '같은 이름이 이미 있습니다' });
+        S.urls.push({ name, url: target, interval });
+        storage.setSetting('urls', S.urls);
+        return sendJson(res, 200, { name });
+      }
+      if (url.pathname === '/api/watches' && req.method === 'POST') {
+        const server = String(body.server || '').slice(0, 80);
+        const kind = body.kind === 'port' ? 'port' : 'proc';
+        let value = String(body.value || '').trim().slice(0, 80);
+        if (!servers.has(server)) return sendJson(res, 400, { error: '서버를 찾을 수 없습니다' });
+        if (kind === 'port') {
+          const n = Number(value);
+          if (!Number.isInteger(n) || n < 1 || n > 65535) return sendJson(res, 400, { error: '포트는 1~65535 사이의 숫자입니다' });
+          value = String(n);
+        } else if (!value) return sendJson(res, 400, { error: '프로그램 이름을 넣으세요' });
+        if (S.watches.some((w) => w.server === server && w.kind === kind && w.value.toLowerCase() === value.toLowerCase())) return sendJson(res, 400, { error: '이미 감시 중입니다' });
+        if (S.watches.length >= 200) return sendJson(res, 400, { error: '감시는 200개까지 등록할 수 있습니다' });
+        const w = { id: Date.now().toString(36) + Math.random().toString(36).slice(2, 6), server, kind, value };
+        S.watches.push(w);
+        storage.setSetting('watches', S.watches);
+        checkWatches(server);
+        return sendJson(res, 200, w);
+      }
+      if (url.pathname === '/api/geo-download') {
+        return geo.download().then(() => sendJson(res, 200, geo.status()), (e) => sendJson(res, 502, { error: String(e.message || e).slice(0, 200) }));
+      }
+      if (url.pathname === '/api/web-origins') {
+        S.webOrigins = cleanOrigins(body.origins);
+        storage.setSetting('webOrigins', S.webOrigins);
+        return sendJson(res, 200, { origins: S.webOrigins });
+      }
+      if (url.pathname === '/api/web-funnel') {
+        const app = String(body.app || '').slice(0, 40);
+        if (!rum.has(app)) return sendJson(res, 404, { error: '없는 사이트입니다' });
+        const steps = cleanSteps(body.steps);
+        const fname = String(body.name || '기본').replace(/[\u0000-\u001f]/g, '').trim().slice(0, 30) || '기본';
+        const list = funnelsOf(app).filter((f) => f.name !== fname);
+        if (steps.length) { if (list.length >= 10) return sendJson(res, 400, { error: '이동 경로는 사이트마다 10개까지 저장할 수 있습니다' }); list.push({ name: fname, steps }); }
+        if (list.length) S.webFunnels[app] = list; else delete S.webFunnels[app];
+        storage.setSetting('webFunnels', S.webFunnels);
+        return sendJson(res, 200, { steps, name: fname, funnels: list.map((f) => f.name) });
+      }
+      if (url.pathname.startsWith('/api/sourcemaps/') && req.method === 'DELETE') {
+        return sourcemaps.remove(url.pathname.slice(16)) ? sendJson(res, 200, { ok: true }) : sendJson(res, 404, { error: '없는 소스맵입니다' });
+      }
+      if (url.pathname.startsWith('/api/watches/') && req.method === 'DELETE') {
+        const id = dec(url.pathname.slice(13));
+        S.watches = S.watches.filter((w) => w.id !== id);
+        storage.setSetting('watches', S.watches);
+        alertState.delete(`watch:${id}`);
+        return sendJson(res, 200, {});
+      }
+      if (url.pathname.startsWith('/api/targets/') && req.method === 'DELETE') {
+        const [k, ...rest] = url.pathname.slice(13).split('/');
+        const r = removeTarget(k, dec(rest.join('/')));
+        return r ? sendJson(res, 200, r) : sendJson(res, 404, { error: '없는 대상입니다' });
+      }
+      if (url.pathname.startsWith('/api/urls/') && req.method === 'DELETE') {
+        removeUrl(dec(url.pathname.slice(10)));
+        return sendJson(res, 200, {});
+      }
+      sendJson(res, 404, { error: 'not found' });
+    })().catch((e) => { // 처리 중 예외가 나도 응답 없이 멈춰 있지 않게 한다
+      console.error('[수집 서버] 요청 처리 중 예외:', (e && e.stack) || e);
+      if (!res.headersSent) sendJson(res, 500, { error: '서버에서 처리하지 못했습니다' }); else res.end();
+    }));
+    return;
+  }
+
+  Object.assign(S, { adminRoutes });
+};

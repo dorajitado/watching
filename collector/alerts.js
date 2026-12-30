@@ -1,0 +1,186 @@
+// 알림: 기준(설정) · 상태가 바뀔 때만 남기는 이벤트 · 웹훅과 메일 전송 · 프로세스/포트 감시 · 직접 만든 조건.
+const crypto = require('node:crypto');
+const { mergeRules } = require('./rules');
+const { sendWebhook, sendMail } = require('./mailer');
+const { mailAddrs } = require('./clean');
+const { buildMail } = require('./mail-template');
+
+module.exports = function createAlerts(S) {
+  const { storage, targets, servers, events, broadcast, DASH_URL } = S;
+
+  // 화면으로 내보낼 때는 비밀번호를 빼고, 저장돼 있는지만 알려 준다
+  const publicRules = () => ({ ...S.rules, mail: { ...S.rules.mail, pass: '', hasPass: !!S.rules.mail.pass } });
+  // 대상에 따로 정한 기준이 있으면 그것을, 없으면 전체 기준을 쓴다
+  const ruleOf = (kind, name, k) => (S.rules.overrides[`${kind}:${name}`] || {})[k] || S.rules[kind][k];
+  // 조건이 지속 시간만큼 이어졌는지 (끊기면 처음부터 다시 센다)
+  const heldSince = new Map();
+  function held(key, on, forSec) {
+    if (!on) { heldSince.delete(key); return false; }
+    if (!heldSince.has(key)) heldSince.set(key, Date.now());
+    return Date.now() - heldSince.get(key) >= (forSec || 0) * 1000 - 500;
+  }
+  S.rules = mergeRules(storage.getSetting('rules'));
+
+  // ---------- 프로세스 · 포트 감시 ----------
+  // 에이전트가 10초마다 보내는 "실행 중인 프로그램 이름"과 "열려 있는 포트"에 감시 대상이 있는지 본다 (에이전트 쪽 설정 불필요)
+  S.watches = storage.getSetting('watches') || []; // [{id, server, kind: 'proc'|'port', value}]
+  const procKey = (s) => String(s).toLowerCase().replace(/\.exe$/, '');
+  function watchHit(w, p) {
+    if (w.kind === 'port') return Array.isArray(p.ports) ? p.ports.includes(Number(w.value)) : null;
+    if (!p.names) return null; // 판단할 정보가 없음 (오래된 에이전트)
+    const key = procKey(w.value);
+    if (Object.keys(p.names).some((n) => procKey(n) === key)) return true;
+    return (p.cmds || []).some((c) => c.toLowerCase().includes(String(w.value).toLowerCase()));
+  }
+  function checkWatches(server) {
+    const sv = servers.get(server);
+    if (!sv) return;
+    for (const w of S.watches) {
+      if (w.server !== server) continue;
+      const hit = watchHit(w, sv.procs);
+      if (hit === null) continue;
+      setAlert(`watch:${w.id}`, !hit, 'critical', w.kind === 'proc' ? `프로세스 중지됨 (${w.value})` : `포트 닫힘 (${w.value})`, w.kind === 'proc' ? '이 이름으로 실행 중인 프로그램이 없습니다' : '이 포트로 접속을 받는 프로그램이 없습니다', { kind: 'server', name: server });
+    }
+  }
+
+  const LEVEL_LABEL = { ok: '해소', warning: '주의', serious: '경고', critical: '심각' };
+  S.webhookLast = null; // 마지막 전송 결과
+
+  S.mailLast = null;
+
+  // 알림이 몰릴 때 메일이 쏟아지지 않게, 5초 동안 모아서 한 통으로 보낸다
+  let mailQueue = [];
+  let mailTimer = null;
+  // 이 알림을 받을 사람: 기본 받는 주소 + 그 대상에 따로 정한 사람 (only 면 그 사람에게만)
+  function mailTo(ev) {
+    const key = ev.target ? `${ev.target.kind}:${ev.target.name}` : '';
+    const hit = (S.rules.notify.routes || []).filter((r) => key && (r.target === key || r.target === `${ev.target.kind}:*`));
+    const base = hit.some((r) => r.only) ? [] : mailAddrs(S.rules.mail.to);
+    return [...new Set([...base, ...hit.flatMap((r) => mailAddrs(r.to))])].sort();
+  }
+  function queueMail(ev) {
+    const to = mailTo(ev);
+    if (!to.length) return;
+    mailQueue.push({ ev, to: to.join(', ') });
+    if (mailTimer) return;
+    mailTimer = setTimeout(() => {
+      const all = mailQueue;
+      mailQueue = [];
+      mailTimer = null;
+      // 받는 사람이 같은 알림끼리 한 통으로 묶는다
+      const groups = new Map();
+      for (const q of all) groups.set(q.to, [...(groups.get(q.to) || []), q.ev]);
+      for (const [to, list] of groups) {
+        const mail = buildMail(list.slice(0, 30), { dashUrl: DASH_URL });
+        sendMail({ ...S.rules.mail, to }, mail.subject, mail.text, mail.html).then((r) => {
+          if (!r.ok && (!S.mailLast || S.mailLast.ok)) console.error(`메일 전송 실패: ${r.error}`);
+          S.mailLast = r;
+        });
+      }
+    }, 5000);
+  }
+  function notify(ev) {
+    const w = S.rules.webhook;
+    if (!w.levels.includes(ev.level)) return;
+    const text = `[Watching · ${LEVEL_LABEL[ev.level] || ev.level}] ${ev.target ? ev.target.name + ' · ' : ''}${ev.title}${ev.detail ? ' — ' + ev.detail : ''}`;
+    if (S.rules.mail.host) queueMail(ev);
+    if (!w.url) return;
+    sendWebhook(w.url, text).then((r) => {
+      if (!r.ok && (!S.webhookLast || S.webhookLast.ok)) console.error(`알림 전송 실패: ${r.error || 'HTTP ' + r.status}`);
+      S.webhookLast = r;
+    });
+  }
+
+  // ---------- 이벤트(알림) ----------
+  let eventSeq = storage.maxEventId();
+  function pushEvent(level, title, detail, target) {
+    const ev = { id: ++eventSeq, t: Date.now(), level, title, detail, target };
+    events.push(ev);
+    storage.event(ev);
+    notify(ev);
+    if (events.length > 300) events.shift();
+    broadcast('event', ev);
+  }
+  // 상태가 바뀔 때만(발생 ↔ 해소) 이벤트를 남긴다.
+  const alertState = new Map();
+  // 수집 서버가 꺼져 있던 동안의 판단:
+  //  · 수집 서버가 꺼지기 전에 이미 끊겨 있던 대상 → "이미 알린 것"으로 둔다 (켤 때마다 같은 알림이 다시 쏟아지지 않게). 데이터가 다시 오면 해소로 기록된다.
+  //  · 수집 서버가 꺼질 때까지 살아 있던 대상 → 켠 뒤 정해 둔 시간 안에 돌아오지 않으면 "응답 없음"으로 알린다 (꺼져 있는 사이에 죽은 서버를 놓치지 않게).
+  const START_AT = Date.now();
+  const aliveUntil = Math.max(Number(storage.getSetting('aliveAt')) || 0, ...[...targets.values()].map((t) => t.last || 0)); // 수집 서버가 마지막으로 살아 있던 때
+  for (const t of targets.values()) if (t.kind !== 'url' && t.kind !== 'web' && t.last && aliveUntil - t.last > 60000) alertState.set(`alive:${t.kind}:${t.name}`, true);
+  setInterval(() => storage.setSetting('aliveAt', Date.now()), 20000).unref();
+  const firing = new Map(); // 지금 이어지고 있는 알림: key → { level, title, detail, target, since, last }
+  function setAlert(key, on, level, title, detail, target) {
+    if (on && firing.has(key)) { const f = firing.get(key); f.detail = detail; f.level = level; } // 다시 알릴 때 최신 수치를 쓴다
+    if (on === (alertState.get(key) || false)) return;
+    alertState.set(key, on);
+    if (on) firing.set(key, { level, title, detail, target, since: Date.now(), last: Date.now() }); else firing.delete(key);
+    pushEvent(on ? level : 'ok', on ? title : `${title} 해소`, detail, target);
+  }
+
+  // 다시 알리기: 문제가 풀리지 않은 채 정해 둔 시간이 지나면 한 번 더 보낸다 (알림 기록에는 남기지 않고 전송만)
+  setInterval(() => {
+    const every = (S.rules.notify.repeat || 0) * 60000;
+    if (!every) return;
+    const now = Date.now();
+    for (const [k, f] of firing) {
+      if (f.target && f.target.kind && !targets.has(`${f.target.kind}:${f.target.name}`)) { firing.delete(k); alertState.delete(k); continue; } // 지운 대상의 알림은 다시 보내지 않는다
+      if (now - f.last < every) continue;
+      f.last = now;
+      notify({ t: now, level: f.level, title: `${f.title} (${Math.round((now - f.since) / 60000)}분째 계속)`, detail: f.detail, target: f.target, repeat: true });
+    }
+  }, 20000);
+
+  // ---------- 직접 만든 알림 조건 ----------
+  // 기본 항목(위의 rules)으로 부족할 때, 지표·방향·기준값·지속 시간·등급을 골라 만든 조건
+  const CUSTOM_METRICS = { server: ['cpu', 'mem', 'disk', 'rx', 'tx', 'procs', 'gpu', 'gpuTemp', 'ioUtil', 'inode'], app: ['tps', 'avg', 'errRate', 'errs', 'active', 'heapMb', 'heapPct', 'lag', 'gcMs', 'threads', 'poolUse', 'poolWait'] };
+  const METRIC_LABEL = { ioUtil: '디스크가 바쁜 정도', inode: '파일 개수 한도(inode) 사용률', cpu: 'CPU 사용률', mem: '메모리 사용률', disk: '디스크 사용률', rx: '네트워크 수신', tx: '네트워크 송신', procs: '실행 중인 프로그램 수', gpu: 'GPU 사용률', gpuTemp: 'GPU 온도', tps: '초당 처리량', avg: '평균 응답시간', errRate: '에러율', errs: '실패한 요청 수', active: '처리 중인 요청', heapMb: '힙 메모리 사용량', heapPct: '힙 메모리 사용률', lag: '이벤트 루프 지연', gcMs: 'GC 에 쓴 시간', threads: '스레드 수', poolUse: 'DB 커넥션 풀 사용률', poolWait: 'DB 커넥션 대기 시간' };
+  const METRIC_UNIT = { ioUtil: '%', inode: '%', cpu: '%', mem: '%', disk: '%', rx: 'KB/s', tx: 'KB/s', procs: '개', gpu: '%', gpuTemp: '℃', tps: '건/초', avg: 'ms', errRate: '%', errs: '건', active: '건', heapMb: 'MB', heapPct: '%', lag: 'ms', gcMs: 'ms/초', threads: '개', poolUse: '%', poolWait: 'ms' };
+  const cleanCustom = (list) =>
+    (Array.isArray(list) ? list : [])
+      .filter((r) => r && CUSTOM_METRICS[r.kind] && CUSTOM_METRICS[r.kind].includes(r.metric) && isFinite(Number(r.value)))
+      .slice(0, 50)
+      .map((r) => ({
+        id: typeof r.id === 'string' && /^[a-f0-9]{10}$/.test(r.id) ? r.id : crypto.randomBytes(5).toString('hex'),
+        name: String(r.name || '').replace(/[\u0000-\u001f]/g, ' ').trim().slice(0, 60) || METRIC_LABEL[r.metric],
+        kind: r.kind, target: String(r.target || '').slice(0, 100), metric: r.metric, op: r.op === '<=' ? '<=' : '>=',
+        value: Number(r.value), for: Math.max(0, Math.min(3600, Math.round(Number(r.for) || 0))), level: ['warning', 'serious', 'critical'].includes(r.level) ? r.level : 'warning',
+      }));
+  let customRules = cleanCustom(storage.getSetting('customRules'));
+  const customKey = (r, name) => `custom:${r.id}:${name}`;
+  function checkCustom(kind, name, values) {
+    for (const r of customRules) {
+      if (r.kind !== kind || (r.target && r.target !== name) || !(r.metric in values)) continue;
+      const v = values[r.metric];
+      const hit = v != null && isFinite(v) && (r.op === '<=' ? v <= r.value : v >= r.value);
+      const key = customKey(r, name);
+      setAlert(key, held(key, hit, r.for), r.level, r.name, `${METRIC_LABEL[r.metric]} ${v == null ? '–' : Number(v.toFixed(1))}${METRIC_UNIT[r.metric]} (기준 ${r.value}${METRIC_UNIT[r.metric]} ${r.op === '<=' ? '이하' : '이상'})`, { kind, name });
+    }
+  }
+  // 조건을 지우거나 바꾸면 그 조건으로 울리던 알림은 조용히 내린다
+  function setCustomRules(list) {
+    const next = cleanCustom(list);
+    const keep = new Set(next.map((r) => JSON.stringify(r)));
+    for (const r of customRules) if (!keep.has(JSON.stringify(r))) for (const k of [...alertState.keys()]) if (k.startsWith(`custom:${r.id}:`)) { alertState.delete(k); heldSince.delete(k); }
+    customRules = next;
+    storage.setSetting('customRules', customRules);
+  }
+  const customState = () => customRules.map((r) => ({ ...r, firing: [...alertState].filter(([k, on]) => on && k.startsWith(`custom:${r.id}:`)).map(([k]) => k.slice(`custom:${r.id}:`.length)) }));
+
+  // 연결 끊김 감지 (1초마다 불린다)
+  function checkAlive(now) {
+    for (const t of targets.values()) {
+      if (t.kind === 'url' || t.kind === 'web') continue; // URL은 수집 서버가 직접 확인하고, 브라우저는 방문자가 없으면 조용한 것이 정상이다
+      if (t.kind === 'app' && t.os === 'otel') continue; // OpenTelemetry 앱은 요청이 있을 때만 보낸다. 조용한 것이 정상이다
+      // 켜기 전부터 끊겨 있던 대상은 그대로 "끊김"으로 두고, 나머지는 켠 시각부터 센다 (켜자마자 한꺼번에 울리지 않게)
+      const silent = S.rules.silent.on && now - (alertState.get(`alive:${t.kind}:${t.name}`) && t.last < START_AT ? t.last : Math.max(t.last, START_AT)) > S.rules.silent.value * 1000;
+      const tg = { kind: t.kind, name: t.name };
+      // 게임은 플레이를 멈추면 끊기는 것이 정상이라 낮은 등급으로 알린다
+      if (t.kind === 'game') setAlert(`alive:game:${t.name}`, silent, 'warning', '게임 연결 끊김', `플레이 종료 또는 ${S.rules.silent.value}초 이상 미수신`, tg);
+      else setAlert(`alive:${t.kind}:${t.name}`, silent, 'critical', '에이전트 응답 없음', `${S.rules.silent.value}초 이상 데이터 미수신`, tg);
+    }
+  }
+
+  Object.assign(S, { publicRules, ruleOf, heldSince, held, procKey, watchHit, checkWatches, LEVEL_LABEL, mailTo, queueMail, notify, pushEvent, alertState, START_AT, aliveUntil, firing, setAlert, CUSTOM_METRICS, METRIC_LABEL, METRIC_UNIT, cleanCustom, customKey, checkCustom, setCustomRules, customState, checkAlive });
+};

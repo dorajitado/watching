@@ -1,0 +1,293 @@
+// 수집: 에이전트가 보낸 묶음 하나를 받아 대상별로 보관 · 저장하고, 기준을 넘었는지 본다.
+const crypto = require('node:crypto');
+const { badName, strict, numKeys, num, cleanTx, shapeServer, shapeProcs } = require('./clean');
+
+module.exports = function createIngest(S) {
+  const { foreign, storage, servers, apps, games, txById, newServer, newApp, newGame, getOr, touch, broadcast, txPoint, ruleOf, held, checkWatches, pushEvent, setAlert, traceRoot, logs, releases, dbmon, netmon, checkCustom } = S;
+
+  const USAGE_KIND = { server: 'server', procs: 'server', log: 'server', app: 'app', diag: 'app', db: 'db', 'db-result': 'db', game: 'game', snmp: 'net' };
+
+  // 대상 → 자동 프로파일을 마지막으로 받은 시각
+  const autoDiagAt = new Map();
+
+  // ---------- 서버 ----------
+  function checkServer(m) {
+    const a = m.agent;
+    const tg = { kind: 'server', name: a };
+    // 항목 하나: 기준을 넘은 상태가 지속 시간만큼 이어지면 알린다
+    const check = (k, value, level, title, detail, sub = '') => {
+      const r = ruleOf('server', a, k);
+      setAlert(`${k}:${a}${sub}`, held(`${k}:${a}${sub}`, r.on && value >= r.value, r.for), level, title, detail, tg);
+    };
+    check('cpu', m.cpu, 'warning', 'CPU 사용률 높음', `${m.cpu.toFixed(0)}%`);
+    const memPct = (m.memUsed / m.memTotal) * 100;
+    check('mem', memPct, 'warning', '메모리 사용률 높음', `${memPct.toFixed(0)}%`);
+    // GPU: 여러 장이면 가장 높은 값으로 본다
+    const gpus = Array.isArray(m.gpu) ? m.gpu : [];
+    if (gpus.length) {
+      const util = Math.max(...gpus.map((g) => g.util || 0));
+      check('gpu', util, 'warning', 'GPU 사용률 높음', `${util.toFixed(0)}%`);
+      const gm = Math.max(...gpus.map((g) => (g.memTotal ? (g.memUsed / g.memTotal) * 100 : 0)));
+      check('gpuMem', gm, 'warning', 'GPU 메모리 부족', `${gm.toFixed(0)}% 사용`);
+      const temp = Math.max(...gpus.map((g) => g.temp || 0));
+      check('gpuTemp', temp, 'serious', 'GPU 온도 높음', `${temp.toFixed(0)}℃`);
+    }
+    for (const d of m.disks || []) {
+      const pct = (d.used / d.total) * 100;
+      check('disk', pct, 'critical', `디스크 여유 공간 부족 (${d.name})`, `${pct.toFixed(0)}% 사용`, `:${d.name}`);
+    }
+    checkCustom('server', a, {
+      cpu: m.cpu, mem: memPct, disk: (m.disks || []).length ? Math.max(...m.disks.map((d) => (d.used / d.total) * 100)) : null,
+      rx: m.netRx / 1024, tx: m.netTx / 1024, procs: m.procCount != null ? m.procCount : Array.isArray(m.procs) ? m.procs.length : null,
+      gpu: gpus.length ? Math.max(...gpus.map((g) => g.util || 0)) : null, gpuTemp: gpus.length ? Math.max(...gpus.map((g) => g.temp || 0)) : null,
+      ioUtil: m.io ? m.io.util : null, inode: (m.disks || []).some((d) => d.inodes) ? Math.max(...m.disks.filter((d) => d.inodes).map((d) => (d.inodesUsed / d.inodes) * 100)) : null,
+    });
+  }
+
+  // ---------- 애플리케이션 ----------
+  function checkApp(name, app, stat) {
+    const tg = { kind: 'app', name };
+    const recent = app.stats.slice(-10);
+    const count = recent.reduce((s, x) => s + x.tps, 0);
+    const errs = recent.reduce((s, x) => s + x.err, 0);
+    const errRate = count ? (errs / count) * 100 : 0;
+    const avg = count ? recent.reduce((s, x) => s + x.avg * x.tps, 0) / count : 0;
+    const R = (k) => ruleOf('app', name, k);
+    const on = (k, cond) => held(`${k}:${name}`, R(k).on && cond, R(k).for);
+    setAlert(`err:${name}`, on('errRate', count >= 20 && errRate >= R('errRate').value), 'critical', '에러율 급증', `최근 10초 ${errRate.toFixed(1)}%`, tg);
+    setAlert(`slow:${name}`, on('slow', count >= 20 && avg >= R('slow').value), 'serious', '응답시간 지연', `최근 10초 평균 ${avg.toFixed(0)}ms`, tg);
+    setAlert(`active:${name}`, on('active', stat.active >= R('active').value), 'serious', '액티브 트랜잭션 적체', `${stat.active}건 진행 중`, tg);
+    checkCustom('app', name, { tps: recent.length ? count / recent.length : 0, avg, errRate, errs, active: stat.active });
+  }
+
+  // 트레이서가 1초 묶음으로 보내므로 "도착 시각"이 아니라 "종료 시각"의 초 단위로 센다.
+  // 묶음이 늦게 도착해도 빠지지 않도록 2초 전 구간을 확정해 내보낸다.
+  function addToBucket(app, x) {
+    // 늦게 도착한 기록(OpenTelemetry 는 몇 초씩 모아서 보낸다)도 집계에서 빠지지 않게, 이미 마감한 초 대신 지금 초에 넣는다
+    const sec = Math.max(Math.floor(x.end / 1000), Math.floor(Date.now() / 1000) - 1);
+    const b = app.buckets.get(sec) || { count: 0, sum: 0, err: 0 };
+    b.count++;
+    b.sum += x.elapsed;
+    if (x.error) b.err++;
+    app.buckets.set(sec, b);
+  }
+
+  // 최근 60초 호출 관계
+  function topology(name, app) {
+    const cut = Date.now() - 60000;
+    const edges = new Map();
+    const add = (from, to, kind, el, err) => {
+      const k = `${from}>${to}`;
+      const e = edges.get(k) || { from, to, kind, calls: 0, sum: 0, err: 0 };
+      e.calls++;
+      e.sum += el;
+      if (err) e.err++;
+      edges.set(k, e);
+    };
+    for (let i = app.tx.length - 1; i >= 0; i--) {
+      const x = app.tx[i];
+      if (x.end < cut) break;
+      add('사용자', name, 'http', x.elapsed, x.error);
+      for (const s of x.steps) if (s.target) add(name, s.target, s.t, s.el, s.err);
+    }
+    return [...edges.values()].map((e) => ({
+      from: e.from,
+      to: e.to,
+      kind: e.kind,
+      perSec: e.calls / 60,
+      avg: e.sum / e.calls,
+      errRate: (e.err / e.calls) * 100,
+    }));
+  }
+
+  // ---------- 게임 ----------
+  function ingestGame(name, msg, now) {
+    const g = getOr(games, name, newGame);
+    const tg = { kind: 'game', name };
+    const frames = Array.isArray(msg.frames) ? msg.frames.slice(0, 1000) : [];
+    const sum = frames.reduce((s, v) => s + v, 0);
+    const sec = {
+      t: now,
+      fps: sum > 0 ? (frames.length * 1000) / sum : 0,
+      avg: frames.length ? sum / frames.length : 0,
+      worst: frames.length ? Math.max(...frames) : 0,
+      managedMb: msg.managedMb || 0,
+      totalMb: msg.totalMb || 0,
+      gc: msg.gc || 0,
+      fighting: msg.fighting || 0,
+      scene: String(msg.scene || ''),
+      x: msg.x || 0,
+      y: msg.y || 0,
+      z: msg.z || 0,
+      health: msg.health || 0,
+      maxHealth: msg.maxHealth || 0,
+    };
+    g.series.push(sec);
+    storage.gameSeries(name, sec);
+
+    // 프레임별 시각은 묶음의 끝에서부터 거꾸로 계산한다
+    const points = [];
+    let t = now;
+    for (let i = frames.length - 1; i >= 0; i--) {
+      points.push([Math.round(t), Math.round(frames[i] * 10) / 10]);
+      t -= frames[i];
+    }
+    points.reverse();
+    g.frames.push(...points);
+
+    const spikes = (msg.spikes || []).slice(0, 50);
+    const logs = (msg.logs || []).slice(0, 20);
+    const spans = (msg.spans || []).slice(0, 20);
+    const notes = (msg.events || []).slice(0, 50);
+    g.spikes.push(...spikes);
+    g.logs.push(...logs);
+    g.spans.push(...spans);
+    g.notes.push(...notes);
+    for (const [kind, list] of [['spikes', spikes], ['logs', logs], ['spans', spans], ['notes', notes]]) for (const it of list) storage.gameItem(name, kind, it, it.t || it.end || now);
+
+    for (const l of logs) pushEvent('serious', `게임 ${l.level === 'Exception' ? '예외' : '에러'}`, String(l.msg || '').slice(0, 120), tg);
+    g.lowFps = frames.length && sec.fps < S.rules.game.fps.value ? g.lowFps + 1 : 0;
+    setAlert(`fps:${name}`, S.rules.game.fps.on && g.lowFps >= 5, 'warning', '프레임 저하', `${sec.scene} · ${sec.fps.toFixed(0)} FPS`, tg);
+
+    broadcast('game', { agent: name, sec, frames: points, spikes, logs, spans, notes });
+  }
+
+  // 초당 통계를 확정해 내보낸다 (1초마다 불린다)
+  function statTick(now) {
+    const sec = Math.floor(now / 1000) - 2;
+    for (const [name, app] of apps) {
+      // 수집 서버가 잠깐 멈췄다 돌아오면 그 사이의 초가 여러 개 밀려 있다. 버리지 않고 이번 초에 합친다.
+      const b = { count: 0, sum: 0, err: 0 };
+      for (const [k, v] of app.buckets) if (k <= sec) { b.count += v.count; b.sum += v.sum; b.err += v.err; app.buckets.delete(k); }
+      const stat = {
+        t: sec * 1000 + 500,
+        tps: b.count,
+        avg: b.count ? b.sum / b.count : 0,
+        err: b.err,
+        active: now - app.active.t < 5000 ? app.active.list.length : 0,
+      };
+      app.stats.push(stat);
+      storage.stat(name, stat);
+      checkApp(name, app, stat);
+      broadcast('stat', { agent: name, ...stat });
+    }
+  }
+
+  // ---------- 수집 ----------
+  // 원격 진단: 관리자가 요청하면 다음 전송의 응답에 실어 에이전트로 보낸다
+  const rtInfo = new Map();
+  const diagQueue = new Map(); // 앱 → [{ id, kind, sec, t }]
+  function takeDiag(name) {
+    const q = diagQueue.get(name);
+    if (!q || !q.length) return null;
+    diagQueue.delete(name);
+    return { cmd: q };
+  }
+  setInterval(() => {
+    // 90초 안에 결과가 오지 않으면 실패로 닫는다
+    for (const [name, q] of diagQueue) if (q.every((c) => Date.now() - c.t > 30000)) diagQueue.delete(name);
+  }, 10000).unref();
+
+  function ingest(msg) {
+    const now = Date.now();
+    const name = String(msg.agent || '').slice(0, 80);
+    if (!name || badName(name)) return;
+    if (USAGE_KIND[msg.type] && foreign(USAGE_KIND[msg.type], name)) return;
+    if (msg.type === 'server') msg = shapeServer(strict(msg));
+    else if (msg.type === 'procs') msg = shapeProcs(strict(msg));
+    switch (msg.type) {
+      case 'server': {
+        touch('server', name, { os: msg.os, host: msg.info && msg.info.host });
+        const m = { ...msg, agent: name, t: now };
+        delete m.type;
+        getOr(servers, name, newServer).samples.push(m);
+        storage.sample(m);
+        checkServer(m);
+        broadcast('server', m);
+        break;
+      }
+      case 'procs':
+        touch('server', name);
+        getOr(servers, name, newServer).procs = { t: now, list: msg.list || [], names: msg.names, cmds: msg.cmds, ports: msg.ports };
+        broadcast('procs', { agent: name, ...servers.get(name).procs });
+        checkWatches(name);
+        break;
+      case 'app': {
+        if (Array.isArray(msg.logs) && msg.logs.length) logs.ingest('app', name, msg.logs);
+        // 트레이서가 1초마다 보내는 묶음: 종료된 트랜잭션 + 진행 중 목록
+        touch('app', name, { ...(msg.host ? { host: String(msg.host).slice(0, 80) } : {}), ...(msg.otel ? { os: 'otel' } : {}) });
+        if (msg.rel != null) releases.seen(name, msg.rel);
+        if (msg.rtInfo && typeof msg.rtInfo === 'object') rtInfo.set(name, strict(msg.rtInfo, true));
+        if (msg.rt && typeof msg.rt === 'object') {
+          msg.rt = strict(msg.rt);
+          const pools = (Array.isArray(msg.pools) ? msg.pools : []).filter((p) => p && typeof p === 'object').slice(0, 20).map((p) => { const o = { name: String(p.name == null ? '' : p.name).slice(0, 80) }; for (const k of Object.keys(p).slice(0, 20)) if (k !== 'name') o[k] = num(p[k]); return o; });
+          storage.rt(name, now, msg.rt, pools);
+          const r = msg.rt;
+          const v = { heapMb: (r.heap || 0) / 1048576, heapPct: r.heapMax ? (r.heap / r.heapMax) * 100 : 0, gcMs: (r.gcMs || 0) / 5 };
+          if (r.lag != null) v.lag = r.lag;
+          if (r.threads != null) v.threads = r.threads;
+          if (pools.length) {
+            v.poolUse = Math.max(...pools.map((p) => (p.max ? (((p.total || 0) - (p.idle || 0)) / p.max) * 100 : 0)));
+            v.poolWait = Math.max(...pools.map((p) => p.acqMax || 0));
+          }
+          checkCustom('app', name, v);
+        }
+        const app = getOr(apps, name, newApp);
+        const points = [];
+        for (const raw of Array.isArray(msg.tx) ? msg.tx.slice(0, 5000) : []) {
+          const x = cleanTx(raw);
+          if (!x) continue; // 형식이 맞지 않는 기록은 버린다
+          x.agent = name;
+          if (typeof x.trace === 'string' && x.trace.length === 32 && !traceRoot.has(x.trace)) { traceRoot.set(x.trace, x.id); if (traceRoot.size > 30000) traceRoot.delete(traceRoot.keys().next().value); }
+          app.tx.push(x);
+          storage.tx(name, x);
+          txById.set(x.id, x);
+          if (x.rum) storage.link(String(x.rum).slice(0, 32), x.id, name, x.end); // 브라우저의 서버 호출과 이어 준다
+          addToBucket(app, x);
+          points.push(txPoint(x));
+        }
+        app.active = { t: now, list: (Array.isArray(msg.active) ? msg.active : []).filter((a) => a && typeof a === 'object' && !Array.isArray(a)).slice(0, 500).map((a) => numKeys({ ...a })) };
+        if (points.length) broadcast('tx', { agent: name, points });
+        broadcast('active', { agent: name, ...app.active });
+        break;
+      }
+      case 'db':
+        dbmon.ingest(name, msg);
+        break;
+      case 'snmp':
+        netmon.ingest(name, msg);
+        break;
+      case 'db-result':
+        dbmon.result(name, msg);
+        break;
+      case 'log': {
+        // 서버 에이전트가 읽어 보낸 로그 파일의 새 줄
+        touch('server', name, {});
+        logs.ingest('server', name, msg.lines);
+        break;
+      }
+      case 'diag': {
+        // 에이전트가 돌려준 진단 결과
+        // 느린 요청이 몰려 에이전트가 스스로 뜬 CPU 프로파일 (대상마다 5분에 한 번만 받는다)
+        if (msg.auto) {
+          const r = msg.result;
+          if (msg.kind !== 'cpu' || !msg.ok || !apps.has(name) || !r || !Array.isArray(r.top) || Date.now() - (autoDiagAt.get(name) || 0) < 300000) break;
+          autoDiagAt.set(name, Date.now());
+          const num = (v) => (Number.isFinite(Number(v)) ? Number(v) : 0);
+          storage.diagPut({ id: crypto.randomBytes(6).toString('hex'), app: name, t: Date.now(), kind: 'cpu', status: 'done', by: '자동 · ' + String(msg.why || '느린 요청이 몰림').replace(/[\u0000-\u001f<>]/g, '').slice(0, 80),
+            data: { sec: num(r.sec), totalMs: num(r.totalMs), top: r.top.slice(0, 40).map((x) => ({ fn: String((x && x.fn) || '').slice(0, 120), file: String((x && x.file) || '').slice(0, 300), line: num(x && x.line), ms: num(x && x.ms), pct: num(x && x.pct) })) } });
+          break;
+        }
+        const d = storage.diagOne(String(msg.id || ''));
+        if (d && d.app === name && d.status === 'wait') storage.diagPut({ ...d, status: msg.ok ? 'done' : 'fail', data: msg.ok ? msg.result : { error: String(msg.error || '실패').slice(0, 500) } });
+        break;
+      }
+      case 'game':
+        touch('game', name);
+        ingestGame(name, msg, now);
+        break;
+    }
+  }
+
+  Object.assign(S, { USAGE_KIND, autoDiagAt, checkServer, checkApp, addToBucket, topology, ingestGame, statTick, rtInfo, diagQueue, takeDiag, ingest });
+};

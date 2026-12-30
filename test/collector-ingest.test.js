@@ -1,0 +1,167 @@
+// 수집 → 화면 · 조회 API · 알림까지 이어지는 흐름을 확인한다.
+const { test, before, after } = require('node:test');
+const assert = require('node:assert/strict');
+const http = require('node:http');
+const { start, sleep, until, sample, tx } = require('./helper');
+
+let c;
+before(async () => { c = await start(); });
+after(() => c.stop());
+
+const otlp = (service) => ({ resourceSpans: [{ resource: { attributes: [{ key: 'service.name', value: { stringValue: service } }] }, scopeSpans: [{ spans: [{ traceId: 'e'.repeat(32), spanId: 'f'.repeat(16), name: 'GET /x', kind: 2, startTimeUnixNano: String(Date.now() * 1e6), endTimeUnixNano: String((Date.now() + 5) * 1e6) }] }] }] });
+
+test('서버 지표: 처음 보낸 순간 대상으로 등록되고 화면에 나온다', async () => {
+  assert.equal(await c.ingest(sample('web-01', { cpu: 37, info: { host: 'web-01.local' } })), 204);
+  const snap = await c.snapshot();
+  const t = snap.targets.find((x) => x.name === 'web-01');
+  assert.equal(t.kind, 'server');
+  assert.equal(t.os, 'Linux');
+  assert.equal(t.host, 'web-01.local');
+  const m = snap.servers['web-01'].samples.at(-1);
+  assert.equal(m.cpu, 37);
+  assert.equal(m.disks[0].name, '/');
+  const hist = await until(async () => { const r = await c.get('/api/history?kind=server&name=web-01'); return r.json && JSON.stringify(r.json).includes('37') ? r : null; }, 5000);
+  assert.ok(hist, '기간 조회에서도 읽혀야 한다');
+});
+
+test('애플리케이션: 요청 상세 · 통계 · 요청 찾기에서 같은 요청이 보인다', async () => {
+  const ok = tx({ service: 'GET /orders', elapsed: 40 });
+  const slow = tx({ service: 'GET /report', elapsed: 2400, sqlTime: 2100, steps: [{ t: 'sql', name: 'SELECT * FROM big WHERE day = ?', target: 'shop@db', off: 10, el: 2100, rows: '15' }] });
+  const bad = tx({ service: 'POST /pay', elapsed: 90, error: 'card declined' });
+  assert.equal(await c.ingest({ type: 'app', agent: 'shop-api', host: 'web-01', tx: [ok, slow, bad], active: [{ id: 'a1', service: 'GET /long', elapsed: '1200' }] }), 204);
+  const snap = await c.snapshot();
+  const app = snap.apps['shop-api'];
+  assert.equal(app.tx.length, 3);
+  assert.equal(app.active.list[0].elapsed, 1200, '숫자로 바뀌어야 한다');
+  assert.equal(snap.targets.find((x) => x.name === 'shop-api').host, 'web-01');
+  const one = (await c.get('/api/tx/' + slow.id)).json;
+  assert.equal(one.service, 'GET /report');
+  assert.equal(one.steps[0].rows, 15);
+  assert.equal(one.agent, 'shop-api');
+  // 통계는 저장된 기록에서 만든다 (저장은 1초마다 모아서 한다)
+  const stats = await until(async () => { const t = (await c.get('/api/app/shop-api/stats')).text; return t.includes('GET /report') && t.includes('SELECT * FROM big'); });
+  assert.ok(stats, '통계에 서비스와 SQL 이 나와야 한다');
+  const errs = (await c.get('/api/app/shop-api/tx?error=1')).text;
+  assert.ok(errs.includes(bad.id) && !errs.includes(ok.id), '에러만 찾기');
+  const slowOnly = (await c.get('/api/app/shop-api/tx?min=1000')).text;
+  assert.ok(slowOnly.includes(slow.id) && !slowOnly.includes(bad.id), '느린 것만 찾기');
+  assert.equal((await c.get('/api/tx/no-such-id')).status, 404);
+  // 초당 통계가 만들어지는지 (2초 뒤에 확정한다)
+  const stat = await until(async () => (await c.snapshot()).apps['shop-api'].stats.find((s) => s.tps === 3), 6000);
+  assert.ok(stat, '세 건이 한 초의 통계로 잡혀야 한다');
+  assert.equal(stat.err, 1);
+});
+
+test('프로세스 감시: 프로그램이 사라지면 알리고, 돌아오면 해소로 남긴다', async () => {
+  await c.ingest(sample('watch-sv'));
+  await c.ingest({ type: 'procs', agent: 'watch-sv', list: [{ name: 'nginx', count: 1, cpu: 0, mem: 1 }], names: { nginx: 1 }, cmds: ['nginx: master process'], ports: [80] });
+  assert.equal((await c.post('/api/watches', { server: 'no-such', kind: 'proc', value: 'nginx' })).status, 400);
+  assert.equal((await c.post('/api/watches', { server: 'watch-sv', kind: 'port', value: '99999' })).status, 400);
+  const w = await c.post('/api/watches', { server: 'watch-sv', kind: 'proc', value: 'nginx' });
+  const p = await c.post('/api/watches', { server: 'watch-sv', kind: 'port', value: '80' });
+  assert.equal(w.status, 200);
+  assert.equal(p.status, 200);
+  assert.equal((await c.post('/api/watches', { server: 'watch-sv', kind: 'proc', value: 'NGINX' })).status, 400, '같은 감시는 두 번 등록되지 않는다');
+  const mine = (e) => e.target && e.target.name === 'watch-sv';
+  assert.ok(!(await c.events()).some(mine), '정상일 때는 알림이 없다');
+  await c.ingest({ type: 'procs', agent: 'watch-sv', list: [], names: { sshd: 1 }, cmds: ['sshd'], ports: [22] });
+  const ev = (await c.events()).filter(mine);
+  assert.deepEqual(ev.map((e) => e.title).sort(), ['포트 닫힘 (80)', '프로세스 중지됨 (nginx)']);
+  assert.ok(ev.every((e) => e.level === 'critical'));
+  await c.ingest({ type: 'procs', agent: 'watch-sv', list: [], names: { nginx: 1 }, cmds: [], ports: [80] });
+  const titles = (await c.events()).filter(mine).map((e) => e.title);
+  assert.ok(titles.includes('프로세스 중지됨 (nginx) 해소') && titles.includes('포트 닫힘 (80) 해소'));
+  assert.equal((await c.del('/api/watches/' + w.json.id)).status, 200);
+});
+
+test('기준을 넘으면 알리고(지속 시간 없음), 내려오면 해소로 남긴다', async () => {
+  await c.ingest(sample('hot-sv', { memUsed: 7.9e9 }));
+  const up = (await c.events()).find((e) => e.target && e.target.name === 'hot-sv');
+  assert.equal(up.title, '메모리 사용률 높음');
+  assert.equal(up.level, 'warning');
+  await c.ingest(sample('hot-sv', { memUsed: 7.9e9 }));
+  assert.equal((await c.events()).filter((e) => e.target && e.target.name === 'hot-sv').length, 1, '같은 상태가 이어지면 다시 알리지 않는다');
+  await c.ingest(sample('hot-sv', { memUsed: 2e9 }));
+  assert.ok((await c.events()).some((e) => e.target && e.target.name === 'hot-sv' && e.title === '메모리 사용률 높음 해소' && e.level === 'ok'));
+  await c.ingest(sample('full-sv', { disks: [{ name: '/', total: 100, used: 10 }, { name: '/data', total: 100, used: 99 }] }));
+  const disk = (await c.events()).find((e) => e.target && e.target.name === 'full-sv');
+  assert.equal(disk.title, '디스크 여유 공간 부족 (/data)');
+});
+
+test('데이터가 끊기면 "응답 없음"으로 알린다 (요청이 있을 때만 보내는 OpenTelemetry 앱은 제외)', async () => {
+  assert.equal((await c.post('/api/settings', { rules: { silent: { on: true, value: 5 } } })).status, 200);
+  await c.ingest(sample('quiet-sv'));
+  assert.equal((await c.post('/v1/traces', otlp('otel-svc'))).status, 200);
+  const ev = await c.waitEvent((e) => e.title === '에이전트 응답 없음' && e.target.name === 'quiet-sv', 12000);
+  assert.ok(ev, '5초쯤 뒤에 알림이 와야 한다');
+  assert.equal(ev.level, 'critical');
+  await sleep(1500);
+  const all = await c.events();
+  assert.ok(!all.some((e) => e.target && e.target.name === 'otel-svc'), 'OpenTelemetry 앱은 조용해도 알리지 않는다');
+  await c.ingest(sample('quiet-sv'));
+  assert.ok(await c.waitEvent((e) => e.title === '에이전트 응답 없음 해소' && e.target.name === 'quiet-sv', 4000), '데이터가 다시 오면 해소');
+  await c.post('/api/settings', { rules: {} });
+});
+
+test('URL 모니터링: 등록하면 확인을 시작하고, 지우면 알림도 함께 사라진다', async () => {
+  let status = 200;
+  const site = http.createServer((req, res) => { res.writeHead(status).end('ok'); });
+  await new Promise((r) => site.listen(0, '127.0.0.1', r));
+  const url = `http://127.0.0.1:${site.address().port}/health`;
+  try {
+    assert.equal((await c.post('/api/urls', { name: 'bad/name', url })).status, 400);
+    assert.equal((await c.post('/api/urls', { name: 'ftp', url: 'ftp://x' })).status, 400);
+    assert.equal((await c.post('/api/urls', { name: '상태 확인', url, interval: 10 })).status, 200);
+    assert.equal((await c.post('/api/urls', { name: '상태 확인', url })).status, 400, '같은 이름은 안 된다');
+    const first = await until(async () => { const u = (await c.snapshot()).urls['상태 확인']; return u && u.checks.length ? u.checks[0] : null; }, 6000);
+    assert.ok(first && first.ok && first.status === 200, '첫 확인이 성공으로 기록돼야 한다');
+    assert.ok((await c.snapshot()).targets.some((t) => t.kind === 'url' && t.name === '상태 확인'));
+    assert.equal((await c.del('/api/targets/url/' + encodeURIComponent('상태 확인'))).status, 200);
+    const snap = await c.snapshot();
+    assert.ok(!snap.urls['상태 확인'] && !snap.targets.some((t) => t.kind === 'url'));
+    assert.equal((await c.get('/api/settings')).json.urls.length, 0);
+    // 설정 화면의 지우기 버튼이 쓰는 주소로도 지워진다
+    assert.equal((await c.post('/api/urls', { name: 'second', url, interval: 10 })).status, 200);
+    assert.equal((await c.del('/api/urls/second')).status, 200);
+    assert.equal((await c.get('/api/settings')).json.urls.length, 0);
+  } finally {
+    status = 500;
+    site.closeAllConnections();
+    site.close();
+  }
+});
+
+test('직접 만든 알림 조건: 기준을 넘으면 정한 등급으로 알린다', async () => {
+  const r = await c.post('/api/custom-rules', { rules: [{ name: '수신 폭주', kind: 'server', target: 'net-sv', metric: 'rx', op: '>=', value: 500, for: 0, level: 'serious' }, { kind: 'server', metric: 'no-such-metric', value: 1 }] });
+  assert.equal(r.status, 200);
+  assert.equal(r.json.rules.length, 1, '모르는 지표는 버린다');
+  await c.ingest(sample('net-sv', { netRx: 100 * 1024 }));
+  assert.ok(!(await c.events()).some((e) => e.title === '수신 폭주'));
+  await c.ingest(sample('net-sv', { netRx: 900 * 1024 }));
+  const ev = (await c.events()).find((e) => e.title === '수신 폭주');
+  assert.ok(ev && ev.level === 'serious' && ev.target.name === 'net-sv');
+  await c.ingest(sample('other-sv', { netRx: 900 * 1024 }));
+  assert.equal((await c.events()).filter((e) => e.title === '수신 폭주').length, 1, '다른 대상에는 적용하지 않는다');
+  await c.post('/api/custom-rules', { rules: [] });
+});
+
+test('브라우저 키: 맞는 키만 받고, 허용한 사이트 주소에서 온 것만 받는다', async () => {
+  const body = JSON.stringify({ sid: 's'.repeat(16), items: [] });
+  const send = (key, origin) => c.req('POST', `/rum?app=shop-web&key=${key}`, { body, headers: { 'content-type': 'text/plain', ...(origin ? { origin } : {}) } });
+  assert.equal((await send('wb_' + '0'.repeat(24))).status, 401);
+  assert.notEqual((await send(c.browserKey, 'https://shop.example.com')).status, 403);
+  assert.equal((await c.post('/api/web-origins', { origins: ['https://shop.example.com', 'not a url'] })).json.origins.length, 1);
+  assert.notEqual((await send(c.browserKey, 'https://shop.example.com')).status, 403);
+  assert.equal((await send(c.browserKey, 'https://evil.example')).status, 403);
+  await c.post('/api/web-origins', { origins: [] });
+});
+
+test('에이전트 설치 파일: 주소가 채워져 내려가고, 목록에 없는 파일은 주지 않는다', async () => {
+  const sh = await c.req('GET', '/install.sh');
+  assert.equal(sh.status, 200);
+  assert.ok(sh.text.includes(`http://127.0.0.1:${c.port}`) && !sh.text.includes('__URL__'));
+  assert.equal((await c.req('GET', '/install/server-agent.js')).status, 200);
+  assert.equal((await c.req('GET', '/install/..%2fcollector%2fproject.json')).status, 404);
+  assert.equal((await c.req('GET', '/install/browser.js')).status, 404);
+  assert.equal((await c.req('GET', '/install.sh', { headers: { 'x-forwarded-for': '203.0.113.9' } })).status, 401, '밖에서는 프로젝트 키가 있어야 한다');
+});

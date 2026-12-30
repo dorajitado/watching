@@ -27,7 +27,42 @@ node start.js
 | 폴더 | 내용 |
 |---|---|
 | `collector/` | 수집 서버 (수신 · 저장 · 알림 · 로그인 · 대시보드 제공) |
+| `test/` | 자동 테스트 (`npm test`) |
 | `agent/` | 서버 에이전트, 애플리케이션 자동 추적(Node.js), JVM 에이전트(`java/`), DB 에이전트(`db-agent.js` · PostgreSQL · MySQL), 네트워크 장비 에이전트(`snmp-agent.js` · SNMP v2c), 브라우저 스크립트, 설치 스크립트 |
 | `web/` | 대시보드 화면 |
 | `demo-app/` | 데모 쇼핑몰 |
 | `vserver/`, `docker-compose.yml` | Docker 로 띄우는 연습용 가상 서버 (`.env.example` 을 `.env` 로 복사해 키를 넣음) |
+
+## 테스트
+
+```
+npm test            # 전체 (약 40초)
+npm run test:quick  # 서버를 띄우지 않는 단위 테스트만 (1초)
+```
+
+테스트는 실행할 때마다 빈 포트에 시험용 수집 서버를 따로 띄우고 임시 폴더에 저장합니다. 돌고 있는 수집 서버와 그 데이터 · 프로젝트 키는 건드리지 않습니다. 따로 설치할 것은 없습니다 (Node.js 내장 `node:test`).
+
+| 파일 | 확인하는 것 |
+|---|---|
+| `unit.test.js` | 밖에서 온 값 다듬기, 알림 기준의 틀 |
+| `collector-security.test.js` | 스크립트 끼워 넣기, 잘못된 이름 · 묶음, 로그인 없는 접근, 다른 사이트의 요청 |
+| `collector-access.test.js` | 계정별 권한, 프로젝트 분리, API 키, 대상 지우기 |
+| `collector-ingest.test.js` | 수신, 통계, 알림과 해소, 프로세스 · 포트 · URL 감시 |
+| `collector-storage.test.js` | 재시작 뒤 유지, 저장 파일 잠금, 꺼져 있던 사이의 알림 |
+| `collector-smoke.test.js` | 모든 주소를 한 번씩 불러 서버 오류가 없는지 |
+| `agent.test.js` | SQL 값 가리기, 에이전트가 붙은 앱의 예외 전달, ESM 앱, 서버 에이전트 |
+
+## 수집 서버의 구성
+
+| 파일 | 맡은 일 |
+|---|---|
+| `server.js` | 시작점: 아래 모듈을 잇고 주기 작업과 HTTP 서버를 켠다 |
+| `config.js` | 포트 · 프로젝트 키 · HTTPS 같은 시작 설정 |
+| `core.js` | 대상 목록, 최근 데이터, 프로젝트, 계정별 권한, 실시간 연결 |
+| `ingest.js` | 에이전트가 보낸 데이터 받기 |
+| `alerts.js`, `rules.js`, `mailer.js` | 알림 판단, 알림 기준, 웹훅 · 메일 보내기 |
+| `urlmon.js` | URL 모니터링 |
+| `http-access.js` | 로그인과 권한 검사 (한 곳에서만 한다) |
+| `http-agent.js`, `http-read.js`, `http-admin.js` | 에이전트용 주소, 조회 API, 설정을 바꾸는 API |
+| `clean.js` | 밖에서 온 값을 다듬는 함수 |
+| `storage.js`, `auth.js`, `rum.js`, `dbmon.js` … | 저장, 로그인, 브라우저, DB 등 기능별 모듈 |

@@ -1,0 +1,139 @@
+// 에이전트 · 브라우저 스크립트 · 설치 프로그램이 쓰는 주소 (프로젝트 키로 확인하고, 로그인은 필요 없다).
+const fs = require('node:fs');
+const path = require('node:path');
+const { isLocal } = require('./clean');
+
+module.exports = function createAgentRoutes(S) {
+  const { tlsFiles, SCHEME, projectOfKey, keyOk, auth, targets, otel, otelMore, ops, USAGE_KIND, logs, dbmon, sourcemaps, rum, takeDiag, ingest, sendJson, PASS } = S;
+
+  // 처리했으면 그 결과를, 이 파일이 맡는 주소가 아니면 PASS 를 돌려준다
+  function agentRoutes(req, res, url) {
+    // OpenTelemetry 표준 형식(OTLP/HTTP JSON)의 추적 데이터
+    const otlp = req.method === 'POST' && /^\/v1\/(traces|logs|metrics)$/.exec(url.pathname);
+    if (otlp) {
+      const what = otlp[1];
+      if (!isLocal(req) && !keyOk(req)) return sendJson(res, 401, { error: 'invalid project key (x-watching-key 헤더가 필요합니다)' });
+      // 추적 · 로그 · 지표를 같은 방식으로 받는다. JSON(http/json) 과 protobuf(http/protobuf — 대부분 OTel 에이전트의 기본값) 를 모두 받는다. gzip 으로 압축해 보내도 된다.
+      const ctype = String(req.headers['content-type'] || '');
+      const proto = ctype.includes('protobuf');
+      if (!proto && !ctype.includes('json')) return sendJson(res, 415, { error: 'OTLP/HTTP 의 JSON 또는 protobuf 형식만 받습니다 (gRPC 는 받지 않습니다). OTEL_EXPORTER_OTLP_PROTOCOL=http/protobuf 로 설정하세요.' });
+      const chunks = [];
+      let size = 0;
+      req.on('data', (c) => { size += c.length; if (size > 5e6) req.destroy(); else chunks.push(c); });
+      req.on('end', () => {
+        try {
+          let raw = Buffer.concat(chunks);
+          if (String(req.headers['content-encoding'] || '').includes('gzip')) raw = require('node:zlib').gunzipSync(raw, { maxOutputLength: 3e7 });
+          const pb = require('./otlp-proto');
+          const body = proto ? (what === 'traces' ? pb(raw) : pb[what](raw)) : JSON.parse(raw.toString());
+          S.ingestProject = projectOfKey(req.headers['x-watching-key']) || 'default';
+          S.ingestKeyed = !!req.headers['x-watching-key'];
+          let r;
+          try { r = what === 'traces' ? otel.traces(body) : otelMore[what](body); } finally { S.ingestProject = null; S.ingestKeyed = false; }
+          for (const s of r.services) ops.usage('app', s, Math.round(size / r.services.length));
+          if (proto) { res.writeHead(200, { 'content-type': 'application/x-protobuf' }); res.end(); } // 빈 응답 = 모두 받음
+          else sendJson(res, 200, { partialSuccess: {} });
+        } catch (e) {
+          sendJson(res, 400, { error: 'bad payload: ' + e.message });
+        }
+      });
+      return;
+    }
+    if (req.method === 'POST' && url.pathname === '/ingest') {
+      if (!isLocal(req) && !keyOk(req)) return sendJson(res, 401, { error: 'invalid project key' });
+      const chunks = [];
+      let size = 0;
+      req.on('data', (c) => {
+        size += c.length;
+        if (size > 5e6) req.destroy();
+        else chunks.push(c);
+      });
+      req.on('end', () => {
+        try {
+          const msg = JSON.parse(Buffer.concat(chunks).toString());
+          // 다른 프로젝트가 이미 쓰는 이름으로는 받지 않는다 (서로의 데이터가 섞이지 않게)
+          const proj = projectOfKey(req.headers['x-watching-key']) || 'default';
+          const tk = msg && USAGE_KIND[msg.type] && targets.get(`${USAGE_KIND[msg.type]}:${String(msg.agent || '').slice(0, 80)}`);
+          if (tk && (tk.project || 'default') !== proj && (tk.project || proj !== 'default') && req.headers['x-watching-key']) return sendJson(res, 409, { error: '다른 프로젝트가 이미 쓰고 있는 이름입니다. 대상 이름을 바꿔 주세요.' });
+          S.ingestProject = proj;
+          try { ingest(msg); } finally { S.ingestProject = null; }
+          if (msg && USAGE_KIND[msg.type] && msg.agent) ops.usage(USAGE_KIND[msg.type], String(msg.agent), size);
+          const back = msg && msg.type === 'app' ? takeDiag(String(msg.agent || '').slice(0, 80)) : msg && msg.type === 'db' ? dbmon.take(String(msg.agent || '').slice(0, 80)) : null;
+          if (back) sendJson(res, 200, back);
+          else res.writeHead(204).end();
+        } catch {
+          sendJson(res, 400, { error: 'bad payload' });
+        }
+      });
+      return;
+    }
+
+    // 브라우저 모니터링: 웹페이지가 받아 가는 스크립트와, 그 스크립트가 보내는 데이터 (로그인 없이 열려 있다)
+    if (url.pathname === '/browser.js') {
+      return fs.readFile(path.join(__dirname, '..', 'agent', 'browser.js'), (err, data) => {
+        if (err) return res.writeHead(404).end();
+        res.writeHead(200, { 'content-type': 'text/javascript; charset=utf-8', 'cache-control': 'max-age=300', 'access-control-allow-origin': '*', 'cross-origin-resource-policy': 'cross-origin' });
+        res.end(data);
+      });
+    }
+    if (url.pathname === '/replay.js') {
+      return fs.readFile(path.join(__dirname, '..', 'agent', 'replay.js'), (err, data) => {
+        if (err) return res.writeHead(404).end();
+        res.writeHead(200, { 'content-type': 'text/javascript; charset=utf-8', 'cache-control': 'max-age=300', 'access-control-allow-origin': '*', 'cross-origin-resource-policy': 'cross-origin' });
+        res.end(data);
+      });
+    }
+    if (rum.accept(req, res, url)) return;
+
+    // 소스맵 올리기: 배포 스크립트는 프로젝트 키로, 대시보드에서는 관리자 계정으로.
+    //   POST /sourcemap?app=<사이트 이름>&file=<압축된 스크립트의 주소>&release=<배포 버전>   본문 = .map 파일
+    if (url.pathname === '/sourcemap' && req.method === 'POST') {
+      const byAdmin = () => {
+        const u = auth.userOf(req), o = req.headers.origin;
+        return !!u && u.role === 'admin' && (isLocal(req) || !!tlsFiles) && String(req.headers['content-type'] || '').startsWith('application/json') && (!o || o === `${SCHEME}://${req.headers.host}`);
+      };
+      if (!keyOk(req) && !byAdmin()) return sendJson(res, auth.userOf(req) ? 403 : 401, { error: auth.userOf(req) ? '소스맵은 관리자만 올릴 수 있습니다' : '프로젝트 키(x-watching-key)나 관리자 로그인이 필요합니다' });
+      const chunks = [];
+      let size = 0, over = false;
+      req.on('data', (c) => { size += c.length; if (size > sourcemaps.MAX_SIZE) over = true; else chunks.push(c); });
+      req.on('end', () => {
+        if (over) return sendJson(res, 413, { error: '파일이 너무 큽니다 (30MB까지)' });
+        const r = sourcemaps.put(url.searchParams.get('app'), url.searchParams.get('release'), url.searchParams.get('file'), Buffer.concat(chunks).toString());
+        sendJson(res, r.ok ? 200 : 400, r);
+      });
+      return;
+    }
+
+    // 설치 파일: 에이전트를 설치할 서버가 받아 간다. 다른 서버에서는 프로젝트 키가 있어야 한다.
+    // 수집 서버의 인증서 (공개해도 되는 정보). 에이전트가 자체 서명 인증서를 믿게 할 때 쓴다.
+    if (url.pathname === '/install/ca.crt') {
+      if (!tlsFiles) return res.writeHead(404).end();
+      res.writeHead(200, { 'content-type': 'application/x-pem-file', 'cache-control': 'no-store' });
+      return res.end(tlsFiles.cert);
+    }
+    if (url.pathname === '/install.sh' || url.pathname === '/install.ps1' || url.pathname.startsWith('/install/')) {
+      if (!isLocal(req) && !keyOk(req)) return sendJson(res, 401, { error: 'invalid project key' });
+      const name = url.pathname.replace(/^\/(install\/)?/, '');
+      if (name === 'watching-agent.jar') {
+        // JVM 에이전트 (바이너리)
+        return fs.readFile(path.join(__dirname, '..', 'agent', 'java', name), (err, data) => {
+          if (err) return res.writeHead(404).end();
+          res.writeHead(200, { 'content-type': 'application/java-archive', 'cache-control': 'no-store' });
+          res.end(data);
+        });
+      }
+      if (!['install.sh', 'install.ps1', 'server-agent.js', 'tracer.js', 'auto.js', 'db-agent.js', 'snmp-agent.js'].includes(name)) return res.writeHead(404).end();
+      fs.readFile(path.join(__dirname, '..', 'agent', name), 'utf8', (err, text) => {
+        if (err) return res.writeHead(404).end();
+        // 설치 스크립트에는 "이 파일을 받은 주소"를 수집 서버 주소로 채워 준다
+        const body = text.replace(/\r\n/g, '\n').replace('__URL__', `${SCHEME}://${req.headers.host}`);
+        res.writeHead(200, { 'content-type': 'text/plain; charset=utf-8', 'cache-control': 'no-store' });
+        res.end(body);
+      });
+      return;
+    }
+    return PASS;
+  }
+
+  Object.assign(S, { agentRoutes });
+};
