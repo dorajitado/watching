@@ -86,13 +86,39 @@ const INFO = {
 let procCount = 0;
 
 let warned = '';
-function send(payload) {
-  callCollector(`${COLLECTOR}/ingest`, {
+// 수집 서버에 닿지 않는 동안의 서버 지표는 모아 두었다가(최대 600건) 다시 닿으면 원래 시각으로 보낸다. 그래프에 빈 구간이 생기지 않는다.
+const heldSamples = [];
+let draining = false;
+function keepSample(p) {
+  if (p.type !== 'server') return;
+  heldSamples.push(p);
+  if (heldSamples.length > 600) heldSamples.shift();
+}
+function post(payload) {
+  return callCollector(`${COLLECTOR}/ingest`, {
     method: 'POST',
     headers: { 'content-type': 'application/json', 'x-watching-key': KEY },
-    body: JSON.stringify({ agent: AGENT, ...payload }),
-  })
+    body: JSON.stringify({ agent: AGENT, ...payload, now: Date.now() }), // at = 잰 시각, now = 보낸 시각
+  });
+}
+async function drainSamples() {
+  if (draining) return;
+  draining = true;
+  try {
+    while (heldSamples.length) {
+      const r = await post(heldSamples[0]);
+      if (r.status >= 500) break;
+      heldSamples.shift();
+    }
+  } catch {}
+  draining = false;
+}
+function send(payload) {
+  if (payload.type === 'server') payload = { ...payload, at: Date.now() };
+  if (payload.type === 'server' && heldSamples.length) { keepSample(payload); drainSamples(); return; } // 밀린 것부터 순서대로
+  post(payload)
     .then((r) => {
+      if (r.status >= 500) keepSample(payload);
       // 키가 틀리면 조용히 버려지지 않도록 한 번만 알린다
       if (r.status === 401 && warned !== '401') {
         warned = '401';
@@ -103,6 +129,7 @@ function send(payload) {
       }
     })
     .catch(() => {
+      keepSample(payload);
       // 수집 서버가 내려가 있어도 에이전트는 계속 돈다
       if (warned !== 'down') {
         warned = 'down';

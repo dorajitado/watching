@@ -48,12 +48,13 @@ module.exports = function createIngest(S) {
   function checkApp(name, app, stat) {
     const tg = { kind: 'app', name };
     const sum = (list) => { const count = list.reduce((s, x) => s + x.tps, 0), errs = list.reduce((s, x) => s + x.err, 0); return { count, errs, errRate: count ? (errs / count) * 100 : 0, avg: count ? list.reduce((s, x) => s + x.avg * x.tps, 0) / count : 0 }; };
-    const recent = app.stats.slice(-10);
+    const live = app.stats.slice(-240).filter((x) => !x.late); // 늦게 도착해 끼워 넣은 과거의 초는 지금의 판단에 쓰지 않는다
+    const recent = live.slice(-10);
     const { count, errs, errRate, avg } = sum(recent);
     // 알림 판단: 보통은 최근 10초(20건 이상). 요청이 적은 서비스는 10초에 20건이 모이지 않으므로 최근 1분(5건 이상)을 본다.
     // 에러율은 한두 건으로 크게 흔들리므로, 1분으로 볼 때는 실패가 3건 이상일 때만 알린다.
     const wide = count < 20;
-    const w = wide ? sum(app.stats.slice(-60)) : { count, errs, errRate, avg };
+    const w = wide ? sum(live.slice(-60)) : { count, errs, errRate, avg };
     const enough = wide ? w.count >= 5 : true;
     const span = wide ? '최근 1분' : '최근 10초';
     const R = (k) => ruleOf('app', name, k);
@@ -68,7 +69,9 @@ module.exports = function createIngest(S) {
   // 묶음이 늦게 도착해도 빠지지 않도록 2초 전 구간을 확정해 내보낸다.
   function addToBucket(app, x) {
     // 늦게 도착한 기록(OpenTelemetry 는 몇 초씩 모아서 보낸다)도 집계에서 빠지지 않게, 이미 마감한 초 대신 지금 초에 넣는다
-    const sec = Math.max(Math.floor(x.end / 1000), Math.floor(Date.now() / 1000) - 1);
+    // 앞선 시각도 지금 초로 당긴다 (미래의 초에 넣으면 그 초가 올 때까지 집계와 알림이 늦어진다)
+    const nowSec = Math.floor(Date.now() / 1000);
+    const sec = Math.min(nowSec, Math.max(Math.floor(x.end / 1000), nowSec - 1));
     const b = app.buckets.get(sec) || { count: 0, sum: 0, err: 0 };
     b.count++;
     b.sum += x.elapsed;
@@ -202,11 +205,15 @@ module.exports = function createIngest(S) {
     switch (msg.type) {
       case 'server': {
         touch('server', name, { os: msg.os, host: msg.info && msg.info.host });
-        const m = { ...msg, agent: name, t: now };
-        delete m.type;
-        getOr(servers, name, newServer).samples.push(m);
+        // 에이전트가 잰 시각(at)과 보낸 시각(now)의 차이만큼 과거의 기록이다 (두 값 모두 에이전트의 시계라, 시계가 틀려도 차이는 맞다)
+        const heldMs = Number(msg.now) - Number(msg.at);
+        const late = Number.isFinite(heldMs) && heldMs > 5000 && heldMs < 86400000;
+        const m = { ...msg, agent: name, t: late ? now - heldMs : now };
+        delete m.type; delete m.at; delete m.now;
+        const sv = getOr(servers, name, newServer);
+        if (late && sv.samples.length && sv.samples[sv.samples.length - 1].t > m.t) { sv.samples.push(m); sv.samples.sort((a, b) => a.t - b.t); } else sv.samples.push(m);
         storage.sample(m);
-        checkServer(m);
+        if (!late) checkServer(m); // 지나간 기록으로는 알리지 않는다
         broadcast('server', m);
         break;
       }
@@ -238,21 +245,49 @@ module.exports = function createIngest(S) {
         }
         const app = getOr(apps, name, newApp);
         const points = [];
+        // 앱 서버의 시계가 수집 서버와 다르면 기록 시각을 맞춘다 (now = 에이전트가 보낸 순간의 그쪽 시계). 5초 안쪽은 전송 지연으로 본다.
+        const sentAt = Number(msg.now);
+        const skew = Number.isFinite(sentAt) && sentAt > 0 && Math.abs(now - sentAt) >= 5000 ? now - sentAt : 0;
+        if (Number.isFinite(sentAt) && sentAt > 0) setAlert(`skew:${name}`, Math.abs(skew) >= 30000, 'warning', '서버 시계가 맞지 않음', `애플리케이션 서버의 시계가 수집 서버보다 ${Math.round(Math.abs(skew) / 1000)}초 ${skew < 0 ? '빠릅니다' : '느립니다'}. 기록 시각은 자동으로 맞췄지만, 서버의 시간 동기화(NTP)를 확인하세요`, { kind: 'app', name });
+        const lateStats = new Map(); // 늦게 도착한 기록(수집 서버가 꺼져 있던 동안의 것)의 초별 합계
         for (const raw of Array.isArray(msg.tx) ? msg.tx.slice(0, 5000) : []) {
           const x = cleanTx(raw);
           if (!x) continue; // 형식이 맞지 않는 기록은 버린다
           x.agent = name;
+          if (skew) { x.start += skew; x.end += skew; }
           if (typeof x.trace === 'string' && x.trace.length === 32 && !traceRoot.has(x.trace)) { traceRoot.set(x.trace, x.id); if (traceRoot.size > 30000) traceRoot.delete(traceRoot.keys().next().value); }
           app.tx.push(x);
           storage.tx(name, x);
           txById.set(x.id, x);
           if (x.rum) storage.link(String(x.rum).slice(0, 32), x.id, name, x.end); // 브라우저의 서버 호출과 이어 준다
-          addToBucket(app, x);
+          if (now - x.end > 15000) { // 한참 지난 기록: 지금의 처리량 · 알림에 섞지 않고 원래 시각의 통계로 남긴다
+            const sec = Math.floor(x.end / 1000);
+            const b = lateStats.get(sec) || { count: 0, sum: 0, err: 0 };
+            b.count++; b.sum += x.elapsed; if (x.error) b.err++;
+            lateStats.set(sec, b);
+          } else addToBucket(app, x);
           points.push(txPoint(x));
         }
-        app.active = { t: now, list: (Array.isArray(msg.active) ? msg.active : []).filter((a) => a && typeof a === 'object' && !Array.isArray(a)).slice(0, 500).map((a) => numKeys({ ...a })) };
+        if (lateStats.size) {
+          app.tx.sort((a, b) => a.end - b.end);
+          for (const [sec, b] of lateStats) {
+            const stat = { t: sec * 1000 + 500, tps: b.count, avg: b.sum / b.count, err: b.err, active: 0, late: true };
+            storage.stat(name, stat);
+            if (now - stat.t < S.RETENTION_MS) app.stats.push(stat);
+          }
+          app.stats.sort((a, b) => a.t - b.t);
+        }
         if (points.length) broadcast('tx', { agent: name, points });
-        broadcast('active', { agent: name, ...app.active });
+        // 처리 중인 요청: 같은 이름으로 여러 대(여러 프로세스)가 돌면 각자의 목록을 따로 기억했다가 합친다. 합치지 않으면 마지막에 보낸 쪽 것만 남아 숫자가 오락가락한다.
+        if (Array.isArray(msg.active)) { // 밀린 기록만 보내는 전송에는 이 목록이 없다
+          const inst = String(msg.inst || msg.host || '').slice(0, 120);
+          const list = msg.active.filter((a) => a && typeof a === 'object' && !Array.isArray(a)).slice(0, 500).map((a) => numKeys({ ...a }));
+          const insts = app.insts || (app.insts = new Map());
+          insts.set(inst, { t: now, list });
+          for (const [k, v] of insts) if (now - v.t > 5000) insts.delete(k);
+          app.active = { t: now, insts: insts.size, list: insts.size > 1 ? [...insts].flatMap(([k, v]) => v.list.map((a) => ({ ...a, inst: k }))).slice(0, 1000) : list };
+          broadcast('active', { agent: name, ...app.active });
+        }
         break;
       }
       case 'db':

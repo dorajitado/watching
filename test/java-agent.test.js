@@ -86,3 +86,29 @@ test('OkHttp 의 execute(): 주소 · 시간 · 상태를 기록한다 (OkHttp �
   assert.equal(api[0].status, 200);
   assert.ok(api[0].el >= 250, String(api[0].el));
 });
+
+test('수집 서버가 꺼져 있던 동안의 요청 기록을 모아 두었다가 다시 보낸다', { skip: !hasJdk && 'JDK 가 없습니다' }, async () => {
+  const http = require('node:http');
+  const cport = await freePort(), aport = await freePort();
+  let out2 = '';
+  const app = spawn('java', ['-javaagent:' + path.join(ROOT, 'agent', 'java', 'watching-agent.jar'), '-Dwatching.url=http://127.0.0.1:' + cport, '-Dwatching.app=java-hold', '-Dwatching.diag=0', '-cp', out, 'HttpDemo', String(aport)], { stdio: ['ignore', 'pipe', 'pipe'] });
+  app.stdout.on('data', (d) => (out2 += d));
+  app.stderr.on('data', (d) => (out2 += d));
+  const got = [];
+  const s = http.createServer((req, res) => { let b = ''; req.on('data', (d) => (b += d)); req.on('end', () => { try { got.push(JSON.parse(b)); } catch {} res.writeHead(204).end(); }); });
+  try {
+    assert.ok(await until(() => out2.includes('READY'), 20000), out2);
+    for (let i = 0; i < 3; i++) assert.equal((await fetch(`http://127.0.0.1:${aport}/t/send`)).status, 200);
+    await new Promise((r) => setTimeout(r, 3500)); // 이 동안 수집 서버는 없다
+    await new Promise((r) => s.listen(cport, '127.0.0.1', r));
+    const all = await until(() => { const t = got.flatMap((m) => m.tx || []).filter((t) => t.service === 'GET /t/send'); return t.length >= 3 ? t : null; }, 10000);
+    assert.ok(all, '모아 둔 3건이 와야 한다: ' + got.flatMap((m) => m.tx || []).length + ' ' + out2.slice(-300));
+    assert.equal(new Set(all.map((t) => t.id)).size, 3, '겹쳐 보내지 않는다');
+    const m = got.find((x) => (x.tx || []).length);
+    assert.ok(m.now >= all[0].end + 2000, '보낸 시각(now)이 함께 와야 한다');
+    assert.ok(m.inst, '어느 프로세스인지(inst)가 함께 와야 한다');
+  } finally {
+    app.kill(); await new Promise((r) => app.once('exit', r));
+    s.closeAllConnections(); if (s.listening) await new Promise((r) => s.close(r));
+  }
+});

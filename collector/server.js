@@ -57,7 +57,8 @@ S.sendReport = (title, from, to) => {
   return sendMail(S.rules.mail, m.subject, m.text, m.html);
 };
 setInterval(() => {
-  for (const d of report.due(Date.now())) S.sendReport(d.title, d.from, d.to).then((r) => { if (!r.ok) console.error('보고서 메일 전송 실패: ' + r.error); });
+  // 실패하면 알림 메일과 같은 간격으로 다시 보낸다
+  for (const d of report.due(Date.now())) S.deliver(() => S.sendReport(d.title, d.from, d.to), (r) => { if (!r.ok) console.error(`보고서 메일 전송 실패: ${r.error}${r.retrying ? ' (다시 보냅니다)' : ''}`); });
 }, 60000).unref();
 
 // ---------- 감사 기록 · 사용량 ----------
@@ -92,6 +93,7 @@ setInterval(() => rum.tick(), 5000);
 
 require('./ingest')(S);
 require('./urlmon')(S);
+require('./upkeep')(S);
 
 // 대상 지우기: 목록에서 빼고 그 대상의 기록을 모두 지운다. 에이전트가 아직 데이터를 보내고 있으면 다음 데이터가 올 때 새 대상으로 다시 생긴다.
 const DROP_KINDS = ['server', 'app', 'web', 'db', 'net', 'game', 'url'];

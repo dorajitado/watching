@@ -106,6 +106,19 @@ module.exports = function createAdminRoutes(S) {
         setCustomRules(body.rules);
         return sendJson(res, 200, { rules: customState() });
       }
+      // 점검 중 알림 끄기 / 다시 켜기
+      if (url.pathname === '/api/mute' && req.method === 'POST') {
+        const m = S.setMute(body.minutes, body.targets, body.note, me.name);
+        return sendJson(res, 200, { mute: m });
+      }
+      if (url.pathname === '/api/mute' && req.method === 'DELETE') { S.endMute(); return sendJson(res, 200, { mute: null }); }
+      // 수집 서버 관리: 살아 있다는 신호, 백업, 인증서
+      if (url.pathname === '/api/upkeep' && req.method === 'POST') return sendJson(res, 200, S.upkeep.set(body));
+      if (url.pathname === '/api/backup' && req.method === 'POST') return sendJson(res, 200, { result: await S.upkeep.backup(), ...S.upkeep.view() });
+      if (url.pathname === '/api/heartbeat-test' && req.method === 'POST') {
+        const r = await S.upkeep.sendBeat();
+        return r ? sendJson(res, 200, r) : sendJson(res, 400, { error: '신호를 보낼 주소를 먼저 저장하세요' });
+      }
       if (url.pathname === '/api/settings') {
         S.rules = mergeRules(body.rules, S.rules.mail.pass);
         storage.setSetting('rules', S.rules);
@@ -137,8 +150,16 @@ module.exports = function createAdminRoutes(S) {
         const interval = Math.min(3600, Math.max(10, Number(body.interval) || 30));
         if (!name || /[\/]/.test(name)) return sendJson(res, 400, { error: '이름을 넣으세요 (/ 는 쓸 수 없습니다)' });
         if (!/^https?:\/\//i.test(target)) return sendJson(res, 400, { error: 'http:// 또는 https:// 로 시작하는 주소를 넣으세요' });
+        const slow = Math.min(60000, Math.max(0, Math.round(Number(body.slow)) || 0)); // 이 시간(ms) 넘게 걸리면 느림으로 알린다 (0 = 보지 않음)
+        const expect = String(body.expect == null ? '' : body.expect).replace(/[\r\n]/g, ' ').trim().slice(0, 200); // 응답에 이 글자가 있어야 정상
+        const old = S.urls.find((u) => u.name === name);
+        if (old && body.edit === true) { // 고치기
+          Object.assign(old, { url: target, interval, slow, expect });
+          storage.setSetting('urls', S.urls);
+          return sendJson(res, 200, { name });
+        }
         if (S.urls.some((u) => u.name === name)) return sendJson(res, 400, { error: '같은 이름이 이미 있습니다' });
-        S.urls.push({ name, url: target, interval });
+        S.urls.push({ name, url: target, interval, slow, expect });
         storage.setSetting('urls', S.urls);
         return sendJson(res, 200, { name });
       }

@@ -132,12 +132,37 @@ public class WatchingAgent {
     }
   }
 
+  // 수집 서버에 닿지 않아 보내지 못한 요청 기록 묶음 (JSON 배열의 내용). 애플리케이션 메모리를 지키려고 모두 합쳐 800만 글자까지만 둔다.
+  static final java.util.ArrayDeque<String> HELD = new java.util.ArrayDeque<String>();
+  static final java.util.ArrayDeque<Integer> HELD_N = new java.util.ArrayDeque<Integer>();
+  static long heldChars = 0;
+  static final long MAX_HELD_CHARS = 8000000L;
+  static String inst;
+  static String head() {
+    if (inst == null) { try { inst = ManagementFactory.getRuntimeMXBean().getName(); } catch (Throwable e) { inst = host(); } }
+    // now = 보낸 순간의 이 서버 시계 (수집 서버가 시계 차이를 맞춘다), inst = 같은 이름으로 여러 대가 돌 때의 구분
+    return "{\"type\":\"app\",\"agent\":" + q(app) + ",\"host\":" + q(host()) + ",\"inst\":" + q(inst) + ",\"now\":" + System.currentTimeMillis();
+  }
+  static void hold(String tx, int n) {
+    HELD.addLast(tx); HELD_N.addLast(n); heldChars += tx.length();
+    while (heldChars > MAX_HELD_CHARS && HELD.size() > 0) { heldChars -= HELD.pollFirst().length(); Hooks.lost(HELD_N.pollFirst()); } // 오래된 것부터 버린다
+  }
+
   // 한 번에 요청 2000건까지 싣고, 밀려 있으면 몇 번 더 보낸다
   static void send(boolean withRuntime) throws IOException {
+    // 밀린 기록부터 보낸다 (실패하면 그대로 둔 채 다음 차례에 다시)
+    for (int i = 0; i < 5 && HELD.size() > 0; i++) {
+      post(head() + ",\"tx\":[" + HELD.peekFirst() + "]}");
+      if (lastCode >= 500) break;
+      heldChars -= HELD.pollFirst().length();
+      int n = HELD_N.pollFirst();
+      if (lastCode < 200 || lastCode >= 300) Hooks.lost(n); // 키 오류 등: 다시 보내도 같다
+    }
     for (int round = 0; round < 5; round++) {
       StringBuilder s = new StringBuilder(2048);
-      s.append("{\"type\":\"app\",\"agent\":").append(q(app)).append(",\"host\":").append(q(host())).append(",\"tx\":[");
-      int n = tracing ? Hooks.drain(s, 2000, 1500000) : 0;
+      StringBuilder txs = new StringBuilder(1024);
+      int n = tracing ? Hooks.drain(txs, 2000, 1500000) : 0;
+      s.append(head()).append(",\"tx\":[").append(txs);
       s.append("],\"active\":[");
       if (tracing) Hooks.active(s);
       s.append("]");
@@ -147,10 +172,11 @@ public class WatchingAgent {
       try {
         back = post(s.toString());
       } catch (IOException | RuntimeException e) {
-        if (n > 0) Hooks.lost(n); // 다시 보내려고 쌓아 두지 않는다 (애플리케이션 메모리를 지킨다)
+        if (n > 0) hold(txs.toString(), n); // 닿지 않음: 모아 두었다가 다시 보낸다
         throw e;
       }
-      if (n > 0 && (lastCode < 200 || lastCode >= 300)) Hooks.lost(n);
+      if (n > 0 && lastCode >= 500) hold(txs.toString(), n);
+      else if (n > 0 && (lastCode < 200 || lastCode >= 300)) Hooks.lost(n);
       if (diag && back != null) handle(back);
       if (!tracing || Hooks.pending() == 0) return;
     }

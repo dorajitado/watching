@@ -5,8 +5,8 @@ module.exports = function createReadRoutes(S) {
   const { PORT, project, HOST, tlsFiles, SCHEME, tlsInfo, RETENTION_MS, storage, auth, targets, servers, apps, games, txById, urlChecks, events, clients, scoped, can, txPoint, publicRules, anomaly, otel, otelMore, report, ops, logs, releases, dbmon, netmon, sourcemaps, funnelsOf, geo, TRUST_PROXY, rum, customState, topology, rtInfo, sendJson, PASS } = S;
 
   function snapshot(me) {
-    const out = { now: Date.now(), targets: [...targets.values()], events, servers: {}, apps: {}, games: {}, urls: {}, webs: rum.snapshot(), dbs: dbmon.snapshot(), nets: netmon.snapshot() };
-    for (const u of S.urls) out.urls[u.name] = { url: u.url, interval: u.interval, checks: urlChecks.get(u.name) || [] };
+    const out = { now: Date.now(), mute: S.muteState(), targets: [...targets.values()], events, servers: {}, apps: {}, games: {}, urls: {}, webs: rum.snapshot(), dbs: dbmon.snapshot(), nets: netmon.snapshot() };
+    for (const u of S.urls) out.urls[u.name] = { url: u.url, interval: u.interval, slowMs: u.slow || 0, expect: u.expect || '', checks: urlChecks.get(u.name) || [] };
     for (const [n, s] of servers) out.servers[n] = s;
     for (const [n, a] of apps) out.apps[n] = { tx: a.tx.map(txPoint), stats: a.stats, active: a.active, topology: topology(n, a) };
     for (const [n, g] of games) out.games[n] = { series: g.series, frames: g.frames, spikes: g.spikes, logs: g.logs, spans: g.spans, notes: g.notes };
@@ -27,6 +27,21 @@ module.exports = function createReadRoutes(S) {
     if (url.pathname === '/api/users' && req.method === 'GET') return me.role === 'admin' ? sendJson(res, 200, auth.list()) : sendJson(res, 403, { error: '관리자만 볼 수 있습니다' });
 
     // ---------- 설정 API (이 PC의 대시보드에서만) ----------
+    // 알림 기록: 화면에 실시간으로 오는 최근 300건보다 옛날 것 (볼 수 있는 대상의 것만)
+    if (url.pathname === '/api/events' && req.method === 'GET') {
+      const p = Object.fromEntries(url.searchParams);
+      const want = Math.min(500, Math.max(1, Math.round(Number(p.limit)) || 100));
+      const out = [];
+      let before = Number(p.before) || 0, more = true;
+      for (let i = 0; i < 20 && out.length < want && more; i++) { // 못 보는 대상의 것을 걸러 내고도 모자라면 더 읽는다
+        const rows = storage.eventsPage({ ...p, before, limit: want });
+        more = rows.length === want;
+        for (const e of rows) { before = e.id; if (out.length < want && (e.target ? can(me, e.target.kind, e.target.name) : !scoped(me))) out.push(e); }
+      }
+      return sendJson(res, 200, { events: out, more });
+    }
+    if (url.pathname === '/api/mute' && req.method === 'GET') return sendJson(res, 200, { mute: S.muteState() });
+    if (url.pathname === '/api/upkeep' && req.method === 'GET') return me.role === 'admin' && !me.api ? sendJson(res, 200, S.upkeep.view()) : sendJson(res, 403, { error: '관리자만 볼 수 있습니다' });
     if (url.pathname === '/api/custom-rules' && req.method === 'GET') return sendJson(res, 200, { rules: customState() });
     if (url.pathname.startsWith('/api/db/') && req.method === 'GET') {
       const to = Number(url.searchParams.get('to')) || Date.now();

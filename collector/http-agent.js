@@ -8,6 +8,8 @@ module.exports = function createAgentRoutes(S) {
 
   // 처리했으면 그 결과를, 이 파일이 맡는 주소가 아니면 PASS 를 돌려준다
   function agentRoutes(req, res, url) {
+    // 상태 확인: 로그인 없이 열린다 (바깥의 감시 도구 · 로드밸런서용). 살아 있는지만 알려 주고 다른 정보는 주지 않는다.
+    if (url.pathname === '/health' && (req.method === 'GET' || req.method === 'HEAD')) { const h = S.health(); return sendJson(res, h.ok ? 200 : 503, h); }
     // OpenTelemetry 표준 형식(OTLP/HTTP JSON)의 추적 데이터
     const otlp = req.method === 'POST' && /^\/v1\/(traces|logs|metrics)$/.exec(url.pathname);
     if (otlp) {
@@ -46,10 +48,16 @@ module.exports = function createAgentRoutes(S) {
       let size = 0;
       req.on('data', (c) => {
         size += c.length;
-        if (size > 5e6) req.destroy();
+        if (size > 50e6) req.destroy(); // 끝없이 보내는 것은 끊는다
+        else if (size > 5e6) chunks.length = 0; // 받지 않되, 끝까지 읽고 이유를 돌려준다
         else chunks.push(c);
       });
       req.on('end', () => {
+        if (size > 5e6) {
+          S.tooBig = { t: Date.now(), n: ((S.tooBig && S.tooBig.n) || 0) + 1, size, from: req.socket.remoteAddress };
+          if (S.tooBig.n === 1 || S.tooBig.n % 100 === 0) console.error(`너무 큰 전송을 받지 않았습니다 (${(size / 1e6).toFixed(1)}MB, ${req.socket.remoteAddress}). 한 번에 5MB 까지 받습니다. 에이전트를 최신으로 올리면 나눠서 보냅니다. (지금까지 ${S.tooBig.n}번)`);
+          return sendJson(res, 413, { error: '한 번에 5MB 까지 받습니다. 나눠서 보내세요.' });
+        }
         try {
           const msg = JSON.parse(Buffer.concat(chunks).toString());
           // 다른 프로젝트가 이미 쓰는 이름으로는 받지 않는다 (서로의 데이터가 섞이지 않게)

@@ -3,7 +3,7 @@ const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
-const { ROOT, start, until, fakeCollector, run } = require('./helper');
+const { ROOT, start, sleep, until, fakeCollector, run } = require('./helper');
 
 const AUTO = path.join(ROOT, 'agent', 'auto.js');
 // auto.js 는 --require 로 붙이는 파일이라 내보내는 것이 없다. SQL 값 가리기 부분만 떼어 내 시험한다.
@@ -114,4 +114,41 @@ test('서버 에이전트: 이 PC 의 지표와 프로세스 목록이 수집 �
     await c.stop();
     await agent;
   } catch (e) { await c.stop(); throw e; }
+});
+
+test('Node 트레이서: 수집 서버가 꺼져 있던 동안의 요청 기록을 모아 두었다가 다시 보낸다', async () => {
+  const http = require('node:http');
+  const { freePort } = require('./helper');
+  const port = await freePort();
+  const app = run([path.join(__dirname, 'fixtures', 'hold.js')], { env: { COLLECTOR: 'http://127.0.0.1:' + port, STAY_MS: '9000' }, ms: 15000 });
+  await sleep(3000); // 이 동안 수집 서버는 없다
+  const got = [];
+  const s = http.createServer((req, res) => { let b = ''; req.on('data', (d) => (b += d)); req.on('end', () => { try { got.push(JSON.parse(b)); } catch {} res.writeHead(204).end(); }); });
+  await new Promise((r) => s.listen(port, '127.0.0.1', r));
+  try {
+    const all = await until(() => { const t = got.flatMap((m) => m.tx || []); return t.length >= 5 ? t : null; }, 8000);
+    assert.ok(all, '모아 둔 5건이 와야 한다: ' + got.flatMap((m) => m.tx || []).length);
+    assert.deepEqual(all.map((t) => t.service).sort(), [0, 1, 2, 3, 4].map((i) => 'GET /held/' + i));
+    assert.equal(new Set(all.map((t) => t.id)).size, 5, '겹쳐 보내지 않는다');
+    const m = got.find((x) => (x.tx || []).length);
+    assert.ok(m.now >= all[0].end + 2000, '보낸 시각(now)이 함께 와야 수집 서버가 늦은 기록임을 안다');
+    assert.match(m.inst, /:\d+$/);
+  } finally { s.closeAllConnections(); await new Promise((r) => s.close(r)); await app; }
+});
+
+test('서버 에이전트: 수집 서버가 꺼져 있던 동안의 지표를 잰 시각과 함께 다시 보낸다', async () => {
+  const http = require('node:http');
+  const { freePort } = require('./helper');
+  const port = await freePort();
+  const agent = run([path.join(ROOT, 'agent', 'server-agent.js')], { env: { WATCHING_URL: 'http://127.0.0.1:' + port, WATCHING_AGENT: 'hold-sv', WATCHING_AUTO_UPDATE: '0' }, ms: 16000 });
+  await sleep(7000);
+  const got = [];
+  const s = http.createServer((req, res) => { let b = ''; req.on('data', (d) => (b += d)); req.on('end', () => { try { got.push(JSON.parse(b)); } catch {} res.writeHead(204).end(); }); });
+  await new Promise((r) => s.listen(port, '127.0.0.1', r));
+  try {
+    const old = await until(() => got.find((m) => m.type === 'server' && m.now - m.at > 2500), 8000);
+    assert.ok(old, '꺼져 있던 동안 잰 지표가 와야 한다: ' + JSON.stringify(got.filter((m) => m.type === 'server').map((m) => m.now - m.at)));
+    const ats = got.filter((m) => m.type === 'server').map((m) => m.at);
+    assert.deepEqual(ats, [...ats].sort((a, b) => a - b), '잰 순서대로 보낸다');
+  } finally { s.closeAllConnections(); await new Promise((r) => s.close(r)); await agent; }
 });

@@ -242,13 +242,25 @@ function createTracer({ agent, collector = 'http://127.0.0.1:7700', key = '' }) 
   let RELEASE = String(process.env.WATCHING_RELEASE || '').slice(0, 60);
   if (!RELEASE) { try { RELEASE = String(JSON.parse(require('fs').readFileSync(require('path').join(process.cwd(), 'package.json'), 'utf8')).version || '').slice(0, 60); } catch {} }
   const logBuf = [];
+  // 수집 서버에 닿지 않으면 끝난 요청을 모아 두었다가 다시 보낸다 (애플리케이션 메모리를 지키려고 이 건수까지만).
+  const MAX_HELD = Math.max(0, Number(process.env.WATCHING_HOLD_TX || 20000));
+  const INST = `${os.hostname()}:${process.pid}`; // 같은 이름으로 여러 대가 돌 때 서로를 구분한다
+  let lostTx = 0, lostSaid = 0;
+  function keep(batch) {
+    finished = batch.concat(finished);
+    if (finished.length > MAX_HELD) lostTx += finished.splice(0, finished.length - MAX_HELD).length; // 오래된 것부터 버린다
+  }
   setInterval(() => {
+    if (lostTx > lostSaid) { console.error(`[watching] 요청 기록 ${lostTx - lostSaid}건을 보내지 못하고 버렸습니다 (수집 서버에 닿지 않음). 애플리케이션에는 영향이 없습니다.`); lostSaid = lostTx; }
+  }, 60000).unref();
+  const flush = (round) => {
     const now = Date.now();
-    const batch = finished;
-    finished = [];
+    const batch = finished.splice(0, 2000);
     const payload = {
       type: 'app',
       agent,
+      now, // 보낸 순간의 이 서버 시계 (수집 서버가 시계 차이를 맞추는 데 쓴다)
+      inst: INST,
       ...(logBuf.length ? { logs: logBuf.splice(0, 500) } : {}),
       host: os.hostname(), // 어느 서버에서 돌고 있는지 (서버 화면과 연결하는 데 쓴다)
       ...(RELEASE ? { rel: RELEASE } : {}), // 배포 버전 (바뀐 시각을 기준으로 전후를 견준다)
@@ -256,7 +268,7 @@ function createTracer({ agent, collector = 'http://127.0.0.1:7700', key = '' }) 
       active: activeList(now),
     };
     // 5초마다 런타임 지표와 커넥션 풀 상태를 함께 보낸다
-    if (tick++ % 5 === 0) {
+    if (round === 0 && tick++ % 5 === 0) {
       payload.rt = runtimeSample();
       if (tick === 1 || tick % 60 === 1) payload.rtInfo = runtimeInfo();
       payload.pools = [...pools.entries()].map(([name, p]) => {
@@ -267,12 +279,20 @@ function createTracer({ agent, collector = 'http://127.0.0.1:7700', key = '' }) 
         return o;
       });
     }
+    // 수집 서버는 한 번에 5MB 까지 받는다. 넘을 것 같으면 반으로 나눠 다음 차례에 보낸다.
+    let body = JSON.stringify(payload);
+    while (body.length > 3e6 && batch.length > 1) {
+      finished = batch.splice(Math.ceil(batch.length / 2)).concat(finished);
+      body = JSON.stringify(payload);
+    }
     callCollector(`${collector}/ingest`, {
       method: 'POST',
       headers: { 'content-type': 'application/json', 'x-watching-key': key },
-      body: JSON.stringify(payload),
+      body,
     })
       .then(async (res) => {
+        if (res.status >= 500 || res.status === 429) return keep(batch); // 수집 서버가 잠깐 못 받는 상태: 다음에 다시 보낸다
+        if (finished.length && round < 4) flush(round + 1); // 밀린 것이 있으면 이어서 보낸다
         if (!DIAG_ON || res.status !== 200) return;
         const cmds = (JSON.parse(await res.text()).cmd || []).slice(0, 3);
         for (const cmd of cmds) {
@@ -283,8 +303,9 @@ function createTracer({ agent, collector = 'http://127.0.0.1:7700', key = '' }) 
           runDiag(cmd, activeList).then((result) => done({ ok: true, result }), (e) => done({ ok: false, error: e.message || String(e) })).finally(() => setTimeout(() => running.delete(cmd.id), 60000));
         }
       })
-      .catch(() => {});
-  }, 1000).unref();
+      .catch(() => keep(batch)); // 닿지 않음: 모아 둔다
+  };
+  setInterval(() => flush(0), 1000).unref();
 
   return {
     transaction,

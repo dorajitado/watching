@@ -118,6 +118,9 @@
   /* 결론 한 줄, 시간 구성 막대 */
   .verdict { padding: 10px 14px; border-radius: 8px; background: var(--surface); border: 1px solid var(--border); border-left: 4px solid var(--blue); }
   .verdict:empty { display: none; }
+  .mutebar { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; padding: 8px 14px; margin-bottom: 10px; border-radius: 8px; border: 1px solid var(--warn); background: rgba(251, 179, 21, 0.12); font-size: 13px; }
+  .mutebar[hidden] { display: none; }
+  .mutebar span { flex: 1; min-width: 240px; }
   .verdict b { font-weight: 650; }
   .stack { display: flex; gap: 2px; height: 10px; min-width: 4px; }
   .stack i { display: block; height: 100%; border-radius: 2px; min-width: 2px; }
@@ -437,6 +440,7 @@
       <button class="chip" data-range="2592000000" aria-pressed="false" title="서버·애플리케이션 그래프를 5분 평균으로 봅니다. 통계·요청 찾기는 보관 기간(7일·6시간) 안의 것만 나옵니다.">30일</button>
       <button class="chip" id="rangeCustom" aria-pressed="false" aria-expanded="false" aria-controls="rangePop" title="보고 싶은 날짜와 시각을 직접 정합니다">직접 지정</button>
     </span>
+    <button class="chip" id="muteBtn" type="button" hidden title="배포 · 점검 동안 메일 · 웹훅 알림을 보내지 않습니다 (알림 기록에는 남습니다)">알림 잠시 끄기</button>
     <span class="conn"><i class="dot off" id="connDot"></i><span id="connText">연결 중</span></span>
     <span id="clock"></span>
     <span class="conn" id="meBox" hidden><button class="chip" id="meName" type="button" title="내 계정 · 사용자 관리"></button><button class="chip" id="logout" type="button">로그아웃</button></span>
@@ -754,7 +758,7 @@
       <div class="row c2">
         <div class="panel"><h2>최근 확인 <span class="note">최근 순</span></h2><div class="scroll" style="max-height:320px" id="uChecks"></div></div>
         <div class="panel">
-          <h2>최근 알림 기록 <span class="note">이 URL</span><span class="tools"><button class="chip" id="uDelete">이 URL 삭제</button></span></h2>
+          <h2>최근 알림 기록 <span class="note">이 URL</span><span class="tools"><button class="chip" id="uEdit">확인 조건 고치기</button> <button class="chip" id="uDelete">이 URL 삭제</button></span></h2>
           <div id="uEvents"></div>
         </div>
       </div>
@@ -954,7 +958,16 @@
     <section class="page" data-page="events">
       <div class="panel">
         <h2>알림 기록 <span class="note">모든 대상 · 대상 이름을 누르면 그 대상으로 이동합니다</span></h2>
+        <div class="quick" id="evBar" style="margin-bottom:10px">
+          <button class="chip" data-ev="all" aria-pressed="true">전체</button>
+          <button class="chip" data-ev="problem" aria-pressed="false">문제만</button>
+          <button class="chip" data-ev="critical" aria-pressed="false">심각만</button>
+          <button class="chip" data-ev="ok" aria-pressed="false">해소만</button>
+          <input class="inp" id="evQ" type="search" placeholder="대상 이름이나 내용으로 찾기" aria-label="알림 기록에서 찾기" style="min-width:240px">
+          <span class="note" id="evNote"></span>
+        </div>
         <div id="events"></div>
+        <div style="margin-top:10px"><button class="btn" id="evMore" type="button">더 옛날 기록 보기</button></div>
       </div>
     </section>
 
@@ -1003,6 +1016,7 @@
     <section class="page" data-page="report"><div id="reportBox"></div></section>
     <section class="page" data-page="usage"><div id="usageBox"></div></section>
     <section class="page" data-page="audit"><div id="auditBox"></div></section>
+    <section class="page" data-page="system"><div id="systemBox"></div></section>
     <section class="page" data-page="api"><div id="apiBox"></div></section>
     <section class="page" data-page="roadmap">
       <div class="row kpis" id="rmKpis"></div>
@@ -1045,6 +1059,7 @@
 <script src="logs-view.js"></script>
 <script src="db-view.js"></script>
 <script src="ops-view.js"></script>
+<script src="upkeep-view.js"></script>
 <script src="api-view.js"></script>
 <script src="project-view.js"></script>
 <script src="notify-view.js"></script>

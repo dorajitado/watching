@@ -6,7 +6,7 @@ const { mailAddrs } = require('./clean');
 const { buildMail } = require('./mail-template');
 
 module.exports = function createAlerts(S) {
-  const { storage, targets, servers, events, broadcast, DASH_URL } = S;
+  const { storage, targets, servers, events, broadcast, DASH_URL, RETRY_MS } = S;
 
   // 화면으로 내보낼 때는 비밀번호를 빼고, 저장돼 있는지만 알려 준다
   const publicRules = () => ({ ...S.rules, mail: { ...S.rules.mail, pass: '', hasPass: !!S.rules.mail.pass } });
@@ -72,21 +72,56 @@ module.exports = function createAlerts(S) {
       for (const q of all) groups.set(q.to, [...(groups.get(q.to) || []), q.ev]);
       for (const [to, list] of groups) {
         const mail = buildMail(list.slice(0, 30), { dashUrl: DASH_URL });
-        sendMail({ ...S.rules.mail, to }, mail.subject, mail.text, mail.html).then((r) => {
-          if (!r.ok && (!S.mailLast || S.mailLast.ok)) console.error(`메일 전송 실패: ${r.error}`);
+        const cfg = { ...S.rules.mail, to };
+        deliver(() => sendMail(cfg, mail.subject, mail.text, mail.html), (r) => {
+          if (!r.ok && (!S.mailLast || S.mailLast.ok)) console.error(`메일 전송 실패: ${r.error}${r.retrying ? ' (다시 보냅니다)' : ''}`);
           S.mailLast = r;
         });
       }
     }, 5000);
   }
+  // 전송이 실패하면 간격을 두고 다시 보낸다 (받는 쪽이 잠깐 죽어 있어도 알림을 잃지 않게). 주소 · 형식이 틀린 경우(4xx)는 다시 보내도 같으므로 그만둔다.
+  function deliver(send, done, n = 0) {
+    send().then((r) => {
+      r.tries = n + 1;
+      r.retrying = !r.ok && n < RETRY_MS.length && !(r.status >= 400 && r.status < 500 && r.status !== 408 && r.status !== 429);
+      done(r);
+      if (r.retrying) setTimeout(() => deliver(send, done, n + 1), RETRY_MS[n]).unref();
+    });
+  }
+
+  // ---------- 점검 중 알림 끄기 ----------
+  // 배포 · 점검 동안 알림을 보내지 않는다. 알림 기록에는 그대로 남고, 끝났을 때도 풀리지 않은 문제는 그때 한 번 보낸다.
+  S.mute = storage.getSetting('mute') || null; // { until, targets: ['server:이름'] (비면 전체), note, by, since }
+  const muteOn = () => !!S.mute && S.mute.until > Date.now();
+  const muted = (target) => muteOn() && (!S.mute.targets.length || (!!target && S.mute.targets.includes(`${target.kind}:${target.name}`)));
+  const muteState = () => (muteOn() ? S.mute : null);
+  function setMute(minutes, list, note, by) {
+    const min = Math.min(7 * 24 * 60, Math.max(1, Math.round(Number(minutes)) || 0));
+    S.mute = { since: Date.now(), until: Date.now() + min * 60000, targets: [...new Set((Array.isArray(list) ? list : []).map(String).filter((x) => /^[a-z]+:.{1,120}$/.test(x)))].slice(0, 200), note: String(note || '').replace(/[\r\n]/g, ' ').trim().slice(0, 100), by: String(by || '').slice(0, 80) };
+    storage.setSetting('mute', S.mute);
+    broadcast('mute', S.mute);
+    return S.mute;
+  }
+  function endMute() {
+    if (!S.mute) return;
+    S.mute = null;
+    storage.setSetting('mute', null);
+    broadcast('mute', null);
+    // 점검하는 동안 생겨서 아직 풀리지 않은 문제는 지금 알린다
+    for (const f of firing.values()) if (f.heldBack) { delete f.heldBack; f.last = Date.now(); notify({ t: Date.now(), level: f.level, title: `${f.title} (점검이 끝난 뒤에도 계속)`, detail: f.detail, target: f.target, repeat: true }); }
+  }
+  setInterval(() => { if (S.mute && S.mute.until <= Date.now()) endMute(); }, 5000).unref();
+
   function notify(ev) {
     const w = S.rules.webhook;
     if (!w.levels.includes(ev.level)) return;
     const text = `[Watching · ${LEVEL_LABEL[ev.level] || ev.level}] ${ev.target ? ev.target.name + ' · ' : ''}${ev.title}${ev.detail ? ' — ' + ev.detail : ''}`;
     if (S.rules.mail.host) queueMail(ev);
     if (!w.url) return;
-    sendWebhook(w.url, text).then((r) => {
-      if (!r.ok && (!S.webhookLast || S.webhookLast.ok)) console.error(`알림 전송 실패: ${r.error || 'HTTP ' + r.status}`);
+    const to = w.url;
+    deliver(() => sendWebhook(to, text), (r) => {
+      if (!r.ok && (!S.webhookLast || S.webhookLast.ok)) console.error(`알림 전송 실패: ${r.error || 'HTTP ' + r.status}${r.retrying ? ' (다시 보냅니다)' : ''}`);
       S.webhookLast = r;
     });
   }
@@ -95,9 +130,10 @@ module.exports = function createAlerts(S) {
   let eventSeq = storage.maxEventId();
   function pushEvent(level, title, detail, target) {
     const ev = { id: ++eventSeq, t: Date.now(), level, title, detail, target };
+    if (muted(target)) { ev.muted = true; ev.detail = `${detail || ''}${detail ? ' · ' : ''}점검 중이라 보내지 않음`; } // 점검 중: 기록만 하고 보내지 않는다
     events.push(ev);
     storage.event(ev);
-    notify(ev);
+    if (!ev.muted) notify(ev);
     if (events.length > 300) events.shift();
     broadcast('event', ev);
   }
@@ -111,11 +147,33 @@ module.exports = function createAlerts(S) {
   for (const t of targets.values()) if (t.kind !== 'url' && t.kind !== 'web' && t.last && aliveUntil - t.last > 60000) alertState.set(`alive:${t.kind}:${t.name}`, true);
   setInterval(() => storage.setSetting('aliveAt', Date.now()), 20000).unref();
   const firing = new Map(); // 지금 이어지고 있는 알림: key → { level, title, detail, target, since, last }
+  // 켜져 있던 알림은 저장해 두었다가 다시 켤 때 되살린다. 그래야 꺼져 있는 사이에 풀린 문제가 "해소"로 기록된다 (되살리지 않으면 "심각"만 남는다).
+  const unchecked = new Set(); // 되살린 뒤 아직 한 번도 다시 확인하지 못한 알림
+  for (const [k, f] of storage.getSetting('firing') || []) {
+    if (!f || typeof f !== 'object' || (f.target && !targets.has(`${f.target.kind}:${f.target.name}`))) continue;
+    firing.set(k, f);
+    alertState.set(k, true);
+    unchecked.add(k);
+  }
+  let firingSaved = JSON.stringify([...firing]);
+  setInterval(() => { const now = JSON.stringify([...firing]); if (now !== firingSaved) { firingSaved = now; storage.setSetting('firing', [...firing]); } }, 3000).unref();
+  // 다시 켠 지 10분이 지나도록 확인할 길이 없는 알림(기준이 꺼졌거나 감시를 지운 경우)은 닫는다. 대상이 응답하지 않아 확인하지 못하는 것은 그대로 둔다.
+  setTimeout(() => {
+    for (const k of unchecked) {
+      const f = firing.get(k);
+      if (!f || (f.target && alertState.get(`alive:${f.target.kind}:${f.target.name}`))) continue;
+      firing.delete(k);
+      alertState.delete(k);
+      pushEvent('ok', `${f.title} 해소`, '수집 서버를 다시 켠 뒤로는 이 문제가 확인되지 않습니다', f.target);
+    }
+    unchecked.clear();
+  }, 600000).unref();
   function setAlert(key, on, level, title, detail, target) {
+    if (unchecked.size) unchecked.delete(key);
     if (on && firing.has(key)) { const f = firing.get(key); f.detail = detail; f.level = level; } // 다시 알릴 때 최신 수치를 쓴다
     if (on === (alertState.get(key) || false)) return;
     alertState.set(key, on);
-    if (on) firing.set(key, { level, title, detail, target, since: Date.now(), last: Date.now() }); else firing.delete(key);
+    if (on) firing.set(key, { level, title, detail, target, since: Date.now(), last: Date.now(), ...(muted(target) ? { heldBack: true } : {}) }); else firing.delete(key);
     pushEvent(on ? level : 'ok', on ? title : `${title} 해소`, detail, target);
   }
 
@@ -126,7 +184,7 @@ module.exports = function createAlerts(S) {
     const now = Date.now();
     for (const [k, f] of firing) {
       if (f.target && f.target.kind && !targets.has(`${f.target.kind}:${f.target.name}`)) { firing.delete(k); alertState.delete(k); continue; } // 지운 대상의 알림은 다시 보내지 않는다
-      if (now - f.last < every) continue;
+      if (now - f.last < every || muted(f.target)) continue;
       f.last = now;
       notify({ t: now, level: f.level, title: `${f.title} (${Math.round((now - f.since) / 60000)}분째 계속)`, detail: f.detail, target: f.target, repeat: true });
     }
@@ -182,5 +240,5 @@ module.exports = function createAlerts(S) {
     }
   }
 
-  Object.assign(S, { publicRules, ruleOf, heldSince, held, procKey, watchHit, checkWatches, LEVEL_LABEL, mailTo, queueMail, notify, pushEvent, alertState, START_AT, aliveUntil, firing, setAlert, CUSTOM_METRICS, METRIC_LABEL, METRIC_UNIT, cleanCustom, customKey, checkCustom, setCustomRules, customState, checkAlive });
+  Object.assign(S, { deliver, muteState, setMute, endMute, publicRules, ruleOf, heldSince, held, procKey, watchHit, checkWatches, LEVEL_LABEL, mailTo, queueMail, notify, pushEvent, alertState, START_AT, aliveUntil, firing, setAlert, CUSTOM_METRICS, METRIC_LABEL, METRIC_UNIT, cleanCustom, customKey, checkCustom, setCustomRules, customState, checkAlive });
 };

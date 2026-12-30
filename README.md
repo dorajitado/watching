@@ -52,6 +52,7 @@ npm run test:quick  # 서버를 띄우지 않는 단위 테스트만 (1초)
 | `collector-smoke.test.js` | 모든 주소를 한 번씩 불러 서버 오류가 없는지 |
 | `agent.test.js` | SQL 값 가리기, 에이전트가 붙은 앱의 예외 전달, ESM 앱, 서버 에이전트 |
 | `java-agent.test.js` | Java 에이전트의 외부 호출 추적 (send · sendAsync · OkHttp). JDK 가 없으면 건너뜀 |
+| `collector-upkeep.test.js` | 알림 재전송, 알림 잠시 끄기, 다시 켠 뒤의 "해소", 상태 확인 주소, 살아 있다는 신호, 백업, 알림 기록 조회, 시계 차이 · 늦은 기록, URL 내용 · 느림 확인 |
 
 ## 수집 서버의 구성
 
@@ -65,5 +66,6 @@ npm run test:quick  # 서버를 띄우지 않는 단위 테스트만 (1초)
 | `urlmon.js` | URL 모니터링 |
 | `http-access.js` | 로그인과 권한 검사 (한 곳에서만 한다) |
 | `http-agent.js`, `http-read.js`, `http-admin.js` | 에이전트용 주소, 조회 API, 설정을 바꾸는 API |
+| `upkeep.js`, `backup-worker.js` | 수집 서버 자신을 돌보는 일: 상태 확인 주소(`/health`), 살아 있다는 신호, 백업, 인증서 만료 확인 |
 | `clean.js` | 밖에서 온 값을 다듬는 함수 |
 | `storage.js`, `auth.js`, `rum.js`, `dbmon.js` … | 저장, 로그인, 브라우저, DB 등 기능별 모듈 |

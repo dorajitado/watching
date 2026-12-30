@@ -47,15 +47,20 @@ let tlsInfo = {};
 if (tlsFiles) {
   try {
     const x = new (require('node:crypto').X509Certificate)(tlsFiles.cert);
-    tlsInfo = { selfSigned: x.issuer === x.subject, caSha256: require('node:crypto').createHash('sha256').update(tlsFiles.cert).digest('hex') };
+    tlsInfo = { notAfter: Date.parse(x.validTo) || 0, selfSigned: x.issuer === x.subject, caSha256: require('node:crypto').createHash('sha256').update(tlsFiles.cert).digest('hex') };
   } catch {}
 }
 const RETENTION_MS = 10 * 60 * 1000; // 최근 10분 보관
 const WEB_DIR = path.join(__dirname, '..', 'web');
 const AGENT_DIR = path.join(__dirname, '..', 'agent');
 // 알림 메일 · 보고서에 넣는 대시보드 주소
-const DASH_URL = `${SCHEME}://${['0.0.0.0', '::'].includes(HOST) ? 'localhost' : HOST}:${PORT}`;
+// 모든 주소로 받게 켰으면(0.0.0.0) 이 PC 의 네트워크 주소를 쓴다 (localhost 는 다른 PC 에서 열리지 않는다).
+// 도메인이나 프록시를 쓰면 WATCHING_PUBLIC_URL (또는 project.json 의 publicUrl) 로 정한다.
+const lanIp = () => { for (const list of Object.values(require('node:os').networkInterfaces())) for (const i of list || []) if (i.family === 'IPv4' && !i.internal) return i.address; return 'localhost'; };
+const DASH_URL = String(process.env.WATCHING_PUBLIC_URL || project.publicUrl || `${SCHEME}://${['0.0.0.0', '::'].includes(HOST) ? lanIp() : HOST}:${PORT}`).replace(/\/+$/, '');
+// 알림 전송이 실패하면 이 간격으로 다시 보낸다 (기본 10초 · 1분 · 5분 뒤)
+const RETRY_MS = String(process.env.WATCHING_RETRY_MS || '10000,60000,300000').split(',').map(Number).filter((n) => n >= 0);
 // 수집 서버 앞에 프록시 · 로드밸런서가 있으면 WATCHING_TRUST_PROXY=1 로 X-Forwarded-For 를 믿게 한다 (접속 지역 판단에 쓴다)
 const TRUST_PROXY = process.env.WATCHING_TRUST_PROXY === '1' || project.trustProxy === true;
 
-module.exports = { PORT, HOST, project, KEY_FILE, tlsFiles, SCHEME, tlsInfo, DATA_DIR, WEB_DIR, AGENT_DIR, RETENTION_MS, DASH_URL, TRUST_PROXY };
+module.exports = { PORT, HOST, project, KEY_FILE, tlsFiles, SCHEME, tlsInfo, DATA_DIR, WEB_DIR, AGENT_DIR, RETENTION_MS, DASH_URL, RETRY_MS, TRUST_PROXY };

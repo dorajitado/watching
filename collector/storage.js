@@ -499,6 +499,20 @@ const api = {
   },
 
   maxEventId: () => db.prepare('SELECT max(id) AS id FROM events').get().id || 0,
+  // 알림 기록을 옛날 것까지 찾아본다 (최신부터). before = 이 번호보다 앞의 것, level · 대상 · 글자로 거른다.
+  eventsPage(p) {
+    const where = ['1 = 1'], args = [];
+    if (Number(p.before) > 0) { where.push('id < ?'); args.push(Number(p.before)); }
+    if (p.level === 'problem') where.push("level != 'ok'");
+    else if (['ok', 'warning', 'serious', 'critical'].includes(p.level)) { where.push('level = ?'); args.push(p.level); }
+    if (p.kind && p.name) { where.push('tkind = ? AND tname = ?'); args.push(String(p.kind), String(p.name)); }
+    if (p.q) { where.push("(title LIKE ? ESCAPE '\\' OR detail LIKE ? ESCAPE '\\' OR tname LIKE ? ESCAPE '\\')"); const like = '%' + String(p.q).slice(0, 100).replace(/[\\%_]/g, '\\$&') + '%'; args.push(like, like, like); }
+    if (Number(p.from) > 0) { where.push('t >= ?'); args.push(Number(p.from)); }
+    if (Number(p.to) > 0) { where.push('t <= ?'); args.push(Number(p.to)); }
+    const limit = Math.min(500, Math.max(1, Math.round(Number(p.limit)) || 100));
+    return db.prepare(`SELECT * FROM events WHERE ${where.join(' AND ')} ORDER BY id DESC LIMIT ?`).all(...args, limit)
+      .map((r) => ({ id: r.id, t: r.t, level: r.level, title: r.title, detail: r.detail, target: r.tkind ? { kind: r.tkind, name: r.tname } : undefined }));
+  },
 };
 
 api.rollup();

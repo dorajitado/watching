@@ -96,15 +96,25 @@ ${sec('알림', table(['언제', '대상', '내용'], r.alerts.list.slice(0, 15)
     },
     // 1분마다 불린다. 보낼 때가 됐으면 [{title, from, to}] 를 돌려준다.
     due(now) {
-      const d = new Date(now);
-      const day = `${d.getFullYear()}-${d.getMonth() + 1}-${d.getDate()}`;
-      if (d.getHours() !== sched.hour) return [];
+      // 가장 최근의 "보낼 때"를 찾는다. 그 시각에 수집 서버가 꺼져 있었더라도, 켜진 뒤 아직 보내지 않았으면 보낸다.
+      // (일일: 오늘 또는 어제, 주간: 가장 최근 월요일, 월간: 가장 최근 1일)
+      const latest = (ok) => {
+        const d = new Date(now);
+        for (let i = 0; i < 32; i++) {
+          const day = new Date(d.getFullYear(), d.getMonth(), d.getDate() - i);
+          if (day.getTime() + sched.hour * 3600000 <= now && ok(day)) return day;
+        }
+        return null;
+      };
+      const key = (d) => `${d.getFullYear()}-${d.getMonth() + 1}-${d.getDate()}`;
       const out = [];
-      const midnight = new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
-      if (sched.daily && sched.lastDaily !== day) { sched.lastDaily = day; out.push({ title: '일일 보고서', from: midnight - 86400000, to: midnight }); }
-      if (sched.weekly && d.getDay() === 1 && sched.lastWeekly !== day) { sched.lastWeekly = day; out.push({ title: '주간 보고서', from: midnight - 7 * 86400000, to: midnight }); }
+      const daily = sched.daily && latest(() => true);
+      if (daily && sched.lastDaily !== key(daily)) { sched.lastDaily = key(daily); out.push({ title: '일일 보고서', from: daily.getTime() - 86400000, to: daily.getTime() }); }
+      const weekly = sched.weekly && latest((d) => d.getDay() === 1);
+      if (weekly && sched.lastWeekly !== key(weekly)) { sched.lastWeekly = key(weekly); out.push({ title: '주간 보고서', from: weekly.getTime() - 7 * 86400000, to: weekly.getTime() }); }
       // 매달 1일: 지난달 1일 0시 ~ 이번 달 1일 0시
-      if (sched.monthly && d.getDate() === 1 && sched.lastMonthly !== day) { sched.lastMonthly = day; out.push({ title: '월간 보고서', from: new Date(d.getFullYear(), d.getMonth() - 1, 1).getTime(), to: midnight }); }
+      const monthly = sched.monthly && latest((d) => d.getDate() === 1);
+      if (monthly && sched.lastMonthly !== key(monthly)) { sched.lastMonthly = key(monthly); out.push({ title: '월간 보고서', from: new Date(monthly.getFullYear(), monthly.getMonth() - 1, 1).getTime(), to: monthly.getTime() }); }
       if (out.length) storage.setSetting('reportSched', sched);
       return out;
     },

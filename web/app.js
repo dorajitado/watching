@@ -1345,19 +1345,61 @@ function renderGameLists() {
 // 공통: 이벤트, 대상 추가
 // ====================================================================
 const LEVEL = { ok: ['✓', '해소'], warning: ['▲', '주의'], serious: ['▲', '경고'], critical: ['✕', '심각'] };
+// 알림 기록. 화면에는 최근 300건이 실시간으로 오고, 그보다 옛날 것 · 거른 것 · 찾은 것은 수집 서버에서 가져온다.
+const EV = { level: 'all', q: '', rows: null, more: true, busy: false }; // rows = 수집 서버에서 가져온 목록 (null 이면 실시간 목록 그대로)
+const fmtWhen = (t) => { const d = new Date(t); return (new Date().toDateString() === d.toDateString() ? '' : `${d.getMonth() + 1}/${d.getDate()} `) + fmtTime(t); };
+const evMatch = (e) => (EV.level === 'all' || (EV.level === 'problem' ? e.level !== 'ok' : e.level === EV.level)) && (!EV.q || `${e.title} ${e.detail} ${e.target ? e.target.name : ''}`.toLowerCase().includes(EV.q.toLowerCase()));
+function evList() {
+  const live = [...D.events].reverse().filter(evMatch);
+  if (!EV.rows) return live;
+  const top = EV.rows.length ? EV.rows[0].id : 0;
+  return live.filter((e) => e.id > top).concat(EV.rows); // 가져온 뒤에 새로 생긴 알림은 위에 붙인다
+}
+async function evLoad(reset) {
+  if (EV.busy) return;
+  EV.busy = true;
+  const have = reset ? [] : evList();
+  const p = new URLSearchParams({ limit: '200' });
+  if (have.length) p.set('before', have[have.length - 1].id);
+  if (EV.level !== 'all') p.set('level', EV.level);
+  if (EV.q) p.set('q', EV.q);
+  const r = await fetch('/api/events?' + p).then((x) => (x.ok ? x.json() : null)).catch(() => null);
+  EV.busy = false;
+  if (!r) return;
+  EV.rows = have.concat(r.events);
+  EV.more = r.more;
+  renderEvents();
+}
 function renderEvents() {
   if (!showing('events')) return;
-  const list = [...D.events].reverse().slice(0, 200);
+  const list = evList().slice(0, 2000);
+  const oldest = list.length ? list[list.length - 1].t : 0;
+  $('evNote').textContent = list.length ? `${list.length.toLocaleString()}건 · ${fmtWhen(oldest)} 부터` : '';
+  $('evMore').hidden = !EV.more || EV.busy;
+  for (const b of $('evBar').querySelectorAll('[data-ev]')) b.setAttribute('aria-pressed', String(b.dataset.ev === EV.level));
   $('events').innerHTML = list.length
     ? `<table><thead><tr><th class="fit">시각</th><th class="fit">등급</th><th class="fit">대상</th><th>내용</th><th>상세</th></tr></thead><tbody>${list
         .map((e) => {
           const [icon, label] = LEVEL[e.level] || LEVEL.warning;
-          const tg = e.target ? `<button class="chip" data-go="${esc(e.target.kind)}/${esc(e.target.name)}">${esc(KIND[e.target.kind] || '')} · ${esc(e.target.name)}</button>` : '';
-          return `<tr><td class="fit">${fmtTime(e.t)}</td><td class="fit"><span class="st ${esc(e.level)}">${icon} ${label}</span></td><td class="fit">${tg}</td><td>${esc(e.title)}</td><td title="${esc(e.detail)}">${esc(e.detail)}</td></tr>`;
+          const tg = e.target ? `<button class="chip" data-go="${esc(e.target.kind)}/${esc(e.target.name)}">${esc(KIND[e.target.kind] || '')} · ${esc(e.target.name)}</button>` : '<span class="note">수집 서버</span>';
+          return `<tr><td class="fit">${fmtWhen(e.t)}</td><td class="fit"><span class="st ${esc(e.level)}">${icon} ${label}</span></td><td class="fit">${tg}</td><td>${esc(e.title)}</td><td title="${esc(e.detail)}">${esc(e.detail)}</td></tr>`;
         })
         .join('')}</tbody></table>`
-    : '<div class="empty">발생한 이벤트 없음</div>';
+    : `<div class="empty">${EV.level !== 'all' || EV.q ? '조건에 맞는 알림이 없습니다' : '발생한 알림이 없습니다'}</div>`;
 }
+$('evBar').addEventListener('click', (e) => {
+  const b = e.target.closest('[data-ev]');
+  if (!b) return;
+  EV.level = b.dataset.ev; EV.rows = null; EV.more = true;
+  renderEvents();
+  if (EV.level !== 'all' || EV.q) evLoad(true); // 거르면 옛날 것까지 수집 서버에서 찾는다
+});
+let evTimer = 0;
+$('evQ').addEventListener('input', () => {
+  clearTimeout(evTimer);
+  evTimer = setTimeout(() => { EV.q = $('evQ').value.trim(); EV.rows = null; EV.more = true; renderEvents(); if (EV.level !== 'all' || EV.q) evLoad(true); }, 300);
+});
+$('evMore').addEventListener('click', () => evLoad(false));
 $('events').addEventListener('mousedown', (e) => {
   const b = e.target.closest('button[data-go]');
   if (!b) return;
@@ -1445,17 +1487,19 @@ function renderAdd() {
     `<form class="search" id="urlForm"><label>이름<input class="inp" id="urlName" maxlength="40" placeholder="예: 쇼핑몰 메인" required></label>` +
     `<label>주소<input class="inp" id="urlAddr" type="url" style="min-width:340px" placeholder="https://example.com/health" required></label>` +
     `<label>확인 주기 (초)<input class="inp" id="urlEvery" type="number" min="10" max="3600" value="30"></label>` +
+    `<label>느림 기준 (ms) <span class="note">0 = 보지 않음</span><input class="inp" id="urlSlow" type="number" min="0" max="60000" step="100" value="3000" style="width:110px"></label>` +
+    `<label>들어 있어야 할 글자 <span class="note">선택</span><input class="inp" id="urlExpect" maxlength="200" placeholder="예: 로그인"></label>` +
     `<button class="btn primary" type="submit">추가</button><span class="msg" id="urlMsg"></span></form>` +
-    `<p class="note">응답 코드가 400 이상이거나 8초 안에 응답이 없으면 실패로 기록합니다. 연속 실패가 알림 기준을 넘으면 이벤트가 발생합니다.</p>`;
+    `<p class="note">응답 코드가 400 이상이거나 8초 안에 응답이 없으면 실패로 기록합니다. "들어 있어야 할 글자"를 적으면 응답에 그 글자가 없을 때도 실패로 봅니다 (정상 코드로 뜨는 "점검 중" 페이지를 잡아냅니다). 느림 기준보다 오래 걸리면 "느림"으로 알립니다. https 주소는 인증서 만료일도 함께 지켜봅니다.</p>`;
   $('addGuide').innerHTML = guides[addKind];
   const form = $('urlForm');
   if (form) form.addEventListener('submit', async (e) => {
     e.preventDefault();
     const name = $('urlName').value.trim();
-    const r = await postJson('/api/urls', { name, url: $('urlAddr').value.trim(), interval: Number($('urlEvery').value) });
+    const r = await postJson('/api/urls', { name, url: $('urlAddr').value.trim(), interval: Number($('urlEvery').value), slow: Number($('urlSlow').value), expect: $('urlExpect').value });
     if (!r.ok) { $('urlMsg').innerHTML = `<span class="st critical">✕ ${esc(r.error || '추가 실패')}</span>`; return; }
     $('urlMsg').innerHTML = '<span class="st ok">✓ 추가했습니다. 첫 확인을 기다리는 중…</span>';
-    D.urls[name] = { url: $('urlAddr').value.trim(), interval: Number($('urlEvery').value), checks: [] };
+    D.urls[name] = { url: $('urlAddr').value.trim(), interval: Number($('urlEvery').value), slowMs: Number($('urlSlow').value) || 0, expect: $('urlExpect').value.trim(), checks: [] };
     const wait = setInterval(() => { if (D.targets.has(`url:${name}`)) { clearInterval(wait); go('url', name); } }, 300);
     setTimeout(() => clearInterval(wait), 15000);
   });
@@ -1539,7 +1583,11 @@ function healthRaw(t) {
   if (t.kind === 'url') {
     const c = (D.urls[t.name] || EMPTY.url).checks.at(-1);
     if (!c) return { level: 'idle', reasons: ['첫 확인을 기다리는 중'], page: 'dash' };
-    if (!c.ok) add('critical', `응답하지 않음 (${c.error || '실패'})`);
+    const u = D.urls[t.name] || {};
+    // 응답은 왔는데 내용이 다르거나 느린 경우를 "응답하지 않음"과 구분해 말한다
+    if (!c.ok) add('critical', c.status && c.status < 400 ? `응답은 오지만 ${c.error}` : `응답하지 않음 (${c.error || '실패'})`);
+    else if (c.slow) add('warning', `응답이 느림 (${c.ms}ms, 기준 ${u.slowMs || 0}ms)`);
+    if (u.certUntil && u.certUntil - Date.now() < 14 * 86400000) add(u.certUntil - Date.now() < 3 * 86400000 ? 'critical' : 'warning', u.certUntil < Date.now() ? '인증서가 만료됨' : `인증서가 ${Math.floor((u.certUntil - Date.now()) / 86400000)}일 뒤 만료`);
     return out;
   }
   if (t.kind === 'web') {
@@ -1833,17 +1881,19 @@ function renderUrl() {
   const okN = u.checks.filter((x) => x.ok).length;
   $('uKpis').innerHTML = pastTiles('url') || (c
     ? kpiTiles([
-        ['상태', c.ok ? '정상' : '실패', '', c.ok ? `HTTP ${c.status}` : c.error || ''],
+        ['상태', c.ok ? (c.slow ? '느림' : '정상') : '실패', '', c.ok ? `HTTP ${c.status}` : c.error || ''],
         ['응답시간', c.ms >= 1000 ? (c.ms / 1000).toFixed(2) : c.ms.toFixed(0), c.ms >= 1000 ? 's' : 'ms', `마지막 확인 ${fmtTime(c.t)}`],
         ['가용률', ((okN / u.checks.length) * 100).toFixed(0), '%', `최근 10분 ${u.checks.length}회 중 ${okN}회 성공`],
         ['확인 주기', u.interval || 30, '초', '수집 서버가 직접 호출'],
+        ['느림 기준', u.slowMs ? u.slowMs : '없음', u.slowMs ? 'ms' : '', u.expect ? `"${u.expect}" 이(가) 있어야 정상` : '내용은 확인하지 않음'],
+        ...(u.certUntil ? [['인증서', Math.floor((u.certUntil - Date.now()) / 86400000), '일 남음', `${new Date(u.certUntil).toLocaleDateString('ko-KR')} 만료`]] : []),
         ['주소', u.url || t.url || '', '', ''],
       ])
     : kpiTiles([['상태', '확인 대기 중', '', u.url || t.url || '']]));
   const rows = [...u.checks].reverse().slice(0, 60);
   $('uChecks').innerHTML = rows.length
     ? `<table><thead><tr><th class="fit">시각</th><th class="fit">상태</th><th class="num">HTTP</th><th class="num">응답시간</th><th>오류</th></tr></thead><tbody>${rows
-        .map((x) => `<tr><td class="fit">${fmtTime(x.t)}</td><td class="fit">${x.ok ? '<span class="st ok">✓ 정상</span>' : '<span class="st critical">✕ 실패</span>'}</td><td class="num">${x.status || '–'}</td><td class="num">${fmtMs(x.ms)}</td><td>${esc(x.ok ? '' : x.error || '')}</td></tr>`)
+        .map((x) => `<tr><td class="fit">${fmtTime(x.t)}</td><td class="fit">${x.ok ? (x.slow ? '<span class="st serious">▲ 느림</span>' : '<span class="st ok">✓ 정상</span>') : '<span class="st critical">✕ 실패</span>'}</td><td class="num">${x.status || '–'}</td><td class="num">${fmtMs(x.ms)}</td><td>${esc(x.ok ? '' : x.error || '')}</td></tr>`)
         .join('')}</tbody></table>`
     : '<div class="empty">아직 확인 기록이 없습니다</div>';
   $('uEvents').innerHTML = eventLines(targetEvents('url', cur.name, 8));
@@ -1938,7 +1988,7 @@ function renderRuleScope() {
   if (!opts.some(([v]) => v === ruleScope)) ruleScope = '';
   $('ruleScope').innerHTML = opts.map(([v, label]) => `<option value="${esc(v)}" ${v === ruleScope ? 'selected' : ''}>${esc(label)}</option>`).join('');
 }
-const sendState = (w) => (w ? `마지막 전송 ${fmtTime(w.t)} · ${w.ok ? '<span class="st ok">✓ 성공</span>' : `<span class="st critical">✕ 실패 (${esc(w.error || 'HTTP ' + w.status)})</span>`}` : '');
+const sendState = (w) => (w ? `마지막 전송 ${fmtTime(w.t)} · ${w.ok ? '<span class="st ok">✓ 성공</span>' : `<span class="st critical">✕ 실패 (${esc(w.error || 'HTTP ' + w.status)})</span>${w.retrying ? ' · 잠시 뒤 다시 보냅니다' : w.tries > 1 ? ` · ${w.tries}번 시도` : ''}`}${w.ok && w.tries > 1 ? ` · ${w.tries}번째에 성공` : ''}` : '');
 async function loadAlertSettings() {
   const d = await fetch('/api/settings').then((r) => r.json()).catch(() => null);
   if (!d) { $('ruleRows').innerHTML = '<tr><td colspan="5" class="empty">설정을 읽을 수 없습니다</td></tr>'; return; }
@@ -2045,6 +2095,7 @@ function renderSide() {
   html += `<button data-go="users/" aria-current="${cur.kind === 'users'}"><span class="nm">사용자</span>${ME ? `<span class="tag">${esc(ME.name)}</span>` : ''}</button>`;
   html += `<button data-go="usage/" aria-current="${cur.kind === 'usage'}"><span class="nm">사용량</span></button>`;
   if (typeof ME !== 'undefined' && ME && ME.role === 'admin') html += `<button data-go="audit/" aria-current="${cur.kind === 'audit'}"><span class="nm">감사 기록</span></button>`;
+  if (typeof ME !== 'undefined' && ME && ME.role === 'admin') html += `<button data-go="system/" aria-current="${cur.kind === 'system'}"><span class="nm">수집 서버 관리</span></button>`;
   html += `<button data-go="api/" aria-current="${cur.kind === 'api'}"><span class="nm">API 연동</span></button>`;
   html += `<button data-go="roadmap/" aria-current="${cur.kind === 'roadmap'}"><span class="nm">개발 항목</span></button>`;
   if ($('side').dataset.html !== html) { $('side').dataset.html = html; $('side').innerHTML = html; }
@@ -2057,7 +2108,7 @@ $('side').addEventListener('mousedown', (e) => {
   go(kind, rest.join('/'));
 });
 
-const PAGE_TITLE = { api: 'API 연동', boards: '내 대시보드', report: '보고서', usage: '사용량', audit: '감사 기록', home: '전체 현황', users: '사용자', roadmap: '개발 항목', alerts: '알림 설정', events: '알림 기록', add: '대상 추가', none: '대상 없음' };
+const PAGE_TITLE = { api: 'API 연동', boards: '내 대시보드', report: '보고서', usage: '사용량', audit: '감사 기록', system: '수집 서버 관리', home: '전체 현황', users: '사용자', roadmap: '개발 항목', alerts: '알림 설정', events: '알림 기록', add: '대상 추가', none: '대상 없음' };
 const PAGE_DESC = {
   events: '알림 기준을 넘은 순간(발생)과 정상으로 돌아온 순간(해소)이 시간순으로 남습니다.',
   alerts: '어느 수치를 넘으면 문제로 볼지 정합니다. 여기서 정한 기준이 화면의 정상 · 주의 · 문제 표시에도 그대로 쓰입니다.',
@@ -2276,7 +2327,7 @@ function redraw() {
 // 처음 열 때: 주소에 적힌 자리, 없으면 첫 애플리케이션 → 첫 서버 → 첫 게임
 function pickInitial() {
   const [kind, name, page] = location.hash.replace(/^#\//, '').split('/').map(decodeURIComponent);
-  if (['events', 'add', 'roadmap', 'alerts', 'users', 'usage', 'audit', 'boards', 'report', 'api'].includes(kind)) return go(kind, '');
+  if (['events', 'add', 'roadmap', 'alerts', 'users', 'usage', 'audit', 'system', 'boards', 'report', 'api'].includes(kind)) return go(kind, '');
   if (MENUS[kind] && D.targets.has(`${kind}:${name}`)) return go(kind, name, page);
   go('home', '');
 }
@@ -2330,7 +2381,7 @@ async function loadMe() {
   $('meName').textContent = `${ME.name} · ${ROLE[ME.role]}`;
   document.body.classList.toggle('viewer', !isAdmin());
   // 일부 대상만 보는 계정에는 전체를 합친 화면의 메뉴를 숨긴다
-  if (ME.scope && ME.scope.length) for (const g of ['report/', 'usage/', 'audit/', 'api/']) { const b = document.querySelector(`[data-go="${g}"]`); if (b) b.hidden = true; }
+  if (ME.scope && ME.scope.length) for (const g of ['report/', 'usage/', 'audit/', 'system/', 'api/']) { const b = document.querySelector(`[data-go="${g}"]`); if (b) b.hidden = true; }
   renderSide();
 }
 // ---------- 계정별로 볼 수 있는 대상 고르기 ----------
@@ -2410,7 +2461,7 @@ function connect() {
   es.onerror = () => setConn(false);
   on('init', (d) => {
     D.targets = new Map(d.targets.map((t) => [`${t.kind}:${t.name}`, t]));
-    D.servers = bare(d.servers); D.apps = bare(d.apps); D.games = bare(d.games); D.urls = bare(d.urls); D.webs = bare(d.webs); D.dbs = bare(d.dbs); D.nets = bare(d.nets); D.events = d.events;
+    D.servers = bare(d.servers); D.apps = bare(d.apps); D.games = bare(d.games); D.urls = bare(d.urls); D.webs = bare(d.webs); D.dbs = bare(d.dbs); D.nets = bare(d.nets); D.events = d.events; D.mute = d.mute || null; if (window.renderMute) window.renderMute();
     pickInitial();
   });
   on('target', (t) => seen(t.kind, t.name, t));
@@ -2431,7 +2482,8 @@ function connect() {
     gm.notes.push(...d.notes);
     if (isCur('game', d.agent) && (d.spikes.length || d.logs.length || d.spans.length || d.notes.length)) renderGameLists();
   });
-  on('url', (c) => { seen('url', c.agent); const u = bucket('url', c.agent); u.url = c.url; u.interval = c.interval; u.checks.push(c); if (isCur('url', c.agent)) renderUrl(); });
+  on('mute', (m) => { D.mute = m; if (window.renderMute) window.renderMute(); });
+  on('url', (c) => { seen('url', c.agent); const u = bucket('url', c.agent); u.url = c.url; u.interval = c.interval; u.slowMs = c.slowMs || 0; u.expect = c.expect || ''; if (c.certUntil) u.certUntil = c.certUntil; u.checks.push(c); if (isCur('url', c.agent)) renderUrl(); });
   on('web', (d) => { seen('web', d.agent); bucket('web', d.agent).stats.push(d); });
   on('net', (d) => { seen('net', d.agent, { host: d.host }); const b = bucket('net', d.agent); b.last = d; b.samples.push(d); if (b.samples.length > 120) b.samples.shift(); });
   on('db', (d) => { seen('db', d.agent, { engine: d.engine }); const b = bucket('db', d.agent); b.last = d; b.samples.push(d); if (b.samples.length > 120) b.samples.shift(); });
