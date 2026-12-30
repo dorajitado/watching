@@ -27,13 +27,18 @@ const URLS = String(process.env.WATCHING_URL || conf.collector || 'http://127.0.
 let urlAt = 0;
 async function toCollector(path, opt) {
   const at = urlAt;
-  const turn = () => { if (urlAt === at) urlAt = (at + 1) % URLS.length; }; // 여러 건이 함께 실패해도 한 칸만 넘어간다
+  const learn = (list) => { for (const u of (Array.isArray(list) ? list : []).slice(0, 4)) if (/^https?:\/\/[^\s,]+$/.test(u) && !URLS.includes(u) && URLS.length < 6) URLS.push(u); };
+  const turn = (to) => { if (urlAt === at) urlAt = to && URLS.includes(to) && URLS.indexOf(to) !== at ? URLS.indexOf(to) : (at + 1) % URLS.length; }; // 여러 건이 함께 실패해도 한 칸만 넘어간다
   try {
     const r = await callCollector(URLS[at] + path, opt);
     const text = await r.text();
-    if (r.status >= 500) turn();
+    if (r.status >= 500) {
+      let active = '';
+      try { if (r.status === 503) { active = JSON.parse(text).active; learn([active]); } } catch { /* 대기 서버의 답이 아니다 */ }
+      turn(active); // 대기 서버가 주 서버의 주소를 알려 주면 바로 그리로 간다
+    }
     else if (path === '/ingest' && text.includes('"peers"')) {
-      try { for (const u of (JSON.parse(text).peers || []).slice(0, 4)) if (/^https?:\/\/[^\s,]+$/.test(u) && !URLS.includes(u) && URLS.length < 6) URLS.push(u); } catch { /* 주소가 아닌 답은 넘어간다 */ }
+      try { learn(JSON.parse(text).peers); } catch { /* 주소가 아닌 답은 넘어간다 */ }
     }
     return { ok: r.ok, status: r.status, text: async () => text, json: async () => JSON.parse(text) };
   } catch (e) { turn(); throw e; }

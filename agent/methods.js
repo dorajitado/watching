@@ -10,6 +10,7 @@
 // - catch 를 새로 넣지 않는다: 예외가 나는 자리와 모양이 그대로다.
 // - await 앞뒤에서 "지금 어느 함수인가"를 맞춰, 동시에 도는 작업이 섞여도 부른 관계가 틀어지지 않는다.
 // - 고친 코드가 문법에 맞지 않으면 원래 코드를 그대로 쓴다.
+// - 함수를 글자로 바꾸면(fn.toString()) 붙인 것을 뺀 원래 코드가 나온다. 그 글자를 다른 곳(브라우저 · 작업자 스레드 · DB)에서 실행하는 앱이 있기 때문이다.
 //
 //   WATCHING_METHODS         비워 두면 내 코드를 스스로 찾는다. 파일(lib/*,src/order.js) 이나 함수(OrderRepo.*,placeOrder) 로 직접 정할 수도 있다. 0 이면 끈다
 //   WATCHING_METHODS_IGNORE  뺄 것. 파일(lib/util/*) 이나 함수(OrderRepo.create) 이름
@@ -19,6 +20,10 @@ const Module = require('node:module');
 const MAX_FILE = 512 * 1024; // 이보다 큰 파일은 번들로 보고 건드리지 않는다
 const FN = { FunctionDeclaration: 1, FunctionExpression: 1, ArrowFunctionExpression: 1 };
 const LOOP = { ForStatement: 1, ForInStatement: 1, ForOfStatement: 1, WhileStatement: 1, DoWhileStatement: 1 };
+
+// 붙이는 코드의 앞뒤 표시. 이 사이를 지우면 원래 코드와 글자 하나까지 같다
+const OPEN = '/*<w*/', SHUT = '/*w>*/';
+const strip = (s) => (s.includes(OPEN) ? s.replace(/\/\*<w\*\/.*?\/\*w>\*\//gs, '') : s);
 
 const globs = (v) => String(v || '').split(/[,;\s]+/).filter(Boolean).map((p) => new RegExp('^' + p.replace(/\\/g, '/').replace(/^\.\//, '').replace(/[.+^${}()|[\]]/g, '\\$&').replace(/\*+/g, '.*') + '$'));
 
@@ -194,7 +199,13 @@ function createMethods({ tracer, cwd = process.cwd(), only = '', ignore = '', de
     const base = tracer.defineFunctions(defs);
     const all = [...ends.map((e) => [e[0], 0, -e[1], e[2]]), ...starts.map((s) => [s[0], 1, s[1], s[2]])].sort((a, b) => a[0] - b[0] || a[1] - b[1] || a[2] - b[2]);
     let out = '', from = 0;
-    for (const [pos, , , text] of all) { out += code.slice(from, pos) + text; from = pos; }
+    for (let i = 0; i < all.length;) {
+      const pos = all[i][0];
+      let text = '';
+      for (; i < all.length && all[i][0] === pos; i++) text += all[i][3];
+      out += code.slice(from, pos) + OPEN + text + SHUT;
+      from = pos;
+    }
     out += code.slice(from);
     return { code: out.replace(/__WB\+(\d+)/g, (_, i) => String(base + Number(i))), count: defs.length };
   }
@@ -219,6 +230,7 @@ function createMethods({ tracer, cwd = process.cwd(), only = '', ignore = '', de
 
   function install() {
     Object.defineProperty(globalThis, '__wf', { value: tracer.enterFunction, enumerable: false });
+    const shown = Function.prototype.toString = new Proxy(Function.prototype.toString, { apply: (to, self, args) => strip(Reflect.apply(to, self === shown ? to : self, args)) });
     const compile = Module.prototype._compile;
     Module.prototype._compile = function (content, filename, format) {
       const c = format === 'module' ? content : instrument(typeof content === 'string' ? content : content && String(content), filename, 'script');
@@ -237,7 +249,7 @@ function createMethods({ tracer, cwd = process.cwd(), only = '', ignore = '', de
       });
     }
   }
-  return { install, instrument, mine, stat };
+  return { install, instrument, mine, strip, stat };
 }
 
 module.exports = { createMethods };

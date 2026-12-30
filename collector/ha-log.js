@@ -6,11 +6,12 @@ const crypto = require('node:crypto');
 
 const CAP = (Number(process.env.WATCHING_HA_BUFFER_MB) || 64) * 1e6; // 예비 서버가 뒤처졌을 때 모아 두는 양. 넘치면 처음부터 다시 맞춘다
 const READ = /^\s*(SELECT|EXPLAIN|WITH\b(?![\s\S]*\b(INSERT|UPDATE|DELETE)\b))/i;
+const WRITE = /^\s*(INSERT|UPDATE|DELETE|REPLACE|WITH)\b/i;
 const sizeOf = (args) => args.reduce((n, a) => n + (typeof a === 'string' ? a.length * 2 : a && a.byteLength ? a.byteLength : 8), 60);
 
 function capture(db) {
   const exec = db.exec.bind(db), prepare = db.prepare.bind(db);
-  const log = { on: false, gen: '', epoch: 0, seq: 0, first: 1, groups: [], bytes: 0, hold: 0 };
+  const log = { on: false, gen: '', epoch: 0, seq: 0, first: 1, groups: [], bytes: 0, hold: 0 }; // hold: 예비 서버가 따라잡을 때까지 더 모아 둔다
   let tx = null; // 열려 있는 트랜잭션에서 지금까지 쓴 문장
   let bump;
   const push = (seq, items, x) => {
@@ -41,6 +42,7 @@ function capture(db) {
     const st = prepare(sql);
     if (READ.test(sql)) return st;
     const run = st.run.bind(st);
+    if (WRITE.test(sql)) st.get = st.all = st.iterate = () => { throw new Error('쓰는 문장은 run() 으로만 실행한다 (그래야 예비 서버에도 적힌다): ' + sql.slice(0, 80)); };
     st.run = (...args) => {
       if (!log.on) return run(...args);
       if (tx) { const r = run(...args); if (Number(r.changes)) tx.push([sql, args]); return r; }
@@ -65,6 +67,8 @@ function capture(db) {
     log.groups = []; log.bytes = 0; log.first = log.seq + 1;
     log.on = true;
   };
+  // 차례를 올린다: 짝이 잠시 따로 움직였을 때, 자리를 지키는 쪽이 부른다
+  log.raise = (n) => { log.epoch = n; prepare('UPDATE ha_state SET epoch = ? WHERE id = 1').run(n); };
   log.stop = () => { log.on = false; log.groups = []; log.bytes = 0; };
   // from 다음 것부터. 이어 줄 수 없으면 null (처음부터 다시 맞춰야 한다)
   log.since = (gen, from, max = 8e6) => {

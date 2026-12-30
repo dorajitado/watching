@@ -74,7 +74,8 @@ module.exports = function createAgentRoutes(S) {
           if (msg && USAGE_KIND[msg.type] && msg.agent) ops.usage(USAGE_KIND[msg.type], String(msg.agent), size);
           let back = msg && msg.type === 'app' ? takeDiag(String(msg.agent || '').slice(0, 80)) : msg && msg.type === 'db' ? dbmon.take(String(msg.agent || '').slice(0, 80)) : null;
           if (msg && msg.type === 'app' && typeof msg.agent === 'string' && targets.has('app:' + msg.agent.slice(0, 80))) { const ctl = S.control.exchange({ ...msg, agent: msg.agent.slice(0, 80) }); if (ctl) back = { ...back, ctl }; } // 몰림 막기 설정이 바뀌었으면 실어 보낸다
-          const peers = S.ha.peers();
+          S.ha.heard(req);
+          const peers = S.ha.peers(req);
           if (peers.length) back = { ...back, peers }; // 예비 서버의 주소. 이 서버가 답하지 않으면 에이전트가 그쪽으로 보낸다
           if (back) sendJson(res, 200, back);
           else res.writeHead(204).end();

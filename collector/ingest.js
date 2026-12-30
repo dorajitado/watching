@@ -58,7 +58,7 @@ module.exports = function createIngest(S) {
     const enough = wide ? w.count >= 5 : true;
     const span = wide ? '최근 1분' : '최근 10초';
     const R = (k) => ruleOf('app', name, k);
-    const on = (k, cond) => held(`${k}:${name}`, R(k).on && cond, R(k).for);
+    const on = (k, cond) => held(`${k === 'errRate' ? 'err' : k}:${name}`, R(k).on && cond, R(k).for);
     setAlert(`err:${name}`, on('errRate', enough && (!wide || w.errs >= 3) && w.errRate >= R('errRate').value), 'critical', '에러율 급증', `${span} ${w.errRate.toFixed(1)}% (${w.count}건 중 ${w.errs}건 실패)`, tg);
     setAlert(`slow:${name}`, on('slow', enough && w.avg >= R('slow').value), 'serious', '응답시간 지연', `${span} 평균 ${w.avg.toFixed(0)}ms (${w.count}건)`, tg);
     setAlert(`active:${name}`, on('active', stat.active >= R('active').value), 'serious', '액티브 트랜잭션 적체', `${stat.active}건 진행 중`, tg);
@@ -254,6 +254,9 @@ module.exports = function createIngest(S) {
           const x = cleanTx(raw);
           if (!x) continue; // 형식이 맞지 않는 기록은 버린다
           x.agent = name;
+          // 이미 받은 요청이 다시 온 것이다 (저장까지 했는데 답이 끊겨 에이전트가 같은 묶음을 또 보냈다). 통계에 두 번 더하지 않는다
+          const had = txById.get(x.id);
+          if (had && had.agent === name && had.service === x.service && had.elapsed === x.elapsed) continue;
           if (skew) { x.start += skew; x.end += skew; }
           if (typeof x.trace === 'string' && x.trace.length === 32 && !traceRoot.has(x.trace)) { traceRoot.set(x.trace, x.id); if (traceRoot.size > 30000) traceRoot.delete(traceRoot.keys().next().value); }
           stats.note(name, x); // 기능 · 외부 호출 · 부른 쪽 · 접속 IP 별 합계 (접속 IP 는 여기서 다듬는다)

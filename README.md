@@ -58,7 +58,8 @@ npm run test:quick  # 서버를 띄우지 않는 단위 테스트만 (1초)
 | `stats.test.js` | 외부 호출별 · 부른 쪽별 · 접속 IP별 통계와 추이 비교, IP 가리기 |
 | `control.test.js` | 몰리는 요청 막기: 정한 수까지만 들여보내기, 끊기면 풀림, 수집 서버 주소가 둘일 때 (Node.js · Java · Python) |
 | `dbsnap.test.js` | 지난 시점의 DB 세션 |
-| `ha.test.js` | 이중화: 연결 · 따라 적기 · 이어받기 · 자리 바꾸기 · 끄기 |
+| `ha.test.js`, `ha-edge.test.js` | 이중화: 연결 · 따라 적기 · 이어받기 · 자리 바꾸기 · 끄기 / 네트워크만 끊김 · 오래된 기록 · 정전 · 함께 옮길 파일 |
+| `control-edge.test.js` | 몰림 막기의 까다로운 경우: 비동기 요청(실제 Tomcat · FastAPI), 이어 보내는 응답, 한글 주소 |
 | `failover.test.js` | 에이전트가 예비 서버로 옮겨 가는지, 자체 서명 인증서를 쓰는 HTTPS 수집 서버에 붙는지 |
 | `profile.test.js` | 상시 프로파일링: 수집 서버의 합치기 · 권한, 실제 Node.js · JVM 프로세스에서 CPU 를 쓰는 함수 찾기 |
 | `python-agent.test.js` | Python 에이전트: 요청 · SQL · 외부 호출 · 프로파일. Python 이 없으면 건너뜀. Flask · FastAPI 는 아래 준비를 한 경우만 |
@@ -69,9 +70,9 @@ npm run test:quick  # 서버를 띄우지 않는 단위 테스트만 (1초)
 
 ### 실제 라이브러리로 하는 테스트 (선택)
 
-OkHttp · Apache HttpClient · Flask · FastAPI 로 확인하는 테스트는 라이브러리가 있을 때만 돌고, 없으면 건너뜁니다. 저장소에는 라이브러리를 넣지 않습니다.
+OkHttp · Apache HttpClient · Tomcat · Flask · FastAPI 로 확인하는 테스트는 라이브러리가 있을 때만 돌고, 없으면 건너뜁니다. 저장소에는 라이브러리를 넣지 않습니다.
 
-- **Java**: `test/lib-java/` 폴더에 Maven Central 의 jar 를 둡니다 — `okhttp-4.12.0`, `okio-jvm-3.6.0`, `kotlin-stdlib-1.9.10`, `okhttp-3.14.9`, `okio-1.17.2`, `httpclient-4.5.14`, `httpcore-4.4.16`, `commons-logging-1.2`, `commons-codec-1.11`, `httpclient5-5.3.1`, `httpcore5-5.2.4`, `httpcore5-h2-5.2.4`, `slf4j-api-1.7.36`
+- **Java**: `test/lib-java/` 폴더에 Maven Central 의 jar 를 둡니다 — `okhttp-4.12.0`, `okio-jvm-3.6.0`, `kotlin-stdlib-1.9.10`, `okhttp-3.14.9`, `okio-1.17.2`, `httpclient-4.5.14`, `httpcore-4.4.16`, `commons-logging-1.2`, `commons-codec-1.11`, `httpclient5-5.3.1`, `httpcore5-5.2.4`, `httpcore5-h2-5.2.4`, `slf4j-api-1.7.36`, `tomcat-embed-core-10.1.31`, `jakarta.annotation-api-2.1.1`
 - **Python**: `python -m venv test/lib-python` 으로 가상 환경을 만들고 그 안에 `pip install flask requests fastapi uvicorn httpx aiohttp`
 
 ## 애플리케이션 붙이기 (Java · Node.js · Python)
@@ -107,7 +108,7 @@ OkHttp · Apache HttpClient · Flask · FastAPI 로 확인하는 테스트는 �
 | `WATCHING_METHODS=com.shop.*` | 적어 준 것만 기록합니다 (Java 는 패키지 · 클래스, Node.js · Python 은 파일이나 함수 이름). 쉼표로 여러 개 |
 | `WATCHING_METHODS_IGNORE=...` | 적어 준 것은 뺍니다 |
 
-한계: Python 3.11 이하와 JDK 24 이상에서는 함수 흐름이 나오지 않습니다. Node.js 의 ESM(`import`) 앱은 22.15 이상이 필요합니다. Java 에서 다른 스레드로 넘긴 일(@Async, CompletableFuture)은 그 요청에 이어지지 않습니다.
+한계: Python 3.11 이하와 JDK 24 이상에서는 함수 흐름이 나오지 않습니다. Node.js 의 ESM(`import`) 앱은 22.15 이상이 필요합니다. Java 에서 다른 스레드로 넘긴 일(@Async, CompletableFuture)은 그 요청에 이어지지 않습니다. JDK 에 들어 있는 간이 서버(`com.sun.net.httpserver`)에서 답을 다른 스레드로 미루는 요청은 처음 스레드가 돌아온 때까지만 잽니다 (Tomcat · Jetty · Undertow 같은 서블릿 서버는 답이 나갈 때까지 잽니다).
 
 ## DB · 네트워크 장비
 
@@ -122,6 +123,10 @@ OkHttp · Apache HttpClient · Flask · FastAPI 로 확인하는 테스트는 �
 3. 화면이 "따라오는 중"으로 바뀌면 끝입니다. 두 번째 컴퓨터에서도 다음부터는 평소처럼 `node collector/server.js` 로 켭니다.
 
 - 주 서버가 죽으면 10~15초 뒤 예비 서버가 이어받습니다. 에이전트는 예비 서버의 주소를 저절로 배우므로 고칠 것이 없습니다.
+- 에이전트가 예비 서버의 주소를 배우기 전에(또는 다시 켜진 직후에) 주 서버가 꺼져 있으면 찾아갈 곳을 모릅니다. 그런 경우까지 대비하려면 `WATCHING_URL=http://주서버:7700,http://예비서버:7700` 처럼 두 주소를 쉼표로 이어 적습니다.
+- 예비 서버 컴퓨터의 네트워크만 끊겨 잠시 따로 움직인 경우에는, 다시 이어졌을 때 계속 받아 온 원래 주 서버가 자리를 지킵니다.
+- 네트워크가 둘로 갈라져 양쪽에 에이전트가 있으면 두 서버가 따로 받게 되고, 다시 이어지면 나중에 이어받은 쪽의 기록이 남습니다. 물러난 쪽의 기록은 `watching-before-standby.db` 에 보관됩니다.
+- 백업 파일로 되살릴 때는 먼저 이중화를 끄세요. 켜 둔 채로 되살리면 예비 서버의 기록이 우선합니다.
 - 주 서버가 죽기 직전 1~2초의 기록은 빠질 수 있습니다. 화면에서 직접 넘길 때는 빠지지 않습니다.
 - 주 서버가 자체 서명 인증서로 HTTPS 를 쓰면, 예비 서버의 인증서는 주 서버가 발급해 줍니다.
 - 브라우저 스크립트까지 이어지게 하려면 앞에 로드밸런서를 두고 `/health?active=1` 이 200 인 쪽으로 보냅니다.

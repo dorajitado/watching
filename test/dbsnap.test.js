@@ -58,3 +58,10 @@ test('세션이 아주 많아도 남을 막고 있는 세션은 빠지지 않고
   await sleep(1200);
   assert.equal(n(), 0);
 });
+
+test('쉬고 있지만 남을 막고 있는 세션(커밋을 잊은 접속)은 쉬는 세션으로 묻히지 않는다', async () => {
+  await send([ses(21, 'idle'), ses(22, 'lock', { runMs: 5000, blockedBy: [21] }), ses(23, 'idle')], {}, 'forgot-db');
+  const s = await snap({ at: Date.now() }, undefined, 'forgot-db');
+  assert.deepEqual(s.sessions.map((x) => x.id).sort(), [21, 22]);
+  assert.equal(s.idle, 1);
+});

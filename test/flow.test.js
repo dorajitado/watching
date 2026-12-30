@@ -128,6 +128,23 @@ test('Node 함수 흐름: 에이전트 파일이 앱과 같은 폴더에 있어�
 // ---------- Python ----------
 const PY = ['python3', 'python'].find((p) => spawnSync(p, ['-c', 'import sys; sys.exit(0 if sys.version_info >= (3, 12) else 1)']).status === 0);
 const noPy = !PY && '파이썬 3.12 이상이 없습니다';
+test('Node: 붙여도 앱의 결과가 그대로다 (까다로운 문법 · 함수를 글자로 바꿔 브라우저나 작업자 스레드에서 실행하는 코드)', async () => {
+  const dir = path.join(FIX, 'odd'), port = await freePort();
+  const bare = spawn(process.execPath, ['app.js', String(port)], { cwd: dir, stdio: ['ignore', 'pipe', 'pipe'] });
+  let log = '';
+  bare.stdout.on('data', (d) => (log += d)); bare.stderr.on('data', (d) => (log += d));
+  stops.push(async () => { bare.kill(); if (bare.exitCode === null && bare.signalCode === null) await new Promise((r) => bare.once('exit', r)); });
+  assert.ok(await until(() => log.includes('READY'), 15000), log);
+  const app = await boot(process.execPath, ['--require', path.join(ROOT, 'agent', 'auto.js'), 'app.js'], {}, dir);
+  for (const p of ['/odd', '/moved']) {
+    const want = await (await fetch(`http://127.0.0.1:${port}${p}`)).json(), got = await app.hit(p);
+    assert.deepEqual(JSON.parse(got.body), want, p);
+    assert.ok(got.tx.steps.some((s) => s.t === 'method'), '함수가 기록되지 않으면 견줄 뜻이 없다');
+    if (p === '/moved') assert.deepEqual([want.named, want.worker], [45, 4950]);
+    else assert.ok(Object.keys(want).length > 30 && !JSON.stringify(want).includes('ERR '), JSON.stringify(want).slice(0, 400));
+  }
+});
+
 test('Python 함수 흐름과 로그: 부른 순서 · SQL 을 부른 함수 · 예외가 난 함수, logging 과 print', { skip: noPy }, async () => {
   const app = await boot(PY, [path.join(ROOT, 'agent', 'python', 'watching_run.py'), path.join(FIX, 'python', 'app_flow.py')]);
   const f = await app.hit('/flow');

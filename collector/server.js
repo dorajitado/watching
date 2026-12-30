@@ -118,7 +118,7 @@ S.removeTarget = function removeTarget(kind, name) {
   targets.delete(key);
   if (kind === 'server') servers.delete(name);
   if (kind === 'app') { apps.delete(name); for (const [id, x] of txById) if (x && x.agent === name) txById.delete(id); rtInfo.delete(name); diagQueue.delete(name); autoDiagAt.delete(name); }
-  if (kind === 'app') S.control.drop(name);
+  if (kind === 'app') { S.control.drop(name); S.stats.drop(name); }
   if (kind === 'game') games.delete(name);
   if (kind === 'web') { rum.drop(name); if (S.webFunnels && S.webFunnels[name]) { delete S.webFunnels[name]; storage.setSetting('webFunnels', S.webFunnels); } }
   if (kind === 'db') dbmon.drop(name);
@@ -202,7 +202,9 @@ const safeHandler = (req, res) => {
 };
 const server = S.server = tlsFiles ? https.createServer(tlsFiles, safeHandler) : http.createServer(safeHandler);
 // 수집 서버를 실수로 두 번 켠 경우: 두 번째 것이 살아남아 같은 저장 파일을 잠그거나 거짓 알림을 보내지 않게 바로 끝낸다.
+let retry = 0;
 server.on('error', (e) => {
+  if (e && e.code === 'EADDRINUSE' && S.ha.on() && retry++ < 6) return void setTimeout(() => server.listen(PORT, HOST), 500);
   console.error(e && e.code === 'EADDRINUSE' ? `수집 서버를 시작할 수 없습니다: ${PORT}번 포트를 다른 프로그램이 쓰고 있습니다 (수집 서버가 이미 켜져 있는지 확인하세요).` : `수집 서버를 시작할 수 없습니다: ${(e && e.message) || e}`);
   process.exit(1);
 });

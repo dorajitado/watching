@@ -82,3 +82,25 @@ for (const [name, file, env] of [
     assert.ok(await until(() => got.length >= 2, 40000), `받는 서버로 오지 않았다: ${k.log.slice(-400)}`);
   });
 }
+
+// 자리가 바뀐 뒤 다시 켜진 에이전트는 예전 주소밖에 모른다. 대기 서버가 알려 준 주소로 찾아가야 한다.
+const PY = ['python3', 'python'].find((p) => spawnSync(p, ['--version']).status === 0);
+const APP = "const { createTracer } = require(process.argv[2]); const t = createTracer({ agent: 'fo-app', collector: process.env.WATCHING_URL }); setInterval(() => t.transaction('GET /x', async () => {}), 200);";
+for (const [name, skip, make] of [
+  ['Node.js 앱', false, () => { const f = path.join(dir, 'app.js'); fs.writeFileSync(f, APP); return [process.execPath, [f, path.join(ROOT, 'agent', 'tracer.js')], {}]; }],
+  ['Python 앱', !PY && 'Python 이 없습니다', () => { const f = path.join(dir, 'app.py'); fs.writeFileSync(f, 'import time\ntime.sleep(60)\n'); return [PY, [path.join(ROOT, 'agent', 'python', 'watching_run.py'), f], { WATCHING_APP: 'fo-py' }]; }],
+  ['Java 앱', !hasJdk && 'JDK 가 없습니다', () => { fs.writeFileSync(path.join(dir, 'Idle.java'), 'public class Idle { public static void main(String[] a) throws Exception { Thread.sleep(60000); } }'); const c = spawnSync('javac', ['-d', dir, path.join(dir, 'Idle.java')]); assert.equal(c.status, 0); return ['java', ['-javaagent:' + path.join(ROOT, 'agent', 'java', 'watching-agent.jar'), '-cp', dir, 'Idle'], { WATCHING_APP: 'fo-java' }]; }],
+  ['서버 에이전트', false, () => [process.execPath, [path.join(ROOT, 'agent', 'server-agent.js')], { WATCHING_AGENT: 'fo-server' }]],
+  ['DB 에이전트', false, () => [process.execPath, [path.join(ROOT, 'agent', 'db-agent.js')], { WATCHING_DBS: 'fo-db=postgres://u:p@127.0.0.1:1/x', NODE_PATH: path.join(dir, 'node_modules') }]],
+]) {
+  test(`${name}: 예비 서버의 주소만 알아도, 예비 서버가 알려 준 주 서버로 찾아간다`, { skip }, async () => {
+    const got = [];
+    const live = await listen(http.createServer(async (req, res) => { const m = await read(req); if (m) got.push(m); res.writeHead(200, { 'content-type': 'application/json' }).end('{}'); }));
+    const standby = await listen(http.createServer((req, res) => { req.resume(); res.writeHead(503, { 'content-type': 'application/json' }).end(JSON.stringify({ error: 'standby', active: 'http://127.0.0.1:' + live })); }));
+    const [cmd, args, env] = make();
+    const k = spawn(cmd, args, { cwd: dir, env: { ...process.env, ...env, WATCHING_PROFILE: '0', WATCHING_URL: 'http://127.0.0.1:' + standby } });
+    k.log = ''; k.stdout.on('data', (d) => (k.log += d)); k.stderr.on('data', (d) => (k.log += d)); kids.push(k);
+    assert.ok(await until(() => got.length >= 2, 30000), `주 서버로 오지 않았다: ${k.log.slice(-400)}`);
+    k.kill();
+  });
+}

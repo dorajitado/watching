@@ -16,7 +16,7 @@ module.exports = function createAlerts(S) {
   const heldSince = new Map();
   function held(key, on, forSec) {
     if (!on) { heldSince.delete(key); return false; }
-    if (!heldSince.has(key)) heldSince.set(key, Date.now());
+    if (!heldSince.has(key)) heldSince.set(key, unchecked.has(key) ? 0 : Date.now()); // 다시 켜기 전부터 이어지던 문제는 처음부터 세지 않는다 ("해소"와 같은 알림이 잇달아 가지 않게)
     return Date.now() - heldSince.get(key) >= (forSec || 0) * 1000 - 500;
   }
   S.rules = mergeRules(storage.getSetting('rules'));
@@ -169,6 +169,8 @@ module.exports = function createAlerts(S) {
     unchecked.clear();
   }, 600000).unref();
   function setAlert(key, on, level, title, detail, target) {
+    // 앱과 웹사이트는 최근 1분을 모아 판단하므로, 켠 직후의 빈 1분을 보고 "해소"라고 하지 않는다
+    if (!on && unchecked.has(key) && target && (target.kind === 'app' || target.kind === 'web') && Date.now() - START_AT < 65000) return;
     if (unchecked.size) unchecked.delete(key);
     if (on && firing.has(key)) { const f = firing.get(key); f.detail = detail; f.level = level; } // 다시 알릴 때 최신 수치를 쓴다
     if (on === (alertState.get(key) || false)) return;

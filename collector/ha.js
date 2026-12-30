@@ -12,6 +12,7 @@ const { spawn, spawnSync, execFileSync } = require('node:child_process');
 const net = require('./ha-net');
 
 const INVITE_MS = 30 * 60000;
+const AGAIN = 87; // "나를 다시 띄워 달라"는 종료 코드
 const LATE_MS = Number(process.env.WATCHING_HA_LATE_MS) || 60000; // 예비 서버가 이만큼 소식이 없으면 알린다
 
 // 자체 서명 인증서로 HTTPS 를 쓰고 있으면, 예비 서버의 인증서를 이 서버의 인증서로 발급해 준다.
@@ -38,14 +39,16 @@ module.exports = function createHa(S) {
   let seen = null; // 예비 서버가 마지막으로 가져간 때 { t, seq, phase, code, pct }
   let moving = false; // 예비 서버로 넘기는 중이면 새 데이터를 받지 않는다 (에이전트가 들고 있다가 넘어간 쪽에 보낸다)
   const started = Date.now();
-  const save = () => net.save(conf);
+  const save = () => { if (conf && conf.role === 'active') conf.run = net.bootId(); net.save(conf); };
+  if (conf) save();
+  process.on('exit', () => { if (conf && conf.run && !moving) { delete conf.run; try { net.save(conf); } catch { /* 폴더가 없어졌다 */ } } }); // 스스로 끝냈으면 빠진 기록이 없다
 
   // 넘겨받아서 켜진 것이면 알린다
   if (conf && conf.took) {
-    const { why, url } = conf.took;
+    const { why, url, behind } = conf.took, old = behind > 600000 ? ` 이 서버의 기록은 ${behind > 7200000 ? Math.round(behind / 3600000) + '시간' : Math.round(behind / 60000) + '분'} 전까지의 것입니다.` : '';
     delete conf.took; save();
     setTimeout(() => pushEvent(why === 'switch' ? 'warning' : 'critical', why === 'switch' ? '주 서버를 바꿨습니다' : '예비 서버가 넘겨받았습니다',
-      why === 'switch' ? `${url} 에서 이 서버로 넘어왔습니다` : `주 서버(${url})가 ${why === 'hand' ? '멈춰 있어 사람이 이 서버로 넘겼습니다' : '답하지 않아 이 서버가 이어서 받습니다'}. ${url} 을 확인하세요`), 1500);
+      why === 'switch' ? `${url} 에서 이 서버로 넘어왔습니다` : `주 서버(${url})가 ${why === 'hand' ? '멈춰 있어 사람이 이 서버로 넘겼습니다' : '답하지 않아 이 서버가 이어서 받습니다'}. ${url} 을 확인하세요${old ? '.' + old : ''}`), 1500);
   }
 
   // ---------- 짝 맺기 ----------
@@ -62,7 +65,10 @@ module.exports = function createHa(S) {
     if (!invite || Date.now() > invite.until || req.headers['x-join'] !== codeHash(invite.code)) return sendJson(res, 403, { error: '코드가 맞지 않거나 시간이 지났습니다. 화면에서 새 코드를 만드세요.' });
     let m;
     try { m = net.unseal(invite.code, buf, 'join'); } catch { return sendJson(res, 403, { error: '코드가 맞지 않습니다' }); }
-    const ip = String(req.socket.remoteAddress || '').replace(/^::ffff:/, '');
+    const via = S.TRUST_PROXY ? String(req.headers['x-forwarded-for'] || '').split(',').pop().trim() : ''; // 프록시를 거쳐 왔으면 프록시가 적어 준 주소
+    const ip = (require('node:net').isIP(via) ? via : String(req.socket.remoteAddress || '')).replace(/^::ffff:/, '');
+    // 폴더째 복사해서 이 서버의 인증서까지 가져갔으면, 그 인증서에는 그쪽 주소가 없으므로 새로 발급한다
+    const copied = !!m.fp && !!S.tlsFiles && m.fp === new crypto.X509Certificate(S.tlsFiles.cert).fingerprint256, https = m.scheme === 'https' && !copied;
     const url = m.url || `${m.scheme === 'https' || (S.tlsFiles && S.tlsInfo.selfSigned) ? 'https' : 'http'}://${ip.includes(':') ? `[${ip}]` : ip}:${Number(m.port) || 7700}`;
     const secret = crypto.randomBytes(32).toString('hex'), id = (conf && conf.id) || crypto.randomBytes(6).toString('hex');
     if (!log.on) log.start(true);
@@ -70,9 +76,9 @@ module.exports = function createHa(S) {
     save();
     const code = invite.code;
     invite = null; seen = null;
-    const tls = m.scheme === 'https' ? null : issue(S, id, [...(Array.isArray(m.names) ? m.names : []), new URL(url).hostname.replace(/^\[|\]$/g, '')]);
+    const tls = https ? null : issue(S, id, [...(Array.isArray(m.names) ? m.names : []), new URL(url).hostname.replace(/^\[|\]$/g, '')]);
     if (!tls && m.scheme !== 'https' && url.startsWith('https:') && !m.url) { conf.peer.url = url.replace('https:', 'http:'); save(); }
-    const out = net.seal(code, { tls, needTls: !!S.tlsFiles && !tls && m.scheme !== 'https', secret, id, epoch: log.epoch, you: conf.peer.url, project: { name: project.name, key: project.key, browserKey: project.browserKey }, code: net.codeId() }, 'joined');
+    const out = net.seal(code, { tls, needTls: !!S.tlsFiles && !tls && !https, secret, id, epoch: log.epoch, you: conf.peer.url, project: { name: project.name, key: project.key, browserKey: project.browserKey }, code: net.codeId() }, 'joined');
     res.writeHead(200, { 'content-type': 'application/octet-stream' }); res.end(out);
     S.ops.viewed({ name: '예비 서버', role: '' }, '이중화 연결', url, ip); // 감사 기록
     pushEvent('ok', '예비 서버를 연결했습니다', url);
@@ -80,24 +86,33 @@ module.exports = function createHa(S) {
   function remove() {
     conf = null; seen = null; invite = null;
     log.stop(); net.save(null);
-    setAlert('ha:peer', false, 'serious', '예비 서버가 따라오지 않습니다', '');
+    for (const k of Object.keys(TROUBLE)) trouble(k, false, '');
   }
 
   // ---------- 예비 서버의 요청 ----------
   let making = null; // 저장 파일의 사본을 만드는 중
+  let followed = 0; // 예비 서버가 마지막으로 잘 따라온 때
+  // 사본을 다 보낸 뒤에도, 그동안 밀린 것을 예비 서버가 가져갈 때까지는 버리지 않는다. 먼저 버리면 처음부터 다시 받기를 끝없이 되풀이한다
+  let holding = false, freeAt = null;
+  const free = () => { clearTimeout(freeAt); if (holding) { holding = false; log.hold--; } };
+  const wait = (ms) => { clearTimeout(freeAt); freeAt = setTimeout(free, ms); freeAt.unref(); };
   async function handle(m, req, res) {
-    if (m.op === 'state') return { role: 'active', id: conf.id, epoch: log.epoch, code: net.codeId() };
+    if (m.op === 'state') return { role: 'active', id: conf.id, epoch: log.epoch, code: net.codeId(), weak: !!conf.weak };
+    if (m.op === 'files') return { list: net.files() };
+    if (m.op === 'file') { const f = net.files().some((x) => x.name === m.name) && net.shared(m.name); return f ? { data: fs.readFileSync(f) } : { error: '없는 파일' }; }
     if (m.op === 'log') {
       seen = { t: Date.now(), seq: m.gen === log.gen ? m.seq : -1, phase: m.phase, code: m.code, pct: m.pct || 0, since: (seen && seen.since) || Date.now() };
       const groups = m.phase === 'copy' ? [] : log.since(m.gen, m.seq);
-      return { role: 'active', id: conf.id, epoch: log.epoch, gen: log.gen, seq: log.seq, snap: !groups, groups: groups || [], fast: moving === true };
+      if (m.phase === 'follow' && groups) { followed = Date.now(); if (!making && (groups.length ? groups[groups.length - 1][0] : m.seq) >= log.seq) free(); }
+      return { role: 'active', id: conf.id, epoch: log.epoch, gen: log.gen, seq: log.seq, snap: !groups, groups: groups || [], fast: moving === true, keep: net.keepNow() };
     }
     if (m.op === 'copy') {
       if (making) return { busy: true };
       const tmp = path.join(DATA_DIR, `ha-copy-${Date.now()}.db`);
-      log.hold++; // 사본을 보내는 동안 쌓이는 것을 버리지 않는다
+      if (!holding) { holding = true; log.hold++; } // 사본을 보내는 동안 쌓이는 것을 버리지 않는다
+      clearTimeout(freeAt);
       making = tmp;
-      const done = () => { if (making !== tmp) return; making = null; log.hold--; try { fs.rmSync(tmp, { force: true }); } catch { /* 다음에 켤 때 지운다 */ } };
+      const done = () => { if (making !== tmp) return; making = null; wait(15 * 60000); try { fs.rmSync(tmp, { force: true }); } catch { /* 다음에 켤 때 지운다 */ } };
       const err = await new Promise((ok) => {
         let e = '';
         const c = spawn(process.execPath, [path.join(__dirname, 'backup-worker.js'), path.join(DATA_DIR, 'watching.db'), tmp], { stdio: ['ignore', 'ignore', 'pipe'], windowsHide: true });
@@ -122,14 +137,27 @@ module.exports = function createHa(S) {
   // ---------- 지켜보기 ----------
   // 차례가 더 높은 쪽이 주 서버다. 같으면(동시에 넘겨받은 드문 경우) 이름이 앞선 쪽.
   const outranks = (p) => p.role === 'active' && (p.epoch > log.epoch || (p.epoch === log.epoch && p.id < conf.id));
+  const TROUBLE = { peer: '예비 서버가 따라오지 않습니다', reach: '예비 서버에 접속할 수 없습니다', slow: '예비 서버가 아직 준비되지 않았습니다' };
+  const trouble = (k, on, detail) => setAlert('ha:' + k, on, 'serious', TROUBLE[k], detail);
+  let miss = 0; // 이 서버에서 예비 서버로 접속해 보기를 연달아 실패한 횟수
   async function look() {
     if (!conf || moving) return;
     const mine = conf;
     const p = await net.rpc(conf, { op: 'state' }, { timeout: 3000 }).catch(() => null);
     if (conf !== mine || moving) return;
-    if (p && outranks(p)) return stepDown(true);
+    if (p && outranks(p)) {
+      if (!p.weak) return stepDown(true);
+      // 짝이 자기 컴퓨터의 에이전트만 보고 이어받았다 = 그쪽 네트워크만 끊겼던 것이다. 그동안 계속 받아 온 이 서버가 자리를 지키고, 짝이 물러난다
+      log.raise(p.epoch + 1); conf.epoch = log.epoch; save();
+      pushEvent('warning', '예비 서버가 잠시 따로 움직였습니다', `${conf.peer.url} 의 네트워크가 끊겼다가 돌아왔습니다. 이 서버가 계속 주 서버로 받습니다`);
+    }
+    miss = p ? 0 : miss + 1;
     const last = (seen && seen.t) || Math.max(started, conf.at || 0), gone = Date.now() - last > LATE_MS;
-    setAlert('ha:peer', gone, 'serious', '예비 서버가 따라오지 않습니다', gone ? `${conf.peer.url} 이 ${Math.round((Date.now() - last) / 60000) || 1}분째 기록을 가져가지 않습니다. 지금 이 서버가 멈추면 이어받을 곳이 없습니다` : '');
+    trouble('peer', gone, gone ? `${conf.peer.url} 이 ${Math.round((Date.now() - last) / 60000) || 1}분째 기록을 가져가지 않습니다. 지금 이 서버가 멈추면 이어받을 곳이 없습니다` : '');
+    // 예비 서버가 기록은 가져가는데 이쪽에서는 접속이 안 된다 = 에이전트도 못 찾아갈 가능성이 크다. 조용히 두면 막상 멈췄을 때 이어받지 못한다
+    trouble('reach', !gone && miss * 5000 >= LATE_MS, `이 서버에서 ${conf.peer.url} 로 접속이 안 됩니다. 에이전트도 찾아가지 못하면 이어받을 수 없습니다. 예비 서버의 방화벽과 "host": "0.0.0.0" 설정을 확인하세요`);
+    const ready = Math.max(followed, started, conf.at || 0);
+    trouble('slow', !gone && Date.now() - ready > LATE_MS * 15, `${Math.round((Date.now() - ready) / 60000)}분째 기록을 받고 있습니다. 다 받기 전에 이 서버가 멈추면 이어받을 수 없습니다`);
   }
   setInterval(look, 5000).unref();
 
@@ -139,13 +167,15 @@ module.exports = function createHa(S) {
     if (moving === 'down') return;
     moving = 'down';
     console.log(`[이중화] ${conf.peer.url} 이(가) 주 서버입니다. 이 서버는 예비 서버로 다시 시작합니다.`);
-    conf.role = 'standby'; conf.keepOld = keepOld; save();
+    conf.role = 'standby'; conf.keepOld = keepOld; delete conf.run; delete conf.weak; save();
     storage.flush();
     S.server.close(); S.server.closeAllConnections();
     setTimeout(() => {
       for (const ev of ['exit', 'SIGINT', 'SIGTERM']) process.removeAllListeners(ev);
       storage.db.close();
-      const r = spawnSync(process.execPath, [...process.execArgv, ...process.argv.slice(1)], { stdio: 'inherit', env: { ...process.env, WATCHING_PARENT: String(process.pid) } });
+      if (process.env.WATCHING_PARENT) process.exit(AGAIN); // 이미 한 번 자리를 내준 적이 있다: 바깥 프로세스가 다시 띄운다 (바꿀 때마다 프로세스가 겹쳐 쌓이지 않게)
+      let r;
+      do r = spawnSync(process.execPath, [...process.execArgv, ...process.argv.slice(1)], { stdio: 'inherit', env: { ...process.env, WATCHING_PARENT: String(process.pid) } }); while (r.status === AGAIN);
       process.exit(r.status == null ? 1 : r.status);
     }, 300);
   }
@@ -157,6 +187,7 @@ module.exports = function createHa(S) {
     moving = true;
     const fail = (error) => { moving = false; return { error }; };
     try {
+      for (const f of storage.onExit) f(); // 모아 두던 통계까지 모두 적는다
       storage.flush();
       const end = Date.now() + 10000;
       while (seen.seq < log.seq) { if (Date.now() > end) return fail('예비 서버가 10초 안에 다 받지 못했습니다'); await new Promise((r) => setTimeout(r, 100)); }
@@ -171,7 +202,7 @@ module.exports = function createHa(S) {
   const view = () => ({
     on: !!conf, me: DASH_URL, epoch: log.epoch, lan: S.HOST !== '127.0.0.1' && S.HOST !== 'localhost', tls: !!S.tlsFiles,
     invite: invite && Date.now() < invite.until ? { cmd: cmd(invite.code), until: invite.until } : null,
-    peer: conf && { url: conf.peer.url, at: conf.at || 0, t: seen ? seen.t : 0, live: !!seen && Date.now() - seen.t < 10000, phase: seen ? seen.phase : '', pct: seen ? seen.pct : 0, behind: seen && seen.seq >= 0 ? Math.max(0, log.seq - seen.seq) : null, sameCode: !seen || !seen.code || seen.code === net.codeId() },
+    peer: conf && { url: conf.peer.url, at: conf.at || 0, t: seen ? seen.t : 0, live: !!seen && Date.now() - seen.t < 10000, reach: miss < 4, phase: seen ? seen.phase : '', pct: seen ? seen.pct : 0, behind: seen && seen.seq >= 0 ? Math.max(0, log.seq - seen.seq) : null, sameCode: !seen || !seen.code || seen.code === net.codeId() },
   });
   async function act(what) {
     if (what === 'invite') { newInvite(); return view(); }
@@ -181,5 +212,9 @@ module.exports = function createHa(S) {
     if (what === 'switch') return change();
     return { error: '모르는 요청' };
   }
-  S.ha = { routes, view, act, busy: () => !!moving, peers: () => (conf ? [conf.peer.url] : []) };
+  S.ha = {
+    routes, view, act, on: () => !!conf, busy: () => !!moving,
+    peers: (req) => (conf && (!net.loopback(conf.peer.url) || net.fromHere(req)) ? [conf.peer.url] : []), // localhost 라는 주소는 다른 컴퓨터의 에이전트에게는 뜻이 없다
+    heard: (req) => { if (conf && conf.weak && !net.fromHere(req)) { delete conf.weak; save(); } }, // 다른 컴퓨터의 에이전트도 옮겨 왔다: 정말 이어받은 것이다
+  };
 };

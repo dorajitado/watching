@@ -256,10 +256,12 @@ public class WatchingAgent {
   // 수집 서버 주소 목록과 지금 쓰는 곳. 닿지 않거나 대기 서버(503)면 다음 주소로 넘어간다
   static final List<String> URLS = new java.util.concurrent.CopyOnWriteArrayList<String>();
   static int urlAt = 0, urlMissed = 0;
-  static synchronized boolean nextUrl(String from) { // from: 실패한 주소. 다른 스레드가 이미 옮겼으면 움직이지 않는다
+  static synchronized boolean nextUrl(String from, String to) { // from: 실패한 주소. 다른 스레드가 이미 옮겼으면 움직이지 않는다. to: 대기 서버가 알려 준 주 서버의 주소
     if (!from.equals(url)) return false;
+    if (to != null && to.matches("https?://[^\\s,]+") && !URLS.contains(to) && URLS.size() < 6) URLS.add(to);
     // 한 바퀴를 다 돌아도 받는 곳이 없으면 true
-    urlAt = (urlAt + 1) % URLS.size();
+    int i = to == null ? -1 : URLS.indexOf(to);
+    urlAt = i >= 0 && i != urlAt ? i : (urlAt + 1) % URLS.size();
     url = URLS.get(urlAt);
     return ++urlMissed >= URLS.size();
   }
@@ -499,12 +501,16 @@ public class WatchingAgent {
       try (OutputStream o = c.getOutputStream()) { o.write(json.getBytes(StandardCharsets.UTF_8)); }
       code = c.getResponseCode();
     } catch (IOException e) {
-      if (nextUrl(to)) tell(0);
+      if (nextUrl(to, null)) tell(0);
       if (e instanceof javax.net.ssl.SSLException && !tlsTold) { tlsTold = true; System.err.println("[watching] 수집 서버의 인증서를 믿을 수 없습니다: " + to + " — 자체 서명 인증서면 그 파일을 WATCHING_CA 로 알려 주세요 (" + e.getMessage() + ")"); }
       throw e;
     }
     lastCode = code;
-    if (code >= 500) { if (nextUrl(to)) tell(code); }
+    if (code >= 500) {
+      String active = null;
+      if (code == 503) try (InputStream in = c.getErrorStream()) { if (in != null) active = Gate.active(new String(in.readNBytes(10000), StandardCharsets.UTF_8)); } catch (IOException | RuntimeException e) { }
+      if (nextUrl(to, active)) tell(code);
+    }
     else { urlMissed = 0; tell(code); if (code == 200 || code == 204) Gate.ok(); }
     if (code != 200) { c.disconnect(); return null; }
     try (InputStream in = c.getInputStream()) { return new String(in.readAllBytes(), StandardCharsets.UTF_8); }

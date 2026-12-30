@@ -125,7 +125,7 @@
           ? `<table style="margin-top:10px"><thead><tr><th class="fit">뜬 시각</th><th>파일</th><th class="num">크기</th></tr></thead><tbody>${s.backups.map((b) => `<tr><td class="fit">${esc(when(b.t))}</td><td class="mono">${esc(b.file)}</td><td class="num">${fmtBytes(b.size)}</td></tr>`).join('')}</tbody></table>`
           : `<div class="empty" style="margin-top:10px">아직 백업이 없습니다. ${s.backup.on ? `매일 ${s.backup.hour}시에 자동으로 뜹니다. 지금 떠 두려면 "지금 백업"을 누르세요.` : ''}</div>`}
         <div class="note" style="margin-top:10px;line-height:1.7">백업 폴더: <span class="mono">${esc(s.backupDir)}</span> · 디스크가 고장 나도 남도록 다른 디스크로 옮기려면 <span class="mono">WATCHING_BACKUP_DIR</span> 로 정합니다.<br>
-          되살리기: 수집 서버를 끄고 → 백업 파일을 <span class="mono">collector/data/watching.db</span> 로 복사하고(옆의 <span class="mono">-wal</span> · <span class="mono">-shm</span> 파일은 지움) → 같은 이름의 <span class="mono">.project.json</span> 을 <span class="mono">collector/project.json</span> 으로 복사한 뒤 → 다시 켭니다.${lastOk ? '' : ''}</div></div>` +
+          되살리기: <span id="bkHaNote"></span>수집 서버를 끄고 → 백업 파일을 <span class="mono">collector/data/watching.db</span> 로 복사하고(옆의 <span class="mono">-wal</span> · <span class="mono">-shm</span> 파일은 지움) → 같은 이름의 <span class="mono">.project.json</span> 을 <span class="mono">collector/project.json</span> 으로 복사한 뒤 → 다시 켭니다.${lastOk ? '' : ''}</div></div>` +
 
       `<div class="panel"><h2>HTTPS 인증서 만료 알림 <span class="note">인증서가 만료되면 에이전트와 방문자가 접속하지 못합니다. 미리 알려 줍니다</span></h2>
         <div class="quick"><span class="note">만료</span><input class="inp" id="sysCertDays" type="number" min="1" max="90" value="${s.cert.days}" style="width:80px" aria-label="며칠 전부터 알릴지"><span class="note">일 전부터 알립니다 (3일 전부터는 "심각")</span>

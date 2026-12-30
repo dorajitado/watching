@@ -24,12 +24,12 @@ module.exports = function createDbmon({ storage, touch, broadcast, setAlert, hel
   const insSample = db.prepare('INSERT INTO db_samples VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)');
   const insSlow = db.prepare('INSERT INTO db_slow (name, t, ms, shape, sql, usr, app, client, lock) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)');
   const insSnap = db.prepare('INSERT OR REPLACE INTO db_snaps VALUES (?, ?, ?)');
-  const RANK = { lock: 0, 'idle-tx': 1, active: 2 };
-  // 그 순간의 세션 상황을 남긴다 (나중에 "그때 무엇이 막고 있었나"를 보려고). 쉬는 세션은 수만 세고, 일하는 세션이 없으면 남기지 않는다
+  const RANK = { lock: 0, 'idle-tx': 1, active: 2, idle: 3 };
+  // 그 순간의 세션 상황을 남긴다 (나중에 "그때 무엇이 막고 있었나"를 보려고). 쉬는 세션은 수만 세고(남을 막고 있으면 남긴다), 일하는 세션이 없으면 남기지 않는다
   function keepSnap(name, s) {
-    const busy = s.sessions.filter((x) => x.state !== 'idle');
+    const blocks = new Set(s.sessions.flatMap((x) => x.blockedBy)); // 남을 막고 있는 세션은 빠지면 안 된다. 쉬면서도 락을 쥘 수 있다 (PostgreSQL 의 advisory lock 등)
+    const busy = s.sessions.filter((x) => x.state !== 'idle' || blocks.has(x.id));
     if (!busy.length) return;
-    const blocks = new Set(busy.flatMap((x) => x.blockedBy)); // 남을 막고 있는 세션은 빠지면 안 된다
     const ss = busy.sort((a, b) => blocks.has(b.id) - blocks.has(a.id) || RANK[a.state] - RANK[b.state] || b.runMs - a.runMs).slice(0, SNAP_MAX).map((x) => ({ ...x, sql: x.sql.slice(0, 500) }));
     insSnap.run(name, s.t, zlib.deflateRawSync(JSON.stringify({ ss, idle: s.sessions.length - busy.length, more: busy.length - ss.length })));
   }

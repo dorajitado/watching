@@ -57,6 +57,11 @@ public final class Hooks {
     final ArrayList<Step> steps = new ArrayList<Step>(8);
     volatile Step current;
     Object resp; // 끝날 때 상태 코드를 읽을 객체
+    Object req; // 서블릿 요청 객체 (비동기로 넘어갔는지 볼 때 쓴다)
+    boolean over; // 기록을 마쳤다 (비동기 요청은 끝나는 길이 여럿이라 한 번만 적는다)
+    Throwable late; // 비동기 처리 중에 컨테이너가 알려 준 예외
+    boolean timedOut;
+    volatile long first = -1; // 비동기로 넘어간 요청: 처음 스레드가 돌아가기까지 걸린 시간 (ns)
     int kind;
     // 함수 흐름: 지금 들어와 있는 함수들
     int md, mcalls;
@@ -99,8 +104,8 @@ public final class Hooks {
       try {
         switch (kind) {
           case SQL: return sqlEnter(s, self, a0);
-          case SERVLET: return s.tx != null ? null : arrive(s, kind, servletInfo(a0), a1);
-          case EXCHANGE: return s.tx != null ? null : arrive(s, kind, exchangeInfo(a0), a0);
+          case SERVLET: return s.tx != null ? null : servletEnter(s, a0, a1);
+          case EXCHANGE: return s.tx != null ? null : arrive(s, kind, exchangeInfo(a0), a0, null, true);
           case URLCONN: return urlEnter(s, self);
           case HTTPCLIENT: return clientEnter(s, a0);
           case HTTPASYNC: { Object c = clientEnter(s, a0); if (c instanceof Step) ((Step) c).via = 2; return c; }
@@ -118,17 +123,57 @@ public final class Hooks {
     }
   }
 
-  // 요청이 들어왔다: 몰림 막기로 막아야 하면 안내 화면으로 답하고 BLOCKED 를 돌려준다
-  static Object arrive(State s, int kind, String[] info, Object resp) throws Exception {
+  // 서블릿 요청은 한 번에 끝나지 않을 수 있다.
+  //   비동기(DeferredResult · Callable · CompletableFuture): 처음 스레드는 바로 돌아가고, 결과가 나오면 다른 스레드가 같은 요청을 다시 부른다(ASYNC)
+  //   에러 화면: 처리에 실패하면 컨테이너가 /error 를 이어서 부른다(ERROR)
+  // 이렇게 이어진 호출은 새 요청이 아니므로 막지 않고, 처음 기록에 이어 적는다
+  static final String MARK = "watching.tx";
+  static Object servletEnter(State s, Object req, Object resp) throws Exception {
+    String[] info = servletInfo(req);
     if (info == null) return null;
-    Object g = Gate.enter(info[0], info[1]);
+    Method[] m = SERVLET_REQ.get(req.getClass());
+    if (m[4] == null || m[5] == null || m[6] == null) return arrive(s, SERVLET, info, resp, req, true); // 서블릿 2.5 이하: 비동기가 없다
+    Object type = m[4].invoke(req), old = m[5].invoke(req, MARK);
+    String kind = type == null ? "REQUEST" : type.toString();
+    if (old instanceof Tx && !kind.equals("REQUEST")) {
+      Tx tx = (Tx) old;
+      synchronized (tx) { if (tx.over || !kind.equals("ASYNC")) return null; }
+      tx.resp = resp;
+      tx.req = req;
+      s.sqlDepth = 0;
+      s.apiDepth = 0;
+      s.tx = tx;
+      return tx;
+    }
+    if (kind.equals("ERROR")) { // 필터에서 거절되어 처리 함수까지 가지 못한 요청: 에러 화면의 주소가 아니라 처음 부른 주소로 적는다
+      Object uri = m[5].invoke(req, "javax.servlet.error.request_uri");
+      if (uri == null) uri = m[5].invoke(req, "jakarta.servlet.error.request_uri");
+      if (uri instanceof String) info[1] = (String) uri;
+    }
+    Object ctx = arrive(s, SERVLET, info, resp, req, kind.equals("REQUEST"));
+    if (ctx instanceof Tx) m[6].invoke(req, MARK, ctx);
+    return ctx;
+  }
+
+  // 요청이 들어왔다: 몰림 막기로 막아야 하면 안내 화면으로 답하고 BLOCKED 를 돌려준다
+  static Object arrive(State s, int kind, String[] info, Object resp, Object req, boolean gate) throws Exception {
+    if (info == null) return null;
+    Object g = gate ? Gate.enter(info[0], info[1], info[7]) : null;
     if (g == Gate.BLOCKED) {
       String[] r = Gate.reply(info[0], info[6]);
       boolean head = "HEAD".equals(info[0]);
-      if (kind == SERVLET) Gate.answerServlet(resp, r, head); else Gate.answerExchange(resp, r, head);
-      return Gate.BLOCKED;
+      try {
+        if (kind == SERVLET) Gate.answerServlet(resp, r, head); else Gate.answerExchange(resp, r, head);
+        return Gate.BLOCKED;
+      } catch (Throwable e) {
+        // 답을 쓰다 실패했다. 503 까지 적혔으면 막은 것으로 끝내고, 아무것도 적지 못했으면 그냥 들여보낸다
+        int st = 0;
+        try { st = kind == SERVLET ? servletStatus(resp) : exchangeStatus(resp); } catch (Throwable x) { }
+        if (st == 503) return Gate.BLOCKED;
+      }
     }
     Tx tx = (Tx) txEnter(s, kind, info, resp);
+    tx.req = req;
     if (g instanceof Gate.Pass) tx.pass = (Gate.Pass) g;
     return tx;
   }
@@ -240,7 +285,7 @@ public final class Hooks {
   // 요청 (트랜잭션)
   // =====================================================================
 
-  // info: { 메서드, 경로, traceparent 헤더, x-watching-rum 헤더, 접속한 쪽의 주소, x-forwarded-for 헤더, accept 헤더 }
+  // info: { 메서드, 경로, traceparent 헤더, x-watching-rum 헤더, 접속한 쪽의 주소, x-forwarded-for 헤더, accept 헤더, 애플리케이션이 놓인 앞부분 주소(/shop 등) }
   static Object txEnter(State s, int kind, String[] info, Object resp) {
     if (info == null) return null;
     Tx tx = new Tx();
@@ -269,10 +314,66 @@ public final class Hooks {
   }
 
   static void txExit(State s, Tx tx, Throwable t) {
-    long ns = System.nanoTime() - tx.t0;
     if (s.tx == tx) s.tx = null;
     s.sqlDepth = 0;
     s.apiDepth = 0;
+    if (tx.kind == SERVLET && t == null && goesOn(tx)) return; // 비동기로 넘어갔다: 다 끝나면 적는다
+    finish(tx, t);
+  }
+
+  // 비동기로 넘어간 요청인가. 그러면 끝났을 때 알려 달라고 걸어 둔다
+  static boolean goesOn(Tx tx) {
+    try {
+      if (tx.req == null) return false;
+      Method[] m = SERVLET_REQ.get(tx.req.getClass());
+      if (m.length == 0 || m[7] == null || m[8] == null || !Boolean.TRUE.equals(m[7].invoke(tx.req))) return false;
+      Object ac = m[8].invoke(tx.req);
+      Class<?> i = iface(ac.getClass(), ".servlet.AsyncContext");
+      Method add = null;
+      for (Method x : i.getMethods()) if (x.getName().equals("addListener") && x.getParameterTypes().length == 1) add = x;
+      Class<?> l = add.getParameterTypes()[0];
+      // 함수 흐름은 스레드마다 처음부터 다시 쌓는다
+      tx.current = null; tx.md = 0; tx.mcur = null; tx.mlast = null; tx.ms = null;
+      if (tx.first < 0) tx.first = System.nanoTime() - tx.t0;
+      add.invoke(ac, java.lang.reflect.Proxy.newProxyInstance(l.getClassLoader(), new Class<?>[] { l }, new Late(tx)));
+      return true;
+    } catch (Throwable e) {
+      return false;
+    }
+  }
+
+  // 연결을 열어 두고 소식을 흘려보내는 응답(SSE)인가. 여는 데 걸린 시간까지만 재고 자리도 돌려준다. (첫 소식을 보내야 알 수 있어 1초마다 다시 본다)
+  static boolean streaming(Object resp) {
+    try {
+      Class<?> i = resp == null ? null : iface(resp.getClass(), ".servlet.http.HttpServletResponse");
+      Object ct = i == null ? null : i.getMethod("getContentType").invoke(resp);
+      return ct != null && ct.toString().startsWith("text/event-stream");
+    } catch (Throwable e) { return false; }
+  }
+
+  // 비동기 요청이 끝났을 때 컨테이너가 부른다 (AsyncListener)
+  static final class Late implements java.lang.reflect.InvocationHandler {
+    final Tx tx;
+    Late(Tx tx) { this.tx = tx; }
+    @Override public Object invoke(Object self, Method m, Object[] a) {
+      String n = m.getName();
+      if (n.equals("equals")) return a[0] == self;
+      if (n.equals("hashCode")) return System.identityHashCode(self);
+      if (n.equals("toString")) return "watching";
+      try {
+        if (n.equals("onTimeout")) tx.timedOut = true;
+        else if (n.equals("onError")) {
+          Object t = a[0] == null ? null : a[0].getClass().getMethod("getThrowable").invoke(a[0]);
+          if (t instanceof Throwable && !(t instanceof java.io.IOException)) tx.late = (Throwable) t; // 받는 쪽이 먼저 끊은 것은 에러로 보지 않는다
+        } else if (n.equals("onComplete")) finish(tx, tx.late);
+      } catch (Throwable e) { }
+      return null;
+    }
+  }
+
+  static void finish(Tx tx, Throwable t) {
+    synchronized (tx) { if (tx.over) return; tx.over = true; }
+    long ns = tx.first >= 0 && streaming(tx.resp) ? tx.first : System.nanoTime() - tx.t0;
     ACTIVE.remove(tx);
     if (tx.pass != null) { tx.pass.leave(); tx.pass = null; }
     tx.apiNs += tx.apiAsync.get();
@@ -285,6 +386,7 @@ public final class Hooks {
       else if (tx.kind == EXCHANGE) status = exchangeStatus(tx.resp);
     } catch (Throwable e) { }
     tx.resp = null;
+    tx.req = null;
     if (t != null) {
       tx.error = message(t);
     } else if (status >= 500) {
@@ -298,6 +400,7 @@ public final class Hooks {
         else if (bare == null) bare = (b.target == null ? "" : b.target + " ") + b.name + " 호출이 " + b.err + " 으로 답함";
       }
       if (cause == null) cause = bare;
+      if (cause == null && tx.timedOut) cause = "비동기 처리가 정해진 시간 안에 끝나지 않음";
       tx.error = "HTTP " + status + (cause == null ? "" : " · " + cause);
     }
     if (!DONE.offer(tx)) DROPPED.incrementAndGet(); // 큐가 가득 차면 기다리지 않고 버린다
@@ -574,12 +677,13 @@ public final class Hooks {
   // 들어오는 HTTP: 서블릿 / JDK 내장 서버
   // =====================================================================
 
-  // 요청 객체의 클래스 → { getMethod, getRequestURI, getHeader }
+  // 요청 객체의 클래스 → { getMethod, getRequestURI, getHeader, getRemoteAddr, 그리고 서블릿 3.0 부터 있는 것들(없으면 null), getContextPath }
   static final ClassValue<Method[]> SERVLET_REQ = new ClassValue<Method[]>() {
     @Override protected Method[] computeValue(Class<?> c) {
       try {
         Class<?> i = iface(c, ".servlet.http.HttpServletRequest");
-        return i == null ? new Method[0] : new Method[] { i.getMethod("getMethod"), i.getMethod("getRequestURI"), i.getMethod("getHeader", String.class), i.getMethod("getRemoteAddr") };
+        return i == null ? new Method[0] : new Method[] { i.getMethod("getMethod"), i.getMethod("getRequestURI"), i.getMethod("getHeader", String.class), i.getMethod("getRemoteAddr"),
+          maybe(i, "getDispatcherType"), maybe(i, "getAttribute", String.class), maybe(i, "setAttribute", String.class, Object.class), maybe(i, "isAsyncStarted"), maybe(i, "getAsyncContext"), maybe(i, "getContextPath") };
       } catch (Throwable e) { return new Method[0]; }
     }
   };
@@ -605,12 +709,14 @@ public final class Hooks {
     return null;
   }
 
+  static Method maybe(Class<?> i, String name, Class<?>... types) { try { return i.getMethod(name, types); } catch (Throwable e) { return null; } }
+
   static String[] servletInfo(Object req) throws Exception {
     if (req == null) return null;
     Method[] m = SERVLET_REQ.get(req.getClass());
     if (m.length == 0) return null;
     return new String[] { (String) m[0].invoke(req), (String) m[1].invoke(req), (String) m[2].invoke(req, "traceparent"), (String) m[2].invoke(req, "x-watching-rum"),
-      clientIp ? (String) m[3].invoke(req) : null, clientIp ? (String) m[2].invoke(req, "x-forwarded-for") : null, (String) m[2].invoke(req, "accept") };
+      clientIp ? (String) m[3].invoke(req) : null, clientIp ? (String) m[2].invoke(req, "x-forwarded-for") : null, (String) m[2].invoke(req, "accept"), m[9] == null ? null : (String) m[9].invoke(req) };
   }
 
   static int servletStatus(Object resp) throws Exception {
@@ -639,7 +745,7 @@ public final class Hooks {
     java.net.URI uri = (java.net.URI) m[1].invoke(ex);
     Object h = m[2].invoke(ex);
     return new String[] { (String) m[0].invoke(ex), uri == null ? "/" : uri.getRawPath(), header(h, "Traceparent"), header(h, "X-watching-rum"),
-      clientIp ? peer(m[4].invoke(ex)) : null, clientIp ? header(h, "X-forwarded-for") : null, header(h, "Accept") };
+      clientIp ? peer(m[4].invoke(ex)) : null, clientIp ? header(h, "X-forwarded-for") : null, header(h, "Accept"), null };
   }
 
   static String peer(Object at) {
@@ -868,7 +974,8 @@ public final class Hooks {
     long now = System.nanoTime();
     int n = 0;
     for (Tx tx : ACTIVE.keySet()) {
-      if (n >= 500) break;
+      if (tx.first >= 0 && streaming(tx.resp)) { finish(tx, null); continue; }
+      if (n >= 500) continue;
       Step cur = tx.current != null ? tx.current : tx.mcur;
       if (n++ > 0) out.append(',');
       out.append("{\"id\":").append(q(tx.id)).append(",\"service\":").append(q(tx.service)).append(",\"elapsed\":").append(Math.max(0, Math.round((now - tx.t0) / 1e6)))

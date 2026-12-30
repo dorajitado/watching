@@ -59,10 +59,11 @@ def _now():
 
 # ---------------------------------------------------------------- 요청 · 구간
 class Tx(object):
-    __slots__ = ('id', 'trace', 'parent', 'out', 'rum', 'service', 'start', 't0', 'steps', 'current', 'sql_ns', 'sql_count', 'api_ns', 'more', 'sql_depth', 'api_depth', 'status', 'thread', 'exc', 'calls', 'top', 'last_err', 'errs', 'fn', 'ip', 'fwd', 'leave')
+    __slots__ = ('id', 'trace', 'parent', 'out', 'rum', 'service', 'start', 't0', 'steps', 'current', 'sql_ns', 'sql_count', 'api_ns', 'more', 'sql_depth', 'api_depth', 'status', 'thread', 'exc', 'calls', 'top', 'last_err', 'errs', 'fn', 'ip', 'fwd', 'leave', 'over')
 
     def __init__(self, service, traceparent=None, rum=None):
         self.ip = self.fwd = self.leave = None
+        self.over = False
         m = re.match(r'^00-([0-9a-f]{32})-([0-9a-f]{16})-', str(traceparent or '').strip().lower())
         self.id = _hex(6)
         self.trace = m.group(1) if m else _hex(16)
@@ -121,7 +122,7 @@ def _fn_start(code, offset):
     if info is None:
         return _fn_seen(code)
     tx = _tx_var.get()
-    if tx is None:
+    if tx is None or tx.over:
         return None
     up = _fn_top(tx)
     tx.calls += 1
@@ -308,16 +309,28 @@ def _hit(pat, path):
     return path.startswith(pat[:-1]) if pat.endswith('*') else pat == path
 
 
-def gate(method, path):
+def _forms(path, prefix):
+    """규칙과 맞춰 볼 주소들: 받은 그대로, 한글 등을 푼 것(%EC%A3%BC → 주), 그리고 애플리케이션이 놓인 앞부분(/shop)을 뺀 것"""
+    out = [path]
+    if '%' in path:
+        from urllib.parse import unquote
+        out.append(unquote(path))
+    if prefix and prefix != '/':
+        out += [p[len(prefix.rstrip('/')):] for p in list(out) if p.startswith(prefix.rstrip('/') + '/')]
+    return out + [route(p) for p in out]
+
+
+def gate(method, path, prefix=''):
     """들여보내면 나갈 때 부를 함수를, 막아야 하면 False 를, 제한이 없으면 None 을 돌려준다."""
     c = _ctl[0]
     if c is None or not c.on or time.time() - _ctl_ok[0] > CFG.get('control_lost', 300):
         return None
     path = (path or '/').split('?')[0]
-    if any(_hit(s, path) for s in c.skip):
+    paths = _forms(path, prefix)
+    if any(_hit(s, p) for s in c.skip for p in paths):
         return None
     name = route(path)
-    i = next((k for k, r in enumerate(c.rules) if _hit(r[0], path) or _hit(r[0], name)), -1)
+    i = next((k for k, r in enumerate(c.rules) if any(_hit(r[0], p) for p in paths)), -1)
     with c.lock:
         if (c.max and c.all >= c.max) or (i >= 0 and c.by[i] >= c.rules[i][1]):
             key = '%s %s' % (method, name)
@@ -355,15 +368,22 @@ def _cause(steps):
     return '%s %s 호출이 %s 으로 답함' % (bad[-1].get('target') or '', bad[-1]['name'], bad[-1]['err']) if bad else None
 
 
+def leave_gate(tx):
+    f, tx.leave = tx.leave, None
+    if f:
+        f()
+
+
 def end_tx(tx, token, error=None):
     global _lost
-    if tx.leave:
-        tx.leave()
-        tx.leave = None
+    leave_gate(tx)
     try:
         _tx_var.reset(token)
     except Exception:
         _tx_var.set(None)
+    if tx.over:  # 답을 다 보냈을 때 이미 적었다
+        return
+    tx.over = True
     end = _now()
     if error is None and tx.status >= 500:
         error = tx.exc
@@ -434,7 +454,7 @@ class Step(object):
 
     def start(self):
         tx = _tx_var.get()
-        if tx is None or getattr(_local, 'internal', False):
+        if tx is None or tx.over or getattr(_local, 'internal', False):
             return None
         depth = tx.sql_depth if self.kind == 'sql' else tx.api_depth
         if self.kind == 'sql':
@@ -1039,6 +1059,14 @@ class _Body(object):
             self._finish(None)
 
 
+def _utf8(s):
+    """WSGI 는 주소의 바이트를 latin-1 글자로 넘겨준다. 한글 주소가 깨진 글자로 보이지 않게 되돌린다."""
+    try:
+        return s.encode('latin-1').decode('utf-8')
+    except Exception:
+        return s
+
+
 def wrap_wsgi(app):
     if getattr(app, '_watching_wsgi', False):
         return app
@@ -1046,8 +1074,9 @@ def wrap_wsgi(app):
     def traced(environ, start_response):
         if _tx_var.get() is not None:
             return app(environ, start_response)
-        method, path = environ.get('REQUEST_METHOD', 'GET'), (environ.get('SCRIPT_NAME') or '') + (environ.get('PATH_INFO') or '/')
-        leave = gate(method, path)
+        prefix = _utf8(environ.get('SCRIPT_NAME') or '')
+        method, path = environ.get('REQUEST_METHOD', 'GET'), prefix + _utf8(environ.get('PATH_INFO') or '/')
+        leave = gate(method, path, prefix)
         if leave is False:
             headers, body = busy_reply(method, environ.get('HTTP_ACCEPT'))
             start_response('503 Service Unavailable', headers)
@@ -1057,17 +1086,19 @@ def wrap_wsgi(app):
         def sr(status, headers, exc_info=None):
             try:
                 tx.status = int(str(status).split(' ')[0])
+                if any(str(k).lower() == 'content-type' and str(v).startswith('text/event-stream') for k, v in headers):
+                    leave_gate(tx)  # 연결을 열어 두고 소식을 흘려보내는 응답(SSE)은 처리 중인 자리로 세지 않는다
             except Exception:
                 pass
             return start_response(status, headers, exc_info) if exc_info else start_response(status, headers)
 
         try:
-            body = app(environ, sr)
+            body = _Body(app(environ, sr), lambda e: end_tx(tx, token, _err_text(e) if e else None))
         except BaseException as e:
             note_exception(e)
             end_tx(tx, token, _err_text(e))
             raise
-        return _Body(body, lambda e: end_tx(tx, token, _err_text(e) if e else None))
+        return body
 
     traced._watching_wsgi = True
     return traced
@@ -1112,8 +1143,11 @@ def _patch_starlette(mod):
             if scope.get('type') != 'http' or _tx_var.get() is not None:
                 return await orig(self, scope, receive, send)
             headers = {k.decode('latin-1').lower(): v.decode('latin-1') for k, v in scope.get('headers') or []}
-            method, path = scope.get('method', 'GET'), (scope.get('root_path') or '') + (scope.get('path') or '/')
-            leave = gate(method, path)
+            prefix, path = (scope.get('root_path') or '').rstrip('/'), scope.get('path') or '/'
+            if prefix and path != prefix and not path.startswith(prefix + '/'):  # path 에 root_path 가 이미 들어 있는 서버(지금의 규격)와 빠져 있는 서버가 있다
+                path = prefix + path
+            method = scope.get('method', 'GET')
+            leave = gate(method, path, prefix)
             if leave is False:
                 hs, body = busy_reply(method, headers.get('accept'))
                 await send({'type': 'http.response.start', 'status': 503, 'headers': [(k.lower().encode('latin-1'), v.encode('latin-1')) for k, v in hs]})
@@ -1124,7 +1158,11 @@ def _patch_starlette(mod):
             async def tsend(message):
                 if message.get('type') == 'http.response.start':
                     tx.status = int(message.get('status') or 0)
+                    if any(k.lower() == b'content-type' and v.startswith(b'text/event-stream') for k, v in message.get('headers') or []):
+                        leave_gate(tx)  # 연결을 열어 두고 소식을 흘려보내는 응답(SSE)은 처리 중인 자리로 세지 않는다
                 await send(message)
+                if message.get('type') == 'http.response.body' and not message.get('more_body'):
+                    end_tx(tx, token)  # 답을 다 보냈다. 그 뒤에 도는 BackgroundTasks 는 요청의 시간에 넣지 않는다
 
             try:
                 await orig(self, scope, receive, tsend)
@@ -1135,6 +1173,21 @@ def _patch_starlette(mod):
             end_tx(tx, token)
         return call
     _wrap_method(mod.Starlette, '__call__', make)
+
+
+def _drain(h):
+    """보내던 본문을 읽어서 버린다. 읽지 않고 닫으면 보내는 쪽은 답을 받지 못하고 연결 오류로 본다 (10MB · 3초까지만)."""
+    try:
+        left, end = min(int(h.headers.get('content-length') or 0), 10 << 20), time.time() + 3
+        if left > 0 and '100-continue' in str(h.headers.get('expect') or '').lower():
+            return
+        while left > 0 and time.time() < end:
+            b = h.rfile.read1(min(left, 65536)) if hasattr(h.rfile, 'read1') else h.rfile.read(min(left, 65536))
+            if not b:
+                break
+            left -= len(b)
+    except Exception:
+        pass
 
 
 def _patch_http_server(mod):
@@ -1149,6 +1202,7 @@ def _patch_http_server(mod):
                     leave = gate(self.command, self.path)
                     if leave is False:
                         headers, body = busy_reply(self.command, self.headers.get('accept'))
+                        _drain(self)
                         self.send_response(503)
                         for k, v in headers:
                             self.send_header(k, v)
@@ -1540,7 +1594,11 @@ def _after_fork_child():
 def _next_url():
     """수집 서버를 두 대로 운영할 때: 닿지 않거나 대기 서버(503)면 다음 주소로 넘어간다. 한 바퀴를 다 돌아도 받는 곳이 없으면 True."""
     urls = CFG['urls']
-    CFG['url'] = urls[(urls.index(CFG['url']) + 1) % len(urls)] if CFG['url'] in urls else urls[0]
+    to = CFG.pop('active', None)  # 대기 서버가 알려 준 주 서버의 주소
+    if to in urls and to != CFG['url']:
+        CFG['url'] = to
+    else:
+        CFG['url'] = urls[(urls.index(CFG['url']) + 1) % len(urls)] if CFG['url'] in urls else urls[0]
     CFG['missed'] = CFG.get('missed', 0) + 1
     return CFG['missed'] >= len(urls)
 
@@ -1550,7 +1608,8 @@ def _learn(text):
     back = json.loads(text)
     if isinstance(back.get('ctl'), dict) and CFG.get('control', True):
         _ctl[0] = _Control(back['ctl'])
-    for u in (back.get('peers') or [])[:4]:
+    CFG['active'] = back.get('active')
+    for u in ((back.get('peers') or []) + [back.get('active') or ''])[:4]:
         if re.match(r'^https?://[^\s,]+$', str(u)) and u not in CFG['urls'] and len(CFG['urls']) < 6:
             CFG['urls'].append(u)
 
@@ -1572,7 +1631,7 @@ def _post(obj, learn=False):
         conn.request('POST', (u.path.rstrip('/') or '') + '/ingest', body, {'content-type': 'application/json', 'x-watching-key': CFG.get('key', '')})
         r = conn.getresponse()
         text = r.read()
-        if learn and r.status == 200:
+        if learn and r.status in (200, 503):
             try:
                 _learn(text.decode('utf-8'))
             except Exception:

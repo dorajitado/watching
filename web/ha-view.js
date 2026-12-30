@@ -18,15 +18,16 @@
   }
   function onHtml() {
     const p = V.peer, late = p.t ? ago(p.t) : '';
-    const st = !p.t ? '<span class="st warning">! 연결을 기다리는 중</span>' : !p.live ? `<span class="st critical">✕ ${late}째 소식 없음</span>` : p.phase === 'copy' ? `<span class="st warning">기록을 받는 중 ${p.pct}%</span>` : p.phase === 'follow' ? '<span class="st ok">✓ 따라오는 중</span>' : '<span class="st warning">연결하는 중</span>';
+    const st = !p.t ? '<span class="st warning">! 연결을 기다리는 중</span>' : !p.live ? `<span class="st critical">✕ ${late}째 소식 없음</span>` : p.phase === 'copy' ? `<span class="st warning">기록을 받는 중 ${p.pct}%</span>` : p.phase === 'follow' && p.reach === false ? '<span class="st warning">! 이 서버에서 접속이 안 됨</span>' : p.phase === 'follow' ? '<span class="st ok">✓ 따라오는 중</span>' : '<span class="st warning">연결하는 중</span>';
     const good = p.live && p.phase === 'follow';
-    const lead = good ? '이 서버가 멈추면 <b>10~15초 뒤 예비 서버가 이어받습니다.</b>' : p.live && p.phase === 'copy' ? '예비 서버가 지금까지의 기록을 받고 있습니다. 다 받으면 이어받을 수 있게 됩니다.' : `<b>지금 이 서버가 멈추면 이어받을 곳이 없습니다.</b> ${esc(p.url)} 이 켜져 있는지 확인하세요.`;
+    const lead = good && p.reach === false ? `기록은 잘 따라오고 있지만, <b>이 서버에서 ${esc(p.url)} 로 접속이 안 됩니다.</b> 에이전트도 찾아가지 못하면 이어받을 수 없습니다. 예비 서버의 방화벽과 <span class="mono">collector/project.json</span> 의 <span class="mono">"host": "0.0.0.0"</span> 설정을 확인하세요.` : good ? '이 서버가 멈추면 <b>10~15초 뒤 예비 서버가 이어받습니다.</b>' : p.live && p.phase === 'copy' ? '예비 서버가 지금까지의 기록을 받고 있습니다. 다 받으면 이어받을 수 있게 됩니다.' : `<b>지금 이 서버가 멈추면 이어받을 곳이 없습니다.</b> ${esc(p.url)} 이 켜져 있는지 확인하세요.`;
     return `<div class="note" style="line-height:1.7">${lead}</div>
       <div class="haPair">${box('주 서버 (지금 이 서버)', V.me, '<span class="st ok">✓ 받는 중</span>')}<span class="haArrow" aria-hidden="true">→</span>${box('예비 서버', p.url, st)}</div>
       ${p.sameCode ? '' : '<div class="verdict" style="margin-bottom:10px"><span class="st warning">! 버전이 다름</span> 두 서버의 프로그램 버전이 다릅니다. 예비 서버의 프로그램 폴더도 같은 버전으로 바꾸고 다시 켜세요.</div>'}
       <div class="quick">${good ? btn('switch', '예비 서버로 넘기기') : ''}${btn('again', '처음부터 다시 맞추기')}${btn('remove', '이중화 끄기')}</div>
       <details style="margin-top:12px"><summary>어떻게 동작하나요?</summary><div class="note" style="line-height:1.8;margin-top:8px">
         · 에이전트는 두 서버의 주소를 모두 알고 있어서, 주 서버가 답하지 않으면 예비 서버로 보냅니다. 따로 설정하지 않아도 됩니다.<br>
+        · 주 서버가 꺼진 동안 에이전트가 다시 켜지는 경우까지 대비하려면 에이전트의 <span class="mono">WATCHING_URL</span> 에 두 주소를 쉼표로 이어 적어 두세요.<br>
         · 예비 서버는 주 서버가 10초 넘게 보이지 않고 <b>에이전트도 찾아왔을 때만</b> 이어받습니다. 두 서버 사이의 선만 끊긴 때에는 넘겨받지 않습니다.<br>
         · 멈췄던 서버가 돌아오면 스스로 예비 서버가 됩니다. 그 서버에만 있던 마지막 1~2초의 기록은 <span class="mono">watching-before-standby.db</span> 파일에 남습니다.<br>
         · 두 서버 사이의 내용은 HTTPS 를 켜지 않아도 암호화됩니다.<br>
@@ -45,6 +46,7 @@
     if (!r || !r.ok) { if (r && $('haBox')) $('haBox').innerHTML = r.status === 404 ? '<div class="panel"><h2>이중화</h2><div class="note">수집 서버를 새 버전으로 다시 켜면 쓸 수 있습니다.</div></div>' : ''; return; }
     const was = V;
     V = await r.json();
+    if ($('bkHaNote')) $('bkHaNote').innerHTML = V.on ? '<b>먼저 "이중화 끄기"를 누르고</b> (끄지 않으면 예비 서버의 기록이 우선해, 되살린 기록이 버려집니다) → ' : ''; // 백업 되살리기 안내
     if (was && !was.on && V.on) msg = '<span class="st ok">✓ 예비 서버를 연결했습니다</span>';
     if (busy || (getSelection() + '' && $('haBox').contains(getSelection().anchorNode))) return; // 명령을 끌어서 고르는 중이면 그대로 둔다
     render();

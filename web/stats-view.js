@@ -51,8 +51,8 @@
     }
     if (st.tab === 'caller') return `요청의 <b>${share}</b>는 <b>${esc(DIM.caller.title(a))}</b>${a.kind === 'direct' ? '한 것' : '에서 온 것'}입니다 (${cnt(a.count)}번).` + (rows.length > 1 ? ` 이 애플리케이션을 부르는 곳은 모두 ${rows.length}곳입니다.` : '');
     const top = pct(a.count, d.ipReqs);
-    return `접속 IP ${cnt(d.ipTotal)}개 가운데 <b class="mono">${esc(a.ip)}</b>${/[013678]$/.test(a.ip) ? '이' : '가'} 가장 많아, 요청의 <b>${pctText(top)}</b>를 보냈습니다 (${cnt(a.count)}번).` +
-      (d.ipTotal >= 5 && top >= 50 && a.count >= 300 ? ' 한 곳에 이만큼 몰리면 자동으로 긁어 가는 프로그램이거나 앞단의 프록시일 수 있습니다.' : '');
+    return `접속 IP ${cnt(d.ipTotal)}개${d.ipMore ? ' 이상' : ''} 가운데 <b class="mono">${esc(a.ip)}</b>${/[013678]$/.test(a.ip) ? '이' : '가'} 가장 많아, 요청의 <b>${pctText(top)}</b>를 보냈습니다 (${cnt(a.count)}번).` +
+      (a.ip !== '(그 밖)' && d.ipTotal >= 5 && top >= 50 && a.count >= 300 ? ' 한 곳에 이만큼 몰리면 자동으로 긁어 가는 프로그램이거나 앞단의 프록시일 수 있습니다.' : '');
   }
 
   const fact = (k, v) => `<div><span>${k}</span><b>${v}</b></div>`;
@@ -118,7 +118,7 @@
         <div style="height:200px"><canvas id="stTrend" style="height:100%" aria-label="고른 ${dim.what}의 추이 그래프"></canvas></div><div class="legend" id="stLegend"></div></div>
       <div class="panel"><h2>${HEAD[0]} <span class="note">${HEAD[1]} · 줄을 누르면 자세히</span></h2>${st.tab === 'svc' ? partLegend : ''}
         ${list.slice(0, moreAt).map(row).join('')}${list.length > moreAt ? `<details class="more"${st.open.has(st.tab + '+') ? ' open' : ''} data-more><summary>나머지 ${list.length - moreAt}개 더 보기</summary>${list.slice(moreAt).map((r, i) => row(r, i + moreAt)).join('')}</details>` : ''}
-        ${st.tab === 'ip' && d.ipTotal > list.length ? `<div class="note" style="margin-top:8px">많은 순서로 ${cnt(list.length)}개만 보여 줍니다 (모두 ${cnt(d.ipTotal)}개).</div>` : ''}</div>`}
+        ${st.tab === 'ip' && d.ipTotal > list.length ? `<div class="note" style="margin-top:8px">많은 순서로 ${cnt(list.length)}개만 보여 줍니다 (모두 ${cnt(d.ipTotal)}개${d.ipMore ? ' 이상' : ''}).</div>` : ''}</div>`}
       ${notes.length ? `<div class="note">${notes.join(' ')}</div>` : ''}
       ${st.tab === 'ip' && !old && d.admin ? `<div class="stbar"><span class="note">인터넷에서 온 IP 저장</span><span class="seg" role="group" aria-label="접속 IP 저장 방식">${[['mask', '끝자리 가림'], ['full', '전체 저장'], ['off', '모으지 않음']].map(([id, n]) => `<button type="button" data-st="ipmode" data-id="${id}" aria-pressed="${id === d.ipMode}">${n}</button>`).join('')}</span><span class="note">모든 애플리케이션에 함께 적용되고, 바꾼 뒤에 들어온 요청부터 달라집니다.</span></div>` : ''}`;
     const cv = $('stTrend');

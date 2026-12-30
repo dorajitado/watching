@@ -55,7 +55,13 @@ module.exports = function createStats({ storage, txById, txOfSpan, geo }) {
   //   mask 끝자리를 가림 (기본)   full 그대로 저장   off 모으지 않음
   // 회사 안에서만 쓰는 사설 IP(10.x · 192.168.x 등)는 가리지 않는다.
   let ipMode = ['mask', 'full', 'off'].includes(storage.getSetting('ipMode')) ? storage.getSetting('ipMode') : 'mask';
-  const maskIp = (ip) => (net.isIPv4(ip) ? ip.replace(/\d+$/, '*') : ip.split(':').slice(0, 3).join(':') + ':*');
+  // IPv6 는 '::' 로 줄여 쓴 주소가 있어 여덟 칸으로 편 뒤에 앞의 세 칸만 남긴다 (그대로 자르면 2001::1234 처럼 짧은 주소가 다 보인다)
+  function maskIp(ip) {
+    if (net.isIPv4(ip)) return ip.replace(/\d+$/, '*');
+    const [a, b] = ip.split('::'), head = a ? a.split(':') : [], tail = b ? b.split(':') : [];
+    const all = b === undefined ? head : [...head, ...Array(Math.max(0, 8 - head.length - tail.length)).fill('0'), ...tail];
+    return all.slice(0, 3).join(':') + ':*';
+  }
   // 프록시 · 로드밸런서를 거친 요청이면 X-Forwarded-For 에서 진짜 주소를 찾는다.
   // 이 머리글은 누구나 지어낼 수 있으므로, 바로 앞 상대가 안쪽 주소(우리 프록시)일 때만 믿고, 오른쪽(우리 프록시가 적은 쪽)부터 본다.
   function pickIp(peer, fwd) {
@@ -70,6 +76,7 @@ module.exports = function createStats({ storage, txById, txOfSpan, geo }) {
     if (ccCache.has(ip)) return ccCache.get(ip);
     const g = geo.lookup(ip);
     const cc = (g && g.cc) || '';
+    if (!cc) return ''; // 지역 데이터를 아직 받지 않았을 수 있으므로 "모름"은 기억하지 않는다
     if (ccCache.size > 20000) ccCache.clear();
     ccCache.set(ip, cc);
     return cc;
@@ -154,12 +161,20 @@ module.exports = function createStats({ storage, txById, txOfSpan, geo }) {
   storage.onExit.push(() => { for (const q of wait) for (const w of q.splice(0)) settle(w, whoIs(w.ref)); });
   storage.onPurge.push(() => { for (const d of ['svc', 'api', 'caller', 'ip']) db.prepare(`DELETE FROM ${DIM[d].table} WHERE minute < ?`).run(Date.now() - KEEP_MS); });
 
+  // 지운 대상의 것이 뒤늦게 다시 적히지 않게, 아직 쓰지 않은 것도 버린다
+  function drop(name) {
+    for (const q of wait) for (let i = q.length - 1; i >= 0; i--) if (q[i].name === name) q.splice(i, 1);
+    for (const [k, a] of agg) if (a.name === name) agg.delete(k);
+  }
+
   // ---------- 읽기 ----------
+  const last = (list, of) => [...list.filter((r) => of(r) !== OTHER), ...list.filter((r) => of(r) === OTHER)]; // "(그 밖)"은 여럿을 모은 줄이라 순위에 넣지 않고 맨 뒤에 둔다
   const SUM = 'sum(n) AS count, sum(total) AS total, max(mx) AS max, sum(err) AS errors';
   const lo = (dim, from) => Math.floor(from / DIM[dim].step) * DIM[dim].step;
   const done = (dim, r) => ({ ...r, avg: r.count ? r.total / r.count : 0, k: hash(DIM[dim].keys.map((c) => r[c])) });
   function view(name, from, to) {
     const apis = db.prepare(`SELECT api, target, ${SUM} FROM api_stats WHERE name = ? AND minute BETWEEN ? AND ? GROUP BY api, target ORDER BY total DESC LIMIT 100`).all(name, lo('api', from), to).map((r) => done('api', r));
+    const more = db.prepare('SELECT 1 FROM ip_stats WHERE name = ? AND minute BETWEEN ? AND ? AND ip = ? LIMIT 1').get(name, lo('ip', from), to, OTHER);
     const rows = db.prepare(`SELECT kind, caller, service, ${SUM} FROM caller_stats WHERE name = ? AND minute BETWEEN ? AND ? GROUP BY kind, caller, service ORDER BY count DESC LIMIT 1000`).all(name, lo('caller', from), to);
     const by = new Map();
     for (const r of rows) {
@@ -172,18 +187,18 @@ module.exports = function createStats({ storage, txById, txOfSpan, geo }) {
     const callers = [...by.values()].map((c) => ({ ...c, avg: c.total / c.count })).sort((a, b) => b.count - a.count).slice(0, 100);
     const ips = db.prepare(`SELECT ip, max(cc) AS cc, ${SUM} FROM ip_stats WHERE name = ? AND minute BETWEEN ? AND ? GROUP BY ip ORDER BY count DESC LIMIT 200`).all(name, lo('ip', from), to).map((r) => done('ip', r));
     const ipAll = db.prepare('SELECT count(DISTINCT ip) AS n, sum(n) AS reqs FROM ip_stats WHERE name = ? AND minute BETWEEN ? AND ?').get(name, lo('ip', from), to);
-    return { apis, callers, ips, ipTotal: ipAll.n || 0, ipReqs: ipAll.reqs || 0, ipMode };
+    return { apis: last(apis, (r) => r.api), callers, ips: last(ips, (r) => r.ip), ipTotal: (ipAll.n || 0) - (more ? 1 : 0), ipMore: !!more, ipReqs: ipAll.reqs || 0, ipMode }; // ipMore: 너무 많아 다 세지 못했다
   }
   // 요청 한 건 한 건은 6시간만 남으므로, 그보다 긴 기간의 기능별 합계는 1분 합계로 만든다 (95% 값은 알 수 없다)
   function services(name, from, to) {
-    return db.prepare(`SELECT service, ${SUM}, sum(sql_t) AS s, sum(api_t) AS a FROM svc_stats WHERE name = ? AND minute BETWEEN ? AND ? GROUP BY service ORDER BY total DESC`).all(name, lo('svc', from), to)
-      .map((r) => ({ service: r.service, count: r.count, total: r.total, max: r.max, errors: r.errors, avg: r.total / r.count, sqlAvg: r.s / r.count, apiAvg: r.a / r.count, p95: null }));
+    return last(db.prepare(`SELECT service, ${SUM}, sum(sql_t) AS s, sum(api_t) AS a FROM svc_stats WHERE name = ? AND minute BETWEEN ? AND ? GROUP BY service ORDER BY total DESC`).all(name, lo('svc', from), to)
+      .map((r) => ({ service: r.service, count: r.count, total: r.total, max: r.max, errors: r.errors, avg: r.total / r.count, sqlAvg: r.s / r.count, apiAvg: r.a / r.count, p95: null })), (r) => r.service);
   }
 
   // 고른 것들의 추이: 같은 시간 칸으로 나눠 나란히 돌려준다. ks = 위 목록에 붙여 준 짧은 번호
   function trend(name, dim, ks, from, to) {
+    if (!Object.hasOwn(DIM, dim)) return null;
     const D = DIM[dim];
-    if (!D) return null;
     const cols = dim === 'caller' ? ['kind', 'caller'] : D.keys;
     const want = new Set((ks || []).slice(0, 6));
     const step = Math.max(D.step, Math.ceil((to - from) / 120 / D.step) * D.step);
@@ -207,7 +222,7 @@ module.exports = function createStats({ storage, txById, txOfSpan, geo }) {
   }
 
   return {
-    note, tick, view, services, trend, pickIp, maskIp, hash,
+    note, tick, drop, view, services, trend, pickIp, maskIp, hash,
     hashOf: (dim, r) => hash(DIM[dim].keys.map((c) => r[c])),
     ipMode: () => ipMode,
     setIpMode(m) { if (!['mask', 'full', 'off'].includes(m)) return ipMode; ipMode = m; storage.setSetting('ipMode', m); return ipMode; },

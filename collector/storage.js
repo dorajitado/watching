@@ -25,7 +25,8 @@ const SLOW_MS = 300;
 
 fs.mkdirSync(DIR, { recursive: true });
 const db = require('./ha-log').capture(new DatabaseSync(FILE));
-if (require('./ha-net').load()) db.ha.start(); // 예비 서버가 있으면 처음 문장부터 남긴다
+const pair = require('./ha-net').load();
+if (pair) db.ha.start(require('./ha-net').lostPower(pair)); /* 정전 뒤면 처음부터 다시 맞춘다 */ // 예비 서버가 있으면 처음 문장부터 남긴다
 db.exec(`
   PRAGMA journal_mode = WAL;
   PRAGMA synchronous = NORMAL;
@@ -161,7 +162,7 @@ const api = {
     return { total: sum.n, withErr: sum.withErr || 0, withUser: sum.withUser || 0, rows: db.prepare(`SELECT * FROM rum_sessions WHERE ${w} ORDER BY ${order} LIMIT ? OFFSET ?`).all(...args, limit, offset) };
   },
   // 소스맵
-  smPut: (app, rel, file, json, sources, hasCode) => db.prepare('INSERT INTO sourcemaps (app, rel, file, json, sources, has_code, size, t) VALUES (?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (app, rel, file) DO UPDATE SET json = excluded.json, sources = excluded.sources, has_code = excluded.has_code, size = excluded.size, t = excluded.t RETURNING id').get(app, rel, file, json, sources, hasCode ? 1 : 0, json.length, Date.now()).id,
+  smPut: (app, rel, file, json, sources, hasCode) => db.prepare('INSERT INTO sourcemaps (app, rel, file, json, sources, has_code, size, t) VALUES (?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (app, rel, file) DO UPDATE SET json = excluded.json, sources = excluded.sources, has_code = excluded.has_code, size = excluded.size, t = excluded.t').run(app, rel, file, json, sources, hasCode ? 1 : 0, json.length, Date.now()) && db.prepare('SELECT id FROM sourcemaps WHERE app = ? AND rel = ? AND file = ?').get(app, rel, file).id,
   smList: (app) => db.prepare('SELECT id, rel, file, sources, has_code AS hasCode, size, t FROM sourcemaps WHERE app = ? ORDER BY t DESC').all(app),
   smGet: (id) => db.prepare('SELECT * FROM sourcemaps WHERE id = ?').get(Number(id) || 0),
   smDelete: (id) => db.prepare('DELETE FROM sourcemaps WHERE id = ?').run(Number(id) || 0),

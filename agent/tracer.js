@@ -39,7 +39,8 @@ function collectorList(value) {
     now: () => urls[at],
     // 다음 주소로 넘어간다. 모든 주소를 한 바퀴 돌았는데도 받는 곳이 없으면 true
     // (from: 실패한 주소. 겹쳐 보낸 것들이 뒤늦게 실패해도, 이미 옮겨 간 뒤라면 움직이지 않는다)
-    next(from) { if (urls[at] !== from) return false; at = (at + 1) % urls.length; return ++missed >= urls.length; },
+    // (to: 대기 서버가 알려 준 주 서버의 주소. 다시 켜져서 짝의 주소를 잊은 뒤에도 찾아갈 수 있다)
+    next(from, to) { if (urls[at] !== from) return false; if (to) this.learn([to]); const i = urls.indexOf(to); at = i >= 0 && i !== at ? i : (at + 1) % urls.length; return ++missed >= urls.length; },
     ok() { missed = 0; },
     learn(list) { for (const u of (Array.isArray(list) ? list : []).slice(0, 4)) if (/^https?:\/\/[^\s,]+$/.test(u) && !urls.includes(u) && urls.length < 6) urls.push(u); },
   };
@@ -390,13 +391,16 @@ function createTracer({ agent, collector: where = 'http://127.0.0.1:7700', key =
   let ctl = null, lastOk = Date.now();
   let blocked = new Map(); // 막은 기능 → 건수
   const hit = (pat, path) => (pat.endsWith('*') ? path.startsWith(pat.slice(0, -1)) : path === pat);
+  // 규칙은 화면에 한글로 적을 수 있고, 요청의 주소는 %EC%A3%BC 처럼 온다. 둘 다 맞춰 본다
+  const plain = (path) => { if (!path.includes('%')) return path; try { return decodeURIComponent(path); } catch { return path; } };
   // 들여보내면 "나갈 때 부를 함수"를, 막아야 하면 false 를, 제한이 없으면 null 을 돌려준다
   function gate(method, route, url) {
     const c = ctl;
     if (!c || !c.on || Date.now() - lastOk > CONTROL_LOST) return null;
     const path = String(url || '/').split('?')[0];
-    if (c.skip.some((s) => hit(s, path))) return null;
-    const i = c.rules.findIndex((r) => hit(r.path, path) || hit(r.path, route));
+    const text = plain(path);
+    if (c.skip.some((s) => hit(s, path) || hit(s, text))) return null;
+    const i = c.rules.findIndex((r) => hit(r.path, path) || hit(r.path, route) || hit(r.path, text) || hit(r.path, plain(route)));
     if ((c.max && c.all >= c.max) || (i >= 0 && c.by[i] >= c.rules[i].max)) {
       const name = `${method} ${route}`;
       if (blocked.has(name) || blocked.size < 200) blocked.set(name, (blocked.get(name) || 0) + 1);
@@ -525,8 +529,10 @@ function createTracer({ agent, collector: where = 'http://127.0.0.1:7700', key =
     send(body)
       .then(async (res) => {
         if (res.status >= 500 || res.status === 429) { // 수집 서버가 잠깐 못 받는 상태이거나 대기 서버다: 다음에 다시 보낸다
+          let active = '';
+          if (res.status === 503) try { active = JSON.parse(await res.text()).active || ''; } catch { /* 대기 서버의 답이 아니다 */ }
           miss();
-          if (urls.next(to)) tell(res.status);
+          if (urls.next(to, active)) tell(res.status);
           giveBack();
           return keep(batch);
         }

@@ -87,11 +87,24 @@ function causeOf(steps) {
   const last = bad[bad.length - 1];
   return told ? told.err : last ? `${last.target || ''} ${last.name} 호출이 ${last.err} 으로 답함` : '';
 }
+// 연결을 열어 두고 소식을 흘려보내는 응답(SSE)은 처리 중인 자리로 세지 않는다. 화면을 켜 둔 사람 수만큼 자리가 차서 모두가 막히지 않게 한다
+const SLOT = Symbol('watching.slot'), SEEN = Symbol('watching.seen');
+const writeHead = http.ServerResponse.prototype.writeHead;
+http.ServerResponse.prototype.writeHead = function () {
+  const r = writeHead.apply(this, arguments);
+  const leave = this[SLOT];
+  if (leave) {
+    this[SLOT] = null;
+    if (/^content-type:\s*text\/event-stream/im.test(String(this._header || ''))) leave();
+  }
+  return r;
+};
 // HTTPS 로 받는 서버(https.Server)는 http.Server 와 다른 갈래라서 둘 다 고친다
 for (const Server of [http.Server, https.Server]) {
 const emit = Server.prototype.emit;
 Server.prototype.emit = function (event, req, res) {
-  if (event !== 'request') return emit.apply(this, arguments);
+  if (event !== 'request' || !req || req[SEEN]) return emit.apply(this, arguments); // 받은 요청을 다른 서버 객체에 그대로 넘겨주는 경우: 이미 세고 있다
+  req[SEEN] = true;
   // 몰림 막기: 정해 둔 수를 넘겼으면 애플리케이션에 넘기지 않고 안내 화면으로 답한다
   const leave = tracer.gate(req.method, routeOf(req.url), req.url);
   if (leave === false) {
@@ -101,7 +114,7 @@ Server.prototype.emit = function (event, req, res) {
     req.resume(); // 보내던 본문은 읽어서 버린다
     return true;
   }
-  if (leave) res.once('close', leave);
+  if (leave) { res[SLOT] = leave; res.once('close', leave); }
   const self = this;
   const args = arguments;
   // 처리 함수가 바로(동기) 던진 예외는 트랜잭션에 에러로 남긴 뒤, 에이전트가 없을 때와 똑같이 밖으로 다시 던진다.

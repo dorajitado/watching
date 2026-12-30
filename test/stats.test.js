@@ -137,3 +137,40 @@ test('몰림 막기: 설정을 에이전트에 한 번만 실어 보내고, 막�
   await c.restart();
   assert.equal((await c.get('/api/app/shop/control?mins=10')).json.conf.max, 5, '다시 켜도 설정이 남는다');
 });
+
+test('같은 기록을 두 번 받아도 한 번만 센다 (응답을 못 받은 에이전트가 다시 보낸 경우)', async (t) => {
+  const c = await start(); t.after(() => c.stop());
+  const list = [tx({ service: 'GET /once' }), tx({ service: 'GET /once', error: 'x' })];
+  await send(c, 'shop', list); await send(c, 'shop', list);
+  const d = await stats(c, 'shop'), s = d.services.find((x) => x.service === 'GET /once');
+  assert.deepEqual([s.count, s.errors, d.total], [2, 1, 2]);
+  assert.equal(d.callers.reduce((n, x) => n + x.count, 0), 2);
+});
+
+test('IPv6 접속 주소는 줄여 쓴 것도 앞 세 마디만 남긴다', async (t) => {
+  const c = await start(); t.after(() => c.stop());
+  await send(c, 'shop', [tx({ ip: '2001:db8::1' }), tx({ ip: '2001:db8:0:5::9' }), tx({ ip: '::ffff:10.0.0.3' })]);
+  const ips = (await stats(c, 'shop')).ips.map((x) => x.ip);
+  assert.ok(!JSON.stringify(ips).includes('::1') && !JSON.stringify(ips).includes('::9'), JSON.stringify(ips));
+  assert.equal(ips.length, 2, JSON.stringify(ips)); assert.ok(ips.includes('10.0.0.3'));
+});
+
+test('통계 종류에 이상한 이름을 넣으면 400 으로 답한다', async (t) => {
+  const c = await start(); t.after(() => c.stop());
+  await send(c, 'shop', [tx()]);
+  for (const dim of ['__proto__', 'constructor', 'toString', 'nope']) assert.equal((await c.get(`/api/app/shop/trend?dim=${dim}&k=a`)).status, 400, dim);
+});
+
+test('몰림 막기: 대상을 지우면 앱의 막기도 풀리고, 앱이 사라지면 "막는 중" 알림도 풀린다', async (t) => {
+  const c = await start(); t.after(() => c.stop());
+  const raw = async (agent, more) => (await c.req('POST', '/ingest', { body: { type: 'app', agent, inst: 'h:1', now: Date.now(), tx: [], active: [], ...more } })).json;
+  for (const agent of ['shop', 'pay']) { await raw(agent, { ctl: 0 }); assert.equal((await c.post('/api/control', { app: agent, on: true, max: 5 })).status, 200); }
+  const v = (await raw('shop', { ctl: 0 })).ctl.v;
+  assert.equal(await raw('shop', { ctl: v }), null);
+  // 막던 앱이 그대로 사라졌다: 더 막는 것이 없으므로 알림도 풀려야 한다
+  await raw('pay', { ctl: v, blocked: { 'GET /pay': 3 } });
+  assert.ok(await c.waitEvent((e) => e.title === '몰림 막기로 요청을 막는 중'));
+  assert.equal((await c.del('/api/targets/app/shop')).status, 200);
+  assert.deepEqual((await raw('shop', { ctl: v })).ctl, { v: 0, on: false }, '지운 앱이 계속 막고 있다');
+  assert.ok(await c.waitEvent((e) => e.title === '몰림 막기로 요청을 막는 중 해소', 80000), '알림이 풀리지 않았다');
+});

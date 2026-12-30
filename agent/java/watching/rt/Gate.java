@@ -47,15 +47,27 @@ public final class Gate {
 
   static boolean hit(String pat, String path) { return pat.endsWith("*") ? path.startsWith(pat.substring(0, pat.length() - 1)) : pat.equals(path); }
 
+  // 규칙과 맞춰 볼 주소들: 받은 그대로, 한글 등을 푼 것(%EC%A3%BC → 주), 그리고 각각에서 애플리케이션이 놓인 앞부분(/shop)을 뺀 것
+  static String[] forms(String path, String prefix) {
+    String plain = path;
+    if (path.indexOf('%') >= 0) try { plain = java.net.URLDecoder.decode(path.replace("+", "%2B"), "UTF-8"); } catch (Throwable e) { }
+    boolean cut = prefix != null && prefix.length() > 1 && path.startsWith(prefix + "/");
+    if (!cut && plain.equals(path)) return new String[] { path };
+    if (!cut) return new String[] { path, plain };
+    return new String[] { path, plain, path.substring(prefix.length()), plain.startsWith(prefix + "/") ? plain.substring(prefix.length()) : plain };
+  }
+  static boolean hitAny(String pat, String[] paths) { for (String p : paths) if (hit(pat, p) || hit(pat, Hooks.route(p))) return true; return false; }
+
   // null: 제한 없음 · Pass: 들여보냄 · BLOCKED: 막음
-  static Object enter(String method, String path) {
+  static Object enter(String method, String path, String prefix) {
     Conf c = conf;
     if (c == null || !c.on || System.currentTimeMillis() - lastOk > lost) return null;
     if (path == null || path.isEmpty()) path = "/";
-    for (String s : c.skip) if (hit(s, path)) return null;
+    String[] fs = forms(path, prefix);
+    for (String s : c.skip) if (hitAny(s, fs)) return null;
     String route = Hooks.route(path);
     int rule = -1;
-    for (int i = 0; i < c.paths.length && rule < 0; i++) if (hit(c.paths[i], path) || hit(c.paths[i], route)) rule = i;
+    for (int i = 0; i < c.paths.length && rule < 0; i++) if (hitAny(c.paths[i], fs)) rule = i;
     // 먼저 자리를 잡고, 넘쳤으면 되돌린다 (여러 스레드가 동시에 들어와도 정한 수를 넘지 않는다)
     boolean over = c.all.incrementAndGet() > c.max && c.max > 0;
     if (rule >= 0 && c.by[rule].incrementAndGet() > c.limits[rule]) over = true;
@@ -90,9 +102,15 @@ public final class Gate {
     i.getMethod("setHeader", String.class, String.class).invoke(resp, Headers.BUSY, "1");
     i.getMethod("setContentType", String.class).invoke(resp, r[0]);
     if (head) return;
-    java.io.OutputStream o = (java.io.OutputStream) i.getMethod("getOutputStream").invoke(resp);
-    o.write(r[1].getBytes(StandardCharsets.UTF_8));
-    o.flush();
+    try {
+      java.io.OutputStream o = (java.io.OutputStream) i.getMethod("getOutputStream").invoke(resp);
+      o.write(r[1].getBytes(StandardCharsets.UTF_8));
+      o.flush();
+    } catch (java.lang.reflect.InvocationTargetException e) { // 앞의 필터가 이미 getWriter 를 불렀으면 그쪽으로만 쓸 수 있다
+      java.io.Writer w = (java.io.Writer) i.getMethod("getWriter").invoke(resp);
+      w.write(r[1]);
+      w.flush();
+    }
   }
 
   // JDK 내장 서버의 응답에 쓴다
@@ -106,6 +124,11 @@ public final class Gate {
     h.put("Cache-control", java.util.Collections.singletonList("no-store"));
     h.put("X-watching-busy", java.util.Collections.singletonList("1"));
     byte[] b = r[1].getBytes(StandardCharsets.UTF_8);
+    // 보내던 본문을 읽어서 버린다. 읽지 않고 닫으면 보내는 쪽은 답을 받지 못하고 연결 오류로 본다 (10MB · 3초까지만)
+    java.io.InputStream in = (java.io.InputStream) c.getMethod("getRequestBody").invoke(ex);
+    byte[] sink = new byte[16384];
+    long end = System.currentTimeMillis() + 3000;
+    for (long left = 10L << 20; left > 0 && System.currentTimeMillis() < end; ) { int k = in.read(sink); if (k < 0) break; left -= k; }
     c.getMethod("sendResponseHeaders", int.class, long.class).invoke(ex, 503, head ? -1L : (long) b.length);
     if (!head) ((java.io.OutputStream) c.getMethod("getResponseBody").invoke(ex)).write(b);
     c.getMethod("close").invoke(ex);
@@ -133,6 +156,14 @@ public final class Gate {
     Object c = ((Map<?, ?>) root).get("ctl");
     if (allow && c instanceof Map) apply((Map<?, ?>) c);
     return peers;
+  }
+
+  // 대기 서버의 답({"error":"standby","active":주소})에서 주 서버의 주소를 꺼낸다
+  public static String active(String back) {
+    if (!back.contains("\"active\"")) return null;
+    Object root = new Json(back).value();
+    Object a = root instanceof Map ? ((Map<?, ?>) root).get("active") : null;
+    return a instanceof String ? (String) a : null;
   }
 
   static int num(Object o, int def) { return o instanceof Number ? ((Number) o).intValue() : def; }

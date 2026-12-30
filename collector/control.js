@@ -26,6 +26,7 @@ module.exports = function createControl(S) {
   const ins = db.prepare('INSERT INTO block_stats VALUES (?, ?, ?, ?) ON CONFLICT DO UPDATE SET n = n + excluded.n');
   storage.onPurge.push(() => db.prepare('DELETE FROM block_stats WHERE minute < ?').run(Date.now() - KEEP_MS));
   let all = storage.getSetting('controls') || {}; // 애플리케이션 → 설정
+  const own = (name) => (Object.hasOwn(all, name) ? all[name] : undefined);
   const seen = new Map(); // 애플리케이션 → Map(프로세스 → { v, t })
   const recent = new Map(); // 애플리케이션 → [시각, 건수] 최근 1분
 
@@ -39,11 +40,11 @@ module.exports = function createControl(S) {
       title: line(b.title, 60), msg: line(b.msg, 300), retry: int(b.retry, 3, 60, 5),
     };
   }
-  const get = (name) => all[name] || { on: false, max: 0, rules: [], skip: SKIP, title: '', msg: '', retry: 5, v: 0 };
+  const get = (name) => own(name) || { on: false, max: 0, rules: [], skip: SKIP, title: '', msg: '', retry: 5, v: 0 };
   function set(name, body, by) {
     const c = clean(body);
     if (c.on && !c.max && !c.rules.length) return { error: '몇 건까지 한꺼번에 처리할지 적어 주세요' };
-    all = { ...all, [name]: { ...c, v: Math.max(Date.now(), (all[name] ? all[name].v : 0) + 1), by, at: Date.now() } };
+    all = { ...all, [name]: { ...c, v: Math.max(Date.now(), (own(name) ? own(name).v : 0) + 1), by, at: Date.now() } };
     storage.setSetting('controls', all);
     return { conf: get(name) };
   }
@@ -54,6 +55,14 @@ module.exports = function createControl(S) {
     storage.setSetting('controls', all);
     seen.delete(name); recent.delete(name);
   }
+
+  // 최근 1분에 막은 것이 있으면 알린다. 막던 애플리케이션이 죽어 전송이 끊겨도 풀리도록, 전송이 올 때뿐 아니라 스스로도 다시 본다
+  function alarm(name, q) {
+    while (q.length && q[0][0] < Date.now() - MIN) q.shift();
+    const n = q.reduce((a, x) => a + x[1], 0);
+    setAlert(`blocked:${name}`, n > 0, 'warning', '몰림 막기로 요청을 막는 중', `최근 1분 ${n}건을 안내 화면으로 보냄`, { kind: 'app', name });
+  }
+  setInterval(() => { for (const [name, q] of recent) if (q.length) alarm(name, q); }, 5000).unref();
 
   // 에이전트의 전송 한 건: 막은 건수를 적고, 설정이 다르면 돌려줄 설정을 만든다
   function exchange(msg) {
@@ -71,11 +80,11 @@ module.exports = function createControl(S) {
       if (sum) q.push([now, sum]);
       recent.set(name, q);
     }
-    while (q.length && q[0][0] < now - MIN) q.shift();
-    const n = q.reduce((a, x) => a + x[1], 0);
-    setAlert(`blocked:${name}`, n > 0, 'warning', '몰림 막기로 요청을 막는 중', `최근 1분 ${n}건을 안내 화면으로 보냄`, { kind: 'app', name });
-    const c = all[name];
-    if (!c || msg.ctl < 0 || msg.ctl === c.v) return null;
+    alarm(name, q);
+    const c = own(name);
+    // 여기에는 설정이 없는데 에이전트는 설정을 따르고 있다 (대상을 지웠거나 저장소를 새로 만들었다): 화면에 "꺼져 있음"이라 나오므로 실제로도 풀게 한다
+    if (!c) return msg.ctl > 0 ? { v: 0, on: false } : null;
+    if (msg.ctl < 0 || msg.ctl === c.v) return null;
     if (!c.on) return { v: c.v, on: false };
     return { v: c.v, on: true, max: c.max, rules: c.rules, skip: c.skip, retry: c.retry, page: page(c, 'auto'), stay: page(c, 'stay'), json: JSON.stringify({ error: 'busy', message: c.title || TITLE, detail: c.msg || MSG, retryAfter: '{{s}}' }).replace('"{{s}}"', '{{s}}') };
   }

@@ -18,7 +18,7 @@ if (myUrl && !/^https?:\/\/[^\s,]+$/.test(myUrl)) die('--url 에는 http:// 또�
   const id = crypto.randomBytes(6).toString('hex');
   const hash = crypto.createHash('sha256').update('join:' + CODE).digest('hex').slice(0, 16);
   let res;
-  try { res = await net.send(url, '/ha/join', net.seal(CODE, { id, url: myUrl, port: cfg.PORT, scheme: cfg.SCHEME, names: ['localhost', '127.0.0.1', '::1', require('node:os').hostname(), ...cfg.lanIps().map((i) => i.address)] }, 'join'), { headers: { 'x-join': hash }, timeout: 10000 }); } catch (e) {
+  try { res = await net.send(url, '/ha/join', net.seal(CODE, { id, url: myUrl, port: cfg.PORT, scheme: cfg.SCHEME, fp: cfg.tlsFiles ? new crypto.X509Certificate(cfg.tlsFiles.cert).fingerprint256 : '', names: ['localhost', '127.0.0.1', '::1', require('node:os').hostname(), ...cfg.lanIps().map((i) => i.address)] }, 'join'), { headers: { 'x-join': hash }, timeout: 10000 }); } catch (e) {
     die(`주 서버(${url})에 연결하지 못했습니다: ${e.code || e.message}\n주 서버가 다른 컴퓨터의 접속을 받는지("host": "0.0.0.0"), 방화벽이 막지 않는지 확인하세요.`);
   }
   const body = await net.collect(res);
@@ -31,7 +31,9 @@ if (myUrl && !/^https?:\/\/[^\s,]+$/.test(myUrl)) die('--url 에는 http:// 또�
   }
   // 에이전트가 어느 쪽으로 보내도 받을 수 있게 프로젝트 키를 주 서버와 같게 맞춘다
   const local = /^https?:\/\/(localhost|127\.|\[::1\])/.test(url);
-  fs.writeFileSync(cfg.KEY_FILE, JSON.stringify({ ...cfg.project, ...r.project, ...(local || cfg.project.host ? {} : { host: '0.0.0.0' }), ...(r.tls ? { tls: true } : {}) }, null, 2));
+  const shut = ['127.0.0.1', 'localhost', '::1'].includes(cfg.project.host); // 다른 컴퓨터의 접속을 받지 않게 되어 있으면 에이전트가 찾아올 수 없다
+  if (!local && shut) console.log('이 서버가 다른 컴퓨터의 접속을 받도록 collector/project.json 의 "host" 를 "0.0.0.0" 으로 바꿨습니다.');
+  fs.writeFileSync(cfg.KEY_FILE, JSON.stringify({ ...cfg.project, ...r.project, ...(local || (cfg.project.host && !shut) ? {} : { host: '0.0.0.0' }), ...(r.tls ? { tls: true } : {}) }, null, 2));
   net.save({ id, role: 'standby', epoch: r.epoch, secret: r.secret, peer: { id: r.id, url }, keepOld: fs.existsSync(path.join(net.DIR, 'watching.db')) });
   console.log(`주 서버(${url})와 연결했습니다. 에이전트에게는 이 서버의 주소를 ${r.you} 로 알려 줍니다.${r.code !== net.codeId() ? '\n! 두 서버의 프로그램 버전이 다릅니다. 같은 버전으로 맞추는 것이 좋습니다.' : ''}${r.needTls ? '\n! 주 서버는 HTTPS 를 쓰는데 이 서버는 쓰지 않습니다. 이 서버에도 인증서를 넣어야 다른 PC 에서 화면을 열 수 있습니다 (README 의 HTTPS 참고).' : ''}\n이제 예비 서버로 켭니다. 다음부터는 평소처럼 node collector/server.js 로 켜면 됩니다.`);
   for (const k of Object.keys(require.cache)) delete require.cache[k]; // 방금 바꾼 설정으로 다시 읽는다
