@@ -2102,6 +2102,21 @@ $('mailTest').addEventListener('click', async () => {
 // ====================================================================
 // 대상 목록과 화면 전환
 // ====================================================================
+// 가끔 쓰는 것은 왼쪽 목록에 늘어놓지 않고 "관리" 하나로 묶어, 누르면 위쪽 탭으로 나뉜다
+const ADMIN_MENU = [['alerts', '알림 설정'], ['users', '사용자'], ['api', 'API 연동'], ['system', '수집 서버'], ['usage', '사용량'], ['audit', '감사 기록'], ['roadmap', '개발 항목']];
+const inAdmin = () => ADMIN_MENU.some(([k]) => k === cur.kind);
+// 이 계정이 쓸 수 있는 메뉴인가: 감사 기록과 수집 서버는 관리자만, 전체를 합친 화면은 일부 대상만 보는 계정에 보이지 않는다
+const canOpen = (k) => (isAdmin() || !['audit', 'system'].includes(k)) && !(ME && ME.scope && ME.scope.length && ['report', 'usage', 'audit', 'system', 'api'].includes(k));
+const adminMenu = () => ADMIN_MENU.filter(([k]) => canOpen(k));
+const SIDE_ICON = {
+  home: 'M2.5 7.5 8 3l5.5 4.5v6h-11z',
+  boards: 'M2.5 2.5H7V7H2.5zM9 2.5h4.5V7H9zM2.5 9H7v4.5H2.5zM9 9h4.5v4.5H9z',
+  report: 'M3.5 2.5h6l3 3v8h-9zM5.8 8h4.4M5.8 10.6h4.4',
+  events: 'M8 2.5A3.5 3.5 0 0 1 11.5 6c0 2.8.8 3.8 1.5 4.6H3C3.7 9.8 4.5 8.8 4.5 6A3.5 3.5 0 0 1 8 2.5zM6.6 12.8a1.5 1.5 0 0 0 2.8 0',
+  add: 'M8 3v10M3 8h10',
+  admin: 'M2.5 5h5M11 5h2.5M2.5 11H5M8.5 11h5M9.25 3.25a1.75 1.75 0 1 0 .01 0zM6.75 9.25a1.75 1.75 0 1 0 .01 0z',
+};
+const sideRow = (icon, to, label, on, tag = '') => `<button data-go="${to}/" aria-current="${on}"><svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><path d="${SIDE_ICON[icon]}"/></svg><span class="nm">${label}</span>${tag}</button>`;
 function renderSide() {
   if (document.activeElement && document.activeElement.id === 'projSel' && !renderSide.force) return; // 프로젝트를 고르는 중에는 목록을 다시 그리지 않는다 (펼친 칸이 닫히지 않게)
   const now = Date.now();
@@ -2109,7 +2124,12 @@ function renderSide() {
   const projs = typeof PROJECTS === 'function' ? PROJECTS() : [];
   // 프로젝트가 둘 이상일 때만 목록 맨 위에 고르는 칸이 나온다
   const projPick = projs.length > 1 ? `<label class="note" style="display:block;padding:2px 8px 8px">프로젝트<select class="inp" id="projSel" style="width:100%;margin-top:3px"><option value="">전체</option>${projs.map((p) => `<option value="${esc(p.id)}" ${window.PROJECT === p.id ? 'selected' : ''}>${esc(p.name)}</option>`).join('')}</select></label>` : '';
-  let html = projPick + `<button data-go="home/" aria-current="${cur.kind === 'home'}"><span class="nm">전체 현황</span></button><button data-go="boards/" aria-current="${cur.kind === 'boards'}"><span class="nm">내 대시보드</span></button><button data-go="report/" aria-current="${cur.kind === 'report'}"><span class="nm">보고서</span></button>`;
+  const recent = D.events.filter((e) => e.level !== 'ok' && e.t >= now - WINDOW).length;
+  let html = projPick;
+  for (const [k, label] of [['home', '전체 현황'], ['boards', '내 대시보드'], ['report', '보고서'], ['events', '알림 기록']]) {
+    if (canOpen(k)) html += sideRow(k, k, label, cur.kind === k, k === 'events' && recent ? `<span class="tag cnt" title="최근 5분 동안 난 알림">${recent}건</span>` : '');
+  }
+  html += '<div class="sep"></div>';
   for (const kind of KIND_ORDER) {
     const list = items.filter((t) => t.kind === kind).sort((a, b) => a.name.localeCompare(b.name));
     if (!list.length && kind !== 'server' && kind !== 'app') continue; // 없는 종류는 자리를 차지하지 않는다
@@ -2123,18 +2143,12 @@ function renderSide() {
         }).join('')
       : '<div class="none">없음</div>';
   }
-  const recent = D.events.filter((e) => e.level !== 'ok' && e.t >= now - WINDOW).length;
-  html += `<div class="spacer"></div><div class="sep"></div><h3>관리</h3>`;
-  html += `<button data-go="events/" aria-current="${cur.kind === 'events'}"><span class="nm">알림 기록</span>${recent ? `<span class="tag">최근 5분 ${recent}건</span>` : ''}</button>`;
-  html += `<button data-go="alerts/" aria-current="${cur.kind === 'alerts'}"><span class="nm">알림 설정</span></button>`;
-  html += `<button data-go="add/" aria-current="${cur.kind === 'add'}"><span class="nm">＋ 대상 추가</span></button>`;
-  html += `<button data-go="users/" aria-current="${cur.kind === 'users'}"><span class="nm">사용자</span>${ME ? `<span class="tag">${esc(ME.name)}</span>` : ''}</button>`;
-  html += `<button data-go="usage/" aria-current="${cur.kind === 'usage'}"><span class="nm">사용량</span></button>`;
-  if (typeof ME !== 'undefined' && ME && ME.role === 'admin') html += `<button data-go="audit/" aria-current="${cur.kind === 'audit'}"><span class="nm">감사 기록</span></button>`;
-  if (typeof ME !== 'undefined' && ME && ME.role === 'admin') html += `<button data-go="system/" aria-current="${cur.kind === 'system'}"><span class="nm">수집 서버 관리</span></button>`;
-  html += `<button data-go="api/" aria-current="${cur.kind === 'api'}"><span class="nm">API 연동</span></button>`;
-  html += `<button data-go="roadmap/" aria-current="${cur.kind === 'roadmap'}"><span class="nm">개발 항목</span></button>`;
-  if ($('side').dataset.html !== html) { $('side').dataset.html = html; $('side').innerHTML = html; }
+  html += `<div class="spacer"></div><div class="foot"><div class="sep"></div>${sideRow('add', 'add', '대상 추가', cur.kind === 'add')}${sideRow('admin', adminMenu()[0][0], '관리', inAdmin())}</div>`;
+  if ($('side').dataset.html === html) return;
+  const at = $('side').contains(document.activeElement) ? document.activeElement.dataset.go : null; // 키보드로 고르던 자리는 다시 그려도 그대로 둔다
+  $('side').dataset.html = html;
+  $('side').innerHTML = html;
+  if (at) { const el = [...$('side').querySelectorAll('button[data-go]')].find((x) => x.dataset.go === at); if (el) el.focus(); }
 }
 // 목록은 주기적으로 다시 그려지므로, 누르는 순간(mousedown)에 바로 반응한다
 $('side').addEventListener('mousedown', (e) => {
@@ -2142,6 +2156,12 @@ $('side').addEventListener('mousedown', (e) => {
   if (!b) return;
   const [kind, ...rest] = b.dataset.go.split('/');
   go(kind, rest.join('/'));
+});
+// 목록 · 탭 · 카드는 누르는 순간(mousedown)에 반응하므로, 키보드(Tab → Enter · 스페이스)로도 똑같이 열리게 한다
+document.addEventListener('keydown', (e) => {
+  if ((e.key !== 'Enter' && e.key !== ' ') || e.repeat || !e.target.matches || !e.target.matches('[data-go], #menu button, #summary button[data-page]')) return;
+  e.preventDefault();
+  e.target.dispatchEvent(new MouseEvent('mousedown', { bubbles: true }));
 });
 
 const PAGE_TITLE = { api: 'API 연동', boards: '내 대시보드', report: '보고서', usage: '사용량', audit: '감사 기록', system: '수집 서버 관리', home: '전체 현황', users: '사용자', roadmap: '개발 항목', alerts: '알림 설정', events: '알림 기록', add: '대상 추가', none: '대상 없음' };
@@ -2154,17 +2174,24 @@ const PAGE_DESC = {
 const NEXT = { sessions: '세션 · 락 보기', watch: '감시 목록 보기', err: '에러 원인 보기', tx: '느린 요청 찾기', proc: '어떤 프로그램인지 보기', disk: '디스크 보기', spike: '끊긴 위치 보기', errors: '화면 에러 보기', ajax: '서버 호출 보기', pages: '느린 페이지 보기' };
 function renderHead() {
   const t = D.targets.get(`${cur.kind}:${cur.name}`);
-  $('title').textContent = PAGE_TITLE[cur.kind] || cur.name;
+  const admin = inAdmin();
+  $('title').textContent = admin ? '관리' : PAGE_TITLE[cur.kind] || cur.name;
   $('titleKind').textContent = KIND[cur.kind] || '';
   let link = '';
   if (t && t.kind === 'app') link = `<span class="note">실행 서버</span> ${hostCell(t)}`;
   if (t && t.kind === 'server') { const on = appsOn(t); link = `<span class="note">이 서버의 애플리케이션</span> ${on.length ? on.map(goChip).join(' ') : '<span class="note">없음</span>'}`; }
   if (t && ME && ME.role === 'admin' && STORE[t.kind]) link += ` <button class="btn" type="button" data-deltarget style="margin-left:10px" title="이 대상을 목록에서 빼고 쌓인 기록을 지웁니다">이 대상 지우기</button>`;
   if ($('titleState').dataset.html !== link) { $('titleState').dataset.html = link; $('titleState').innerHTML = link; }
-  const menu = MENUS[cur.kind] || [];
-  $('menu').innerHTML = menu.map(([id, label]) => `<button data-page="${id}" aria-current="${cur.page === id}">${label}</button>`).join('');
+  const menu = admin ? adminMenu() : MENUS[cur.kind] || [];
+  const tabs = menu.map(([id, label]) => `<button data-${admin ? 'go' : 'page'}="${id}" aria-current="${(admin ? cur.kind : cur.page) === id}">${label}</button>`).join('');
+  if ($('menu').dataset.html !== tabs) {
+    const focus = $('menu').contains(document.activeElement);
+    $('menu').dataset.html = tabs;
+    $('menu').innerHTML = tabs;
+    if (focus && $('menu').querySelector('[aria-current="true"]')) $('menu').querySelector('[aria-current="true"]').focus();
+  }
   $('menu').style.display = menu.length > 1 ? '' : 'none';
-  $('menuHint').textContent = (MENU_HINT[cur.kind] || {})[cur.page] || '';
+  $('menuHint').textContent = (admin ? PAGE_DESC[cur.kind] : (MENU_HINT[cur.kind] || {})[cur.page]) || '';
   // 한 줄 요약: 상태 → 이유 → 지금 수치 → 다음에 볼 곳
   let sum = '';
   if (t) {
@@ -2172,7 +2199,7 @@ function renderHead() {
     const cls = h.level === 'off' ? 'critical' : h.level;
     const next = (h.level === 'warning' || h.level === 'critical') && NEXT[h.page] && h.page !== cur.page ? `<button class="btn" data-page="${h.page}">${NEXT[h.page]} →</button>` : '';
     sum = `<div class="sum ${cls}"><span class="big c-${cls}">${LV[h.level][0]} ${LV[h.level][1]}</span><span class="txt">${h.reasons.length ? `<b>${esc(h.reasons.join(' · '))}</b><br>` : ''}${esc(describe(t))}</span>${next}</div>`;
-  } else if (PAGE_DESC[cur.kind]) sum = `<div class="sum plain"><span class="txt">${PAGE_DESC[cur.kind]}</span></div>`;
+  } else if (PAGE_DESC[cur.kind] && !admin) sum = `<div class="sum plain"><span class="txt">${PAGE_DESC[cur.kind]}</span></div>`;
   if ($('summary').dataset.html !== sum) { $('summary').dataset.html = sum; $('summary').innerHTML = sum; }
 }
 $('titleState').addEventListener('click', async (e) => {
@@ -2227,8 +2254,9 @@ document.querySelectorAll('h2[data-help]').forEach((h2) => {
   b.addEventListener('mouseleave', hide); b.addEventListener('blur', hide);
 });
 $('menu').addEventListener('mousedown', (e) => {
-  const b = e.target.closest('button[data-page]');
-  if (b) go(cur.kind, cur.name, b.dataset.page);
+  const b = e.target.closest('button');
+  if (b && b.dataset.go) go(b.dataset.go, '');
+  else if (b) go(cur.kind, cur.name, b.dataset.page);
 });
 
 // 대상과 메뉴를 바꾼다. 주소(#/종류/이름/메뉴)에도 남겨 새로 고쳐도 같은 자리가 열린다.
@@ -2418,9 +2446,8 @@ async function loadMe() {
   $('meBox').hidden = false;
   $('meName').textContent = `${ME.name} · ${ROLE[ME.role]}`;
   document.body.classList.toggle('viewer', !isAdmin());
-  // 일부 대상만 보는 계정에는 전체를 합친 화면의 메뉴를 숨긴다
-  if (ME.scope && ME.scope.length) for (const g of ['report/', 'usage/', 'audit/', 'system/', 'api/']) { const b = document.querySelector(`[data-go="${g}"]`); if (b) b.hidden = true; }
-  renderSide();
+  renderSide(); // 누구인지 알았으니, 그 계정이 쓸 수 있는 메뉴로 다시 그린다
+  renderHead();
   if (cur.kind === 'mw' && window.loadMw) window.loadMw(true); // 주소로 바로 연 화면은 누구인지 알기 전에 그려졌을 수 있다
 }
 // ---------- 계정별로 볼 수 있는 대상 고르기 ----------
