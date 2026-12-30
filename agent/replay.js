@@ -51,6 +51,61 @@
     } catch (e) { return null; } // 다른 사이트의 스타일 파일은 내용을 읽을 수 없다
   }
 
+  // ---------- 캔버스 · 영상 ----------
+  // 캔버스: data-replay-canvas="on" 일 때만, 그려진 모습을 1초마다 그림으로 남긴다 (바뀌었을 때만 보낸다).
+  // 영상 · 소리: 내용은 보내지 않고 자리와 대표 그림(poster), 재생 중인지 · 몇 초째인지만 남긴다.
+  var canvases = [], canvasBytes = 0, MAX_CANVAS = 3000000, MAX_ONE_CANVAS = 300000;
+  function shot(node) {
+    try {
+      if (!node.width || !node.height) return '';
+      var d = node.toDataURL('image/webp', 0.5);
+      if (d.indexOf('data:image/webp') !== 0) d = node.toDataURL('image/jpeg', 0.5);
+      return d.length <= MAX_ONE_CANVAS ? d : '';
+    } catch (e) { return null; } // 다른 사이트의 그림이 섞인 캔버스는 읽을 수 없다
+  }
+  function canvasNode(node, id) {
+    if (!cfg.canvas || cfg.mask || hideText(node)) return null;
+    var d = shot(node);
+    if (!d) return null;
+    var r = node.getBoundingClientRect();
+    canvasBytes += d.length;
+    canvases.push({ n: node, id: id, last: d });
+    var a = { src: d, 'data-w-canvas': '1', width: String(Math.round(r.width)), height: String(Math.round(r.height)) };
+    if (node.className && typeof node.className === 'string') a['class'] = node.className;
+    if (node.id) a.id = node.id;
+    if (node.getAttribute('style')) a.style = node.getAttribute('style');
+    return { i: id, t: 'img', a: a, c: [] };
+  }
+  setInterval(function () {
+    if (stopped || !canvases.length) return;
+    var at = [];
+    for (var i = canvases.length - 1; i >= 0; i--) {
+      var c = canvases[i];
+      if (!c.n.isConnected || ids.get(c.n) !== c.id) { canvases.splice(i, 1); continue; }
+      if (canvasBytes > MAX_CANVAS) continue;
+      var d = shot(c.n);
+      if (d === null) { canvases.splice(i, 1); continue; }
+      if (d && d !== c.last) { c.last = d; canvasBytes += d.length; at.push([c.id, 'src', d]); }
+    }
+    if (at.length) add([Date.now(), 1, { at: at }]);
+  }, 1000);
+  var clock = function (s) { s = Math.max(0, Math.floor(s || 0)); return Math.floor(s / 60) + ':' + ('0' + (s % 60)).slice(-2); };
+  var mediaState = function (node) { return (node.ended ? '끝까지 봄' : node.paused ? '멈춤' : '재생 중') + ' · ' + clock(node.currentTime) + (isFinite(node.duration) && node.duration ? ' / ' + clock(node.duration) : ''); };
+  function mediaNode(node, id) {
+    var b = box(node, id, node.nodeName === 'VIDEO' ? '영상' : '소리');
+    b.a['data-w-state'] = mediaState(node);
+    var poster = node.nodeName === 'VIDEO' && !hideText(node) ? abs(node.getAttribute('poster') || '') : '';
+    if (poster) b.a.style += ';background:#000 url("' + poster.replace(/["\\\n]/g, '') + '") center/contain no-repeat';
+    return b;
+  }
+  ['play', 'pause', 'ended', 'seeked'].forEach(function (type) {
+    document.addEventListener(type, function (e) {
+      var n = e.target, id = n && ids.get(n);
+      if (stopped || !id || (n.nodeName !== 'VIDEO' && n.nodeName !== 'AUDIO') || blocked(n)) return;
+      add([Date.now(), 1, { at: [[id, 'data-w-state', mediaState(n)]] }]);
+    }, true);
+  });
+
   function box(node, id, why) {
     var r = node.getBoundingClientRect ? node.getBoundingClientRect() : { width: 0, height: 0 };
     return { i: id, t: 'div', a: { 'data-w-box': why, style: 'display:inline-block;box-sizing:border-box;width:' + Math.round(r.width) + 'px;height:' + Math.round(r.height) + 'px;background:repeating-linear-gradient(45deg,#8883,#8883 8px,#8881 8px,#8881 16px);border:1px dashed #888' }, c: [] };
@@ -71,7 +126,9 @@
     if (NO_TAG[name]) return null;
     id = nextId++; ids.set(node, id);
     if (node.hasAttribute('data-noreplay')) return box(node, id, '녹화하지 않는 영역');
-    if (BOX_TAG[name]) return box(node, id, name.toLowerCase());
+    if (name === 'CANVAS') return canvasNode(node, id) || box(node, id, '캔버스');
+    if (name === 'VIDEO' || name === 'AUDIO') return mediaNode(node, id);
+    if (BOX_TAG[name]) return box(node, id, name === 'IFRAME' || name === 'FRAME' ? '다른 문서를 넣은 틀' : name.toLowerCase());
     if (name === 'LINK') {
       if (!/\bstylesheet\b/i.test(node.rel || '')) { ids.delete(node); return null; }
       var css = node.sheet && cssOf(node.sheet);

@@ -55,6 +55,7 @@ module.exports = function createOps({ storage }) {
     '/api/webhook-test': () => ['시험 웹훅 보내기', ''],
     '/api/urls': (b) => ['URL 대상 추가', `${b.name} · ${b.url}`],
     '/api/watches': (b) => ['프로세스 · 포트 감시 추가', `${b.server} · ${b.kind} ${b.value}`],
+    '/api/geo-download': () => ['접속 지역 데이터 내려받기', 'db-ip.com'],
     '/api/web-origins': (b) => ['브라우저 허용 주소 변경', names(b.origins, (o) => o)],
     '/api/web-funnel': (b) => ['이동 경로 단계 변경', clean(b.app, 60)],
     '/api/billing': () => ['요금 단가 변경', ''],

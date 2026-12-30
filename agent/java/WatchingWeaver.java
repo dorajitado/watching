@@ -43,6 +43,11 @@ final class WatchingWeaver implements ClassFileTransformer {
     { "com/sun/net/httpserver/Filter$Chain", Hooks.EXCHANGE, "doFilter", "(Lcom/sun/net/httpserver/HttpExchange;)" },
     { "sun/net/www/protocol/http/HttpURLConnection", Hooks.URLCONN, "getInputStream", "()" },
     { "jdk/internal/net/http/HttpClientImpl", Hooks.HTTPCLIENT, "send", "(Ljava/net/http/HttpRequest;Ljava/net/http/HttpResponse$BodyHandler;)" },
+    // DB 커넥션 풀: 풀에서 연결을 받는 메서드 (받기까지 걸린 시간을 잰다)
+    { "com/zaxxer/hikari/HikariDataSource", Hooks.POOL, "getConnection", "()" },
+    { "org/apache/tomcat/jdbc/pool/DataSourceProxy", Hooks.POOL, "getConnection", "()" },
+    { "org/apache/commons/dbcp2/BasicDataSource", Hooks.POOL, "getConnection", "()" },
+    { "org/apache/tomcat/dbcp/dbcp2/BasicDataSource", Hooks.POOL, "getConnection", "()" },
   };
 
   static int API; // 이 JDK 의 ASM 이 아는 가장 높은 단계

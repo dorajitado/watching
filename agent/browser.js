@@ -13,6 +13,7 @@
 //   data-actions="off"  누른 버튼·링크 기록을 끈다.
 //   data-replay="on"    화면 다시 보기(세션 리플레이)를 켠다. 기본은 꺼짐. 입력한 값은 보내지 않는다. "mask" 는 화면의 글자도 모두 가린다.
 //                       data-replay-sample="20" 으로 방문 100곳 중 몇 곳을 녹화할지 정한다. (자세한 것은 replay.js 머리말)
+//                       data-replay-canvas="on" 이면 캔버스(차트 · 그림)에 그려진 모습도 1초마다 그림으로 남긴다. 기본은 꺼짐.
 //
 // 페이지에서 부를 수 있는 것
 //   Watching.setUser('아이디')   로그인한 뒤에 부른다. 이 방문에 사용자 아이디가 붙는다. 부르지 않으면 누구인지 모른다.
@@ -277,7 +278,7 @@
     var chosen = ss('__w_rp');
     if (!chosen) { var rate = Number(me.getAttribute('data-replay-sample')); chosen = Math.random() * 100 < (rate >= 0 && me.hasAttribute('data-replay-sample') ? rate : 100) ? '1' : '0'; ss('__w_rp', chosen); }
     if (chosen === '1') {
-      window.__watchingReplay = { url: base + '/rum/replay?app=' + encodeURIComponent(app) + '&key=' + encodeURIComponent(key) + '&sid=' + sid, mask: replayMode === 'mask', pv: function () { return pv; }, fetch: nativeFetch };
+      window.__watchingReplay = { url: base + '/rum/replay?app=' + encodeURIComponent(app) + '&key=' + encodeURIComponent(key) + '&sid=' + sid, mask: replayMode === 'mask', canvas: me.getAttribute('data-replay-canvas') === 'on', pv: function () { return pv; }, fetch: nativeFetch };
       var rs = document.createElement('script');
       rs.src = base + '/replay.js'; rs.async = true;
       (document.head || document.documentElement).appendChild(rs);

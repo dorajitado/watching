@@ -37,7 +37,7 @@ const MAX_REPLAY_CHUNK = 1.5 * 1024 * 1024; // 화면 다시 보기: 한 번에 
 const MAX_REPLAY_SESSION = 12 * 1024 * 1024; // 방문 한 건의 녹화 크기
 const MAX_REPLAY_PER_MIN = 30 * 1024 * 1024; // 주소(IP) 하나가 1분에 보낼 수 있는 녹화 크기
 
-module.exports = function createRum({ storage, key, touch, broadcast, setAlert, ruleOf, held, sm, originList = () => [], usage = () => {} }) {
+module.exports = function createRum({ storage, key, touch, broadcast, setAlert, ruleOf, held, sm, originList = () => [], usage = () => {}, whereIs = () => null }) {
   // ---------- 브라우저 키를 쓸 수 있는 사이트 주소 ----------
   // 브라우저 키는 페이지 소스에 보이는 공개 키라서, 허용 목록을 두면 다른 사이트가 그 키로 보내는 것을 막을 수 있다.
   // (브라우저가 붙여 주는 Origin 을 본다. 브라우저가 아닌 프로그램은 이 값을 꾸밀 수 있으므로 완전한 차단은 아니다)
@@ -73,7 +73,7 @@ module.exports = function createRum({ storage, key, touch, broadcast, setAlert, 
     return q[1] <= MAX_PER_MIN;
   }
 
-  function ingest(app, body) {
+  function ingest(app, body, place) {
     const now = Date.now();
     const list = Array.isArray(body.events) ? body.events.slice(0, 200) : [];
     if (!list.length) return 0;
@@ -137,6 +137,7 @@ module.exports = function createRum({ storage, key, touch, broadcast, setAlert, 
       w.live.set(sid, now);
       storage.rumSession({ app, sid, start: Number.isFinite(oldest) ? oldest : now, last: now, vid: cut(body.vid, 32), ret: !!body.ret, user: cut(body.user, 80), ...env, ver,
         w: num(body.w, 20000), h: num(body.h, 20000), lang: cut(body.lang, 12), net: cut(body.net, 12), ref: cut(body.ref, 100), tz: cut(body.tz, 40), rel: cut(body.rel, 40), entry, exit, ...count });
+      if (place && place.cc) storage.rumGeo(app, sid, cut(place.cc, 3), cut(place.city, 60)); // 나라 · 도시만 남긴다. IP 주소는 저장하지 않는다
     }
     return n;
   }
@@ -169,7 +170,7 @@ module.exports = function createRum({ storage, key, touch, broadcast, setAlert, 
         const body = JSON.parse(Buffer.concat(chunks).toString());
         const count = Array.isArray(body.events) ? Math.min(200, body.events.length) : 0;
         if (!count || !allow(req.socket.remoteAddress, count)) { res.writeHead(count ? 429 : 204, cors).end(); return; }
-        if (ingest(app, body)) { touch('web', app); usage('web', app, chunks.reduce((a, c) => a + c.length, 0)); }
+        if (ingest(app, body, whereIs(req))) { touch('web', app); usage('web', app, chunks.reduce((a, c) => a + c.length, 0)); }
         res.writeHead(204, cors).end();
       } catch {
         res.writeHead(400, cors).end();
@@ -393,7 +394,7 @@ module.exports = function createRum({ storage, key, touch, broadcast, setAlert, 
     }
     // 방문(세션) 단위의 숫자와 접속 환경
     const srows = storage.rumSessionRows(name, from, to, 20000);
-    const env = { browser: new Map(), os: new Map(), device: new Map(), screen: new Map(), ref: new Map(), net: new Map(), tz: new Map(), rel: new Map(), lang: new Map() };
+    const env = { browser: new Map(), os: new Map(), device: new Map(), screen: new Map(), ref: new Map(), net: new Map(), tz: new Map(), rel: new Map(), lang: new Map(), geo: new Map() };
     const bump = (k, v) => env[k].set(v, (env[k].get(v) || 0) + 1);
     const users = new Set();
     let newV = 0, bounce = 0, durSum = 0, pageSum = 0;
@@ -402,6 +403,7 @@ module.exports = function createRum({ storage, key, touch, broadcast, setAlert, 
       if (s.w) bump('screen', `${s.w}×${s.h}`);
       bump('ref', s.ref || '직접 방문');
       if (s.net) bump('net', s.net); if (s.tz) bump('tz', s.tz); if (s.rel) bump('rel', s.rel); if (s.lang) bump('lang', s.lang);
+      bump('geo', s.cc ? s.cc + (s.city ? '|' + s.city : '') : '-');
       if (s.usr) users.add(s.usr);
       if (!s.ret) newV++;
       if (s.pages <= 1) bounce++;
@@ -432,7 +434,7 @@ module.exports = function createRum({ storage, key, touch, broadcast, setAlert, 
         .sort((a, b) => b.count - a.count)
         .slice(0, 100),
       maps: sm ? sm.list(name).length : 0,
-      env: Object.fromEntries(Object.entries(env).map(([k, m]) => [k, top(m, 6)])),
+      env: Object.fromEntries(Object.entries(env).map(([k, m]) => [k, top(m, k === 'geo' ? 12 : 6)])),
     };
   }
 
@@ -443,12 +445,12 @@ module.exports = function createRum({ storage, key, touch, broadcast, setAlert, 
   }
 
   // 방문 목록과 방문 한 건의 흐름
-  const shapeSession = (s) => s && ({ sid: s.sid, start: s.start, last: s.last, user: s.usr, ret: !!s.ret, browser: s.browser, ver: s.ver, os: s.os, device: s.device, w: s.w, h: s.h, lang: s.lang, net: s.net, ref: s.ref, tz: s.tz, rel: s.rel,
+  const shapeSession = (s) => s && ({ sid: s.sid, start: s.start, last: s.last, user: s.usr, ret: !!s.ret, browser: s.browser, ver: s.ver, os: s.os, device: s.device, w: s.w, h: s.h, lang: s.lang, net: s.net, ref: s.ref, tz: s.tz, rel: s.rel, cc: s.cc || '', city: s.city || '',
     entry: s.entry_page, exit: s.exit_page, pages: s.pages, ajax: s.ajax, ajaxFail: s.ajax_fail, errors: s.errors, actions: s.actions, live: (webs.get(s.app) || { live: new Map() }).live.get(s.sid) >= Date.now() - 90000 });
-  function sessions(name, from, to, { q, only, sort, page }) {
+  function sessions(name, from, to, { q, only, sort, page, cc }) {
     storage.flush();
     const SIZE = 30;
-    const r = storage.rumSessionList(name, from, to, { q: cut(q, 80), only, sort, limit: SIZE, offset: Math.max(0, (page | 0)) * SIZE });
+    const r = storage.rumSessionList(name, from, to, { q: cut(q, 80), only, sort, cc: /^([A-Z]{2}|LAN|-)$/.test(cc || '') ? cc : '', limit: SIZE, offset: Math.max(0, (page | 0)) * SIZE });
     const rec = new Map(storage.replaySids(name, r.rows.map((x) => x.sid)).map((x) => [x.sid, x.size]));
     return { total: r.total, withErr: r.withErr, withUser: r.withUser, size: SIZE, rows: r.rows.map((x) => ({ ...shapeSession(x), replay: rec.get(x.sid) || 0 })) };
   }

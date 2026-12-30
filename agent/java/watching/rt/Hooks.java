@@ -25,7 +25,7 @@ public final class Hooks {
   private Hooks() { }
 
   // 계측 종류 (WatchingWeaver 가 끼워 넣는 코드의 첫 번째 인자)
-  public static final int SQL = 1, SERVLET = 2, EXCHANGE = 3, URLCONN = 4, HTTPCLIENT = 5;
+  public static final int SQL = 1, SERVLET = 2, EXCHANGE = 3, URLCONN = 4, HTTPCLIENT = 5, POOL = 6;
 
   public static volatile boolean on = false; // 에이전트가 준비를 마치면 켠다
   public static volatile boolean sqlRaw = false; // WATCHING_SQL_RAW=1: SQL 원문도 함께 기록
@@ -72,6 +72,7 @@ public final class Hooks {
 
   // 메서드에 들어갈 때. 돌려준 값은 나올 때 exit 에 그대로 넘어온다 (null 이면 기록하지 않는 호출)
   public static Object enter(int kind, Object self, Object a0, Object a1) {
+    if (kind == POOL) return poolsOn && self != null ? new PoolCtx(self) : null; // 풀에서 연결을 받는 시간은 요청 추적을 꺼도 잰다
     if (!on) return null;
     try {
       State s = TL.get();
@@ -97,6 +98,7 @@ public final class Hooks {
   // 메서드에서 나올 때. result: 돌려준 객체(없으면 null), t: 던져진 예외(없으면 null), n: 정수 결과(없으면 -1)
   public static void exit(Object ctx, Object result, Throwable t, long n) {
     if (ctx == null) return;
+    if (ctx instanceof PoolCtx) { poolExit((PoolCtx) ctx, t); return; }
     try {
       State s = TL.get();
       if (ctx == NESTED_SQL) { if (s.sqlDepth > 0) s.sqlDepth--; return; }
@@ -112,6 +114,78 @@ public final class Hooks {
     } catch (Throwable e) {
       // 기록에 실패해도 애플리케이션은 그대로 간다
     }
+  }
+
+  // =====================================================================
+  // DB 커넥션 풀 (HikariCP · Tomcat JDBC · DBCP2): 연결을 받기까지 걸린 시간을 재고, 풀 상태는 풀 객체에 직접 물어본다 (JMX 설정이 필요 없다)
+  // =====================================================================
+  public static volatile boolean poolsOn = true;
+  static final class PoolCtx { final Object ds; final long t0 = System.nanoTime(); PoolCtx(Object ds) { this.ds = ds; } }
+  static final class PoolStat { long n, fail; double sum, max; }
+  static final java.util.Map<Object, PoolStat> POOLS = new java.util.WeakHashMap<Object, PoolStat>(); // 풀 객체가 버려지면 함께 사라진다
+
+  static void poolExit(PoolCtx c, Throwable t) {
+    try {
+      double ms = (System.nanoTime() - c.t0) / 1e6;
+      synchronized (POOLS) {
+        PoolStat st = POOLS.get(c.ds);
+        if (st == null) { if (POOLS.size() >= 50) return; POOLS.put(c.ds, st = new PoolStat()); }
+        st.n++; st.sum += ms; if (ms > st.max) st.max = ms; if (t != null) st.fail++;
+      }
+    } catch (Throwable e) { }
+  }
+
+  static Object call(Object o, String m) { try { return o == null ? null : o.getClass().getMethod(m).invoke(o); } catch (Throwable e) { return null; } }
+  static int num(Object o, String m) { Object v = call(o, m); return v instanceof Number ? ((Number) v).intValue() : -1; }
+  static boolean isA(Class<?> c, String name) { for (; c != null; c = c.getSuperclass()) if (c.getName().equals(name)) return true; return false; }
+
+  // 에이전트가 5초마다 부른다: [{name,kind,max,total,idle,waiting,acqN,acqAvg,acqMax,acqFail}]
+  public static String poolsJson() {
+    StringBuilder s = new StringBuilder("[");
+    try {
+      java.util.List<Object[]> list = new java.util.ArrayList<Object[]>();
+      synchronized (POOLS) {
+        for (java.util.Map.Entry<Object, PoolStat> e : POOLS.entrySet()) {
+          PoolStat st = e.getValue();
+          list.add(new Object[] { e.getKey(), st.n, st.sum, st.max, st.fail });
+          st.n = 0; st.sum = 0; st.max = 0; st.fail = 0;
+        }
+      }
+      java.util.Set<String> names = new java.util.HashSet<String>();
+      for (Object[] p : list) {
+        Object ds = p[0];
+        if (ds == null) continue;
+        Class<?> c = ds.getClass();
+        String kind, name;
+        int active, idle, max, waiting;
+        if (isA(c, "com.zaxxer.hikari.HikariDataSource")) {
+          kind = "HikariCP";
+          Object mx = call(ds, "getHikariPoolMXBean");
+          active = num(mx, "getActiveConnections"); idle = num(mx, "getIdleConnections"); waiting = num(mx, "getThreadsAwaitingConnection");
+          max = num(ds, "getMaximumPoolSize");
+          name = (String) call(ds, "getPoolName");
+        } else if (isA(c, "org.apache.tomcat.jdbc.pool.DataSourceProxy")) {
+          kind = "Tomcat JDBC";
+          active = num(ds, "getActive"); idle = num(ds, "getIdle"); waiting = num(ds, "getWaitCount"); max = num(ds, "getMaxActive");
+          name = (String) call(ds, "getPoolName");
+        } else {
+          kind = "DBCP2";
+          active = num(ds, "getNumActive"); idle = num(ds, "getNumIdle"); waiting = -1; max = num(ds, "getMaxTotal");
+          name = null;
+        }
+        if (name == null || name.isEmpty()) name = kind;
+        String base = name;
+        for (int i = 2; !names.add(name); i++) name = base + " #" + i;
+        long n = (Long) p[1];
+        if (s.length() > 1) s.append(",");
+        s.append("{\"name\":").append(q(name));
+        if (max >= 0) s.append(",\"max\":").append(max);
+        if (active >= 0 && idle >= 0) s.append(",\"total\":").append(active + idle).append(",\"idle\":").append(idle);
+        if (waiting >= 0) s.append(",\"waiting\":").append(waiting);
+        s.append(",\"acqN\":").append(n).append(",\"acqAvg\":").append(n > 0 ? Math.round((Double) p[2] / n * 100) / 100.0 : 0).append(",\"acqMax\":").append(Math.round((Double) p[3] * 100) / 100.0).append(",\"acqFail\":").append((Long) p[4]).append("}");
+      }
+    } catch (Throwable e) { return "[]"; }
+    return s.append("]").toString();
   }
 
   // Connection.prepareStatement(sql) 이 돌려준 문장 객체에 SQL 을 적어 둔다 (실행할 때는 SQL 이 인자로 오지 않으므로)
@@ -237,6 +311,7 @@ public final class Hooks {
     if (tx == null) return null; // 요청 밖에서 도는 SQL 은 기록하지 않는다
     if (s.sqlDepth > 0) { s.sqlDepth++; return NESTED_SQL; }
     String sql = a0 instanceof String ? (String) a0 : (String) PREPARED.get(self);
+    if (sql != null && sql.trim().isEmpty()) { s.sqlDepth = 1; return NESTED_SQL; } // 풀이 연결이 살아 있는지 확인하려고 보내는 빈 문장은 기록하지 않는다
     String target = target(self);
     Step st = begin(s, tx, "sql", sql == null ? "(SQL 문장을 알 수 없음)" : shape(sql), target);
     if (sqlRaw && sql != null) st.raw = cut(sql, 8000);

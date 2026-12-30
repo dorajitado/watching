@@ -10,7 +10,7 @@
 //     클래스가 읽힐 때 바이트코드를 고치는 방식이고(WatchingWeaver), 도구는 JDK 9~23 안에 들어 있는 것을 쓴다.
 //     그 도구가 없는 JDK(24 이상)에서는 한 줄 알리고 아래 지표만 보낸다. 요청을 받은 스레드 안에서 일어난 일만 잇는다
 //     (다른 스레드로 넘겨 처리하는 비동기 · 리액티브 방식은 이어지지 않는다).
-//   - 5초마다 런타임 지표(힙 · GC · 스레드 · CPU)와 커넥션 풀(HikariCP, JMX 를 켠 경우) 상태를 보낸다
+//   - 5초마다 런타임 지표(힙 · GC · 스레드 · CPU)와 커넥션 풀(HikariCP · Tomcat JDBC · DBCP2) 상태를 보낸다 (풀 쪽 설정은 필요 없다)
 //   - 대시보드에서 요청하면 스레드 덤프 · 클래스별 메모리 · 힙 덤프를 뜬다 (WATCHING_DIAG=0 이면 받지 않는다)
 //
 // 설정 (환경 변수 또는 -D 옵션: watching.url, watching.app, watching.key, watching.trace, watching.sql.raw, watching.debug)
@@ -197,6 +197,8 @@ public class WatchingAgent {
 
   // HikariCP 는 registerMbeans=true 일 때 JMX 로 풀 상태를 내놓는다
   static String pools() {
+    // 먼저 계측으로 잡은 풀(HikariCP · Tomcat JDBC · DBCP2)을 쓴다. 없으면 아래의 JMX 방식으로 본다
+    try { String j = watching.rt.Hooks.poolsJson(); if (j != null && j.length() > 2) return j; } catch (Throwable e) { }
     StringBuilder s = new StringBuilder("[");
     try {
       MBeanServer mbs = ManagementFactory.getPlatformMBeanServer();

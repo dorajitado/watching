@@ -523,7 +523,11 @@ let webFunnels = storage.getSetting('webFunnels') || {};
 const funnelsOf = (app) => { const v = webFunnels[app]; if (!Array.isArray(v) || !v.length) return []; return v[0] && Array.isArray(v[0].steps) ? v : [{ name: '기본', steps: v }]; };
 const cleanOrigins = (list) => [...new Set((Array.isArray(list) ? list : []).map((s) => String(s).trim().toLowerCase().replace(/\/+$/, '')).filter((s) => /^(https?:\/\/)?(\*\.)?[a-z0-9.-]{1,100}(:\d{1,5})?$/.test(s)))].slice(0, 30);
 const cleanSteps = (list) => (Array.isArray(list) ? list : []).map((s) => ({ k: ['page', 'custom', 'click'].includes(s && s.k) ? s.k : 'page', v: String((s && s.v) || '').replace(/[\u0000-\u001f]/g, ' ').trim().slice(0, 120) })).filter((s) => s.v).slice(0, 8);
-const rum = require('./rum')({ storage, key: project.browserKey, touch, broadcast, setAlert, ruleOf, held, sm: sourcemaps, originList: () => webOrigins, usage: (k, n, b) => ops.usage(k, n, b) });
+// 접속 지역: 방문자 IP 를 나라로 바꾼다 (IP 는 저장하지 않는다). 수집 서버 앞에 프록시 · 로드밸런서가 있으면 WATCHING_TRUST_PROXY=1 로 X-Forwarded-For 를 믿게 한다.
+const geo = require('./geo')({ dataDir: process.env.WATCHING_DATA || path.join(__dirname, 'data') });
+const TRUST_PROXY = process.env.WATCHING_TRUST_PROXY === '1' || project.trustProxy === true;
+const clientIp = (req) => { const f = TRUST_PROXY ? String(req.headers['x-forwarded-for'] || '').split(',')[0].trim() : ''; return f || req.socket.remoteAddress || ''; };
+const rum = require('./rum')({ whereIs: (req) => geo.lookup(clientIp(req)), storage, key: project.browserKey, touch, broadcast, setAlert, ruleOf, held, sm: sourcemaps, originList: () => webOrigins, usage: (k, n, b) => ops.usage(k, n, b) });
 // 방문자가 없는 동안 다시 떠도 목록에서 사라지지 않게, 기록이 남아 있는 사이트는 대상으로 올려 둔다
 for (const a of storage.rumApps()) if (!targets.has(`web:${a.name}`)) targets.set(`web:${a.name}`, { kind: 'web', name: a.name, first: a.first, last: a.last });
 // 되살린 대상에 프로젝트 꼬리표를 다시 붙인다 (지워진 프로젝트의 것은 버린다)
@@ -1296,6 +1300,9 @@ const handler = (req, res) => {
         checkWatches(server);
         return sendJson(res, 200, w);
       }
+      if (url.pathname === '/api/geo-download') {
+        return geo.download().then(() => sendJson(res, 200, geo.status()), (e) => sendJson(res, 502, { error: String(e.message || e).slice(0, 200) }));
+      }
       if (url.pathname === '/api/web-origins') {
         webOrigins = cleanOrigins(body.origins);
         storage.setSetting('webOrigins', webOrigins);
@@ -1415,9 +1422,9 @@ const handler = (req, res) => {
     if (wm[2] === 'paths') { const fl = funnelsOf(name); const f = fl.find((x) => x.name === q.get('funnel')) || fl[0]; return sendJson(res, 200, { ...rum.paths(name, from, to, f ? f.steps : []), saved: f ? f.steps : [], funnel: f ? f.name : '', funnels: fl.map((x) => x.name) }); }
     if (wm[2] === 'releases') return sendJson(res, 200, rum.releases(name, from, to));
     if (wm[2] === 'replay') { ops.viewed(me, '화면 다시 보기 조회', `${name} · 방문 ${String(q.get('sid') || '').slice(0, 12)}`, req.socket.remoteAddress); return sendJson(res, 200, rum.replay(name, q.get('sid') || '')); }
-    if (wm[2] === 'settings') return sendJson(res, 200, { admin: me.role === 'admin', origins: webOrigins, traffic: rum.traffic(), maps: sourcemaps.list(name), replay: storage.replayTotal(), collector: `${SCHEME}://${req.headers.host}` });
+    if (wm[2] === 'settings') return sendJson(res, 200, { admin: me.role === 'admin', origins: webOrigins, traffic: rum.traffic(), maps: sourcemaps.list(name), replay: storage.replayTotal(), geo: { ...geo.status(), proxy: TRUST_PROXY }, collector: `${SCHEME}://${req.headers.host}` });
     if (wm[2] === 'summary') return sendJson(res, 200, rum.summary(name, from, to));
-    if (wm[2] === 'sessions') return sendJson(res, 200, rum.sessions(name, from, to, { q: q.get('q') || '', only: q.get('only') || '', sort: q.get('sort') || 'recent', page: Number(q.get('page')) || 0 }));
+    if (wm[2] === 'sessions') return sendJson(res, 200, rum.sessions(name, from, to, { q: q.get('q') || '', only: q.get('only') || '', sort: q.get('sort') || 'recent', page: Number(q.get('page')) || 0, cc: q.get('cc') || '' }));
     if (wm[2] === 'session') { const one = rum.session(name, q.get('sid') || ''); return one ? sendJson(res, 200, one) : sendJson(res, 404, { error: 'not found' }); }
     const type = ['page', 'ajax', 'error'].includes(q.get('type')) ? q.get('type') : 'ajax';
     return sendJson(res, 200, rum.list(name, from, to, { type, item: q.get('item') || '', sort: q.get('sort') }));

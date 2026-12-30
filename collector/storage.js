@@ -67,6 +67,7 @@ db.exec(`
 `);
 const KEEP_REPLAY_MS = 3 * 24 * 3600 * 1000; // 화면 다시 보기는 3일
 const REPLAY_CAP = 300 * 1024 * 1024; // 전체 300MB 를 넘으면 오래된 것부터 지운다
+for (const col of ['cc', 'city']) { try { db.exec(`ALTER TABLE rum_sessions ADD COLUMN ${col} TEXT`); } catch {} } // 접속 지역 (IP 주소는 저장하지 않는다)
 for (const col of ['trace', 'parent']) { try { db.exec(`ALTER TABLE tx ADD COLUMN ${col} TEXT`); } catch {} } // 여러 서비스를 거친 요청을 잇는 번호
 db.exec('CREATE INDEX IF NOT EXISTS tx_trace ON tx (trace)');
 for (const col of ['err_key', 'err_title', 'err_at']) { try { db.exec(`ALTER TABLE tx ADD COLUMN ${col} TEXT`); } catch {} } // 같은 예외끼리 묶기 위한 열
@@ -86,6 +87,7 @@ const S = {
   rumVitals: db.prepare("UPDATE rum SET json = ? WHERE pv = ? AND type = 'page'"),
   link: db.prepare('INSERT OR REPLACE INTO tx_links VALUES (?, ?, ?, ?)'),
   // 방문 한 건: 묶음이 올 때마다 마지막 시각과 개수를 더해 간다
+  rumGeo: db.prepare("UPDATE rum_sessions SET cc = ?, city = ? WHERE app = ? AND sid = ? AND (cc IS NULL OR cc = '')"),
   rumSession: db.prepare(`INSERT INTO rum_sessions (app, sid, start, last, vid, ret, usr, browser, ver, os, device, w, h, lang, net, ref, tz, rel, entry_page, exit_page, pages, ajax, ajax_fail, errors, actions) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     ON CONFLICT (app, sid) DO UPDATE SET last = max(last, excluded.last),
       usr = CASE WHEN excluded.usr != '' THEN excluded.usr ELSE usr END,
@@ -134,18 +136,21 @@ const api = {
   rumApps: () => db.prepare('SELECT app AS name, min(t) AS first, max(t) AS last FROM rum GROUP BY app').all(),
   rumSession: (s) => put(S.rumSession, s.app, s.sid, s.start, s.last, s.vid, s.ret ? 1 : 0, s.user, s.browser, s.ver, s.os, s.device, s.w, s.h, s.lang, s.net, s.ref, s.tz, s.rel, s.entry, s.exit, s.pages, s.ajax, s.ajaxFail, s.errors, s.actions),
   // 기간에 걸친 방문들 (요약용)
+  rumGeo: (app, sid, cc, city) => put(S.rumGeo, cc, city || '', app, sid), // 방문 기록과 같은 순서로 쓴다
   rumSessionRows: (app, from, to, limit) => db.prepare('SELECT * FROM rum_sessions WHERE app = ? AND last >= ? AND start <= ? ORDER BY last DESC LIMIT ?').all(app, from, to, limit),
   // 방문 목록: 조건 · 정렬 · 쪽 나눔
-  rumSessionList: (app, from, to, { q, only, sort, limit, offset }) => {
+  rumSessionList: (app, from, to, { q, only, sort, limit, offset, cc }) => {
     const where = ['app = ?', 'last >= ?', 'start <= ?'];
     const args = [app, from, to];
     if (only === 'errors') where.push('errors > 0');
     if (only === 'users') where.push("usr != ''");
     if (only === 'fails') where.push('ajax_fail > 0');
+    if (cc === '-') where.push("(cc IS NULL OR cc = '')");
+    else if (cc) { where.push('cc = ?'); args.push(cc); }
     if (q) {
       const like = '%' + q.replace(/[%_]/g, '') + '%';
-      where.push('(usr LIKE ? OR sid LIKE ? OR entry_page LIKE ? OR exit_page LIKE ? OR sid IN (SELECT DISTINCT sid FROM rum WHERE app = ? AND t BETWEEN ? AND ? AND page LIKE ?))');
-      args.push(like, like, like, like, app, from, to, like);
+      where.push('(usr LIKE ? OR sid LIKE ? OR entry_page LIKE ? OR exit_page LIKE ? OR city LIKE ? OR sid IN (SELECT DISTINCT sid FROM rum WHERE app = ? AND t BETWEEN ? AND ? AND page LIKE ?))');
+      args.push(like, like, like, like, like, app, from, to, like);
     }
     const order = { recent: 'last DESC', long: '(last - start) DESC', errors: 'errors DESC, last DESC', pages: 'pages DESC, last DESC' }[sort] || 'last DESC';
     const w = where.join(' AND ');
@@ -213,8 +218,8 @@ const api = {
     db.exec('BEGIN');
     try {
       const a = db.prepare(`INSERT OR REPLACE INTO server_roll (name, t, cpu, mem, rx, tx, gpu, gpuMem, cpuMax, n)
-        SELECT name, CAST(t / ${ROLL} AS INTEGER) * ${ROLL}, avg(cpu), avg(mem), avg(rx), avg(tx), avg(json_extract(json, '$.gpu[0].util')),
-          avg(json_extract(json, '$.gpu[0].memUsed') * 100.0 / nullif(json_extract(json, '$.gpu[0].memTotal'), 0)), max(cpu), count(*)
+        SELECT name, CAST(t / ${ROLL} AS INTEGER) * ${ROLL}, avg(cpu), avg(mem), avg(rx), avg(tx), avg((SELECT max(json_extract(value, '$.util')) FROM json_each(server_samples.json, '$.gpu'))),
+          avg((SELECT max(json_extract(value, '$.memUsed') * 100.0 / nullif(json_extract(value, '$.memTotal'), 0)) FROM json_each(server_samples.json, '$.gpu'))), max(cpu), count(*)
         FROM server_samples WHERE t >= ? AND t < ? GROUP BY 1, 2`).run(since, upto);
       const b = db.prepare(`INSERT OR REPLACE INTO app_roll (name, t, reqs, wsum, err, active, secs)
         SELECT name, CAST(t / ${ROLL} AS INTEGER) * ${ROLL}, sum(tps), sum(avg * tps), sum(err), avg(active), count(*)
@@ -361,8 +366,8 @@ const api = {
     if (kind === 'server') {
       return db
         .prepare(`SELECT CAST(t / ? AS INTEGER) * ? AS t, avg(cpu) AS cpu, avg(mem) AS mem, avg(rx) AS rx, avg(tx) AS tx,
-          avg(json_extract(json, '$.gpu[0].util')) AS gpu,
-          avg(json_extract(json, '$.gpu[0].memUsed') * 100.0 / nullif(json_extract(json, '$.gpu[0].memTotal'), 0)) AS gpuMem
+          avg((SELECT max(json_extract(value, '$.util')) FROM json_each(server_samples.json, '$.gpu'))) AS gpu,
+          avg((SELECT max(json_extract(value, '$.memUsed') * 100.0 / nullif(json_extract(value, '$.memTotal'), 0)) FROM json_each(server_samples.json, '$.gpu'))) AS gpuMem
           FROM server_samples WHERE name = ? AND t BETWEEN ? AND ? GROUP BY 1 ORDER BY 1`)
         .all(bucket, bucket, name, from, to);
     }

@@ -112,7 +112,8 @@
       return `<div><div class="note" style="margin-bottom:6px">${title}</div>${list.map(([k, n]) => `<div class="wenv"><span title="${esc(k)}">${esc(label ? label(k) : k)}</span>${barOf(n / sum, C.blue)}<b>${Math.round((n / sum) * 100)}%</b></div>`).join('')}</div>`;
     };
     const e = d.env;
-    $('wEnv').innerHTML = (envBlock('브라우저 (버전)', e.browser) + envBlock('운영체제', e.os) + envBlock('기기', e.device) + envBlock('화면 크기', e.screen) + envBlock('어디서 들어왔나', e.ref) + envBlock('지역 (기기의 시간대)', e.tz) + envBlock('통신 상태', e.net, (k) => NET[k] || k) + envBlock('언어', e.lang) + envBlock('배포 버전', e.rel)) || '<div class="note">아직 방문이 없습니다</div>';
+    const geoKnown = (e.geo || []).some(([k]) => k !== '-');
+    $('wEnv').innerHTML = ((geoKnown ? envBlock('접속 지역 (IP 주소 기준)', e.geo, geoLabel) : '') + envBlock('브라우저 (버전)', e.browser) + envBlock('운영체제', e.os) + envBlock('기기', e.device) + envBlock('화면 크기', e.screen) + envBlock('어디서 들어왔나', e.ref) + envBlock('기기의 시간대', e.tz) + envBlock('통신 상태', e.net, (k) => NET[k] || k) + envBlock('언어', e.lang) + envBlock('배포 버전', e.rel)) || '<div class="note">아직 방문이 없습니다</div>';
     $('wEvents').innerHTML = eventLines(targetEvents('web', cur.name, 8));
     $('wPeriod').textContent = `${period()} · ${fmtStamp(d.from)} ~ ${fmtStamp(d.to)}${d.capped ? ' · 기록이 많아 최근 3만 건만 집계' : ''}`;
   }
@@ -187,16 +188,26 @@
   }
 
   // ---------- 방문 (목록 ↔ 한 건의 흐름) ----------
+  // 접속 지역: 수집 서버가 IP 를 나라(도시)로 바꿔 준 값. 'KR|Seoul' · 'LAN'(내부망) · '-'(알 수 없음)
+  let regionNames = null;
+  const countryName = (cc) => {
+    if (cc === 'LAN') return '내부망';
+    if (!cc || cc === '-') return '알 수 없음';
+    try { regionNames = regionNames || new Intl.DisplayNames(['ko'], { type: 'region' }); return regionNames.of(cc) || cc; } catch { return cc; }
+  };
+  const geoLabel = (key) => { const [cc, city] = String(key || '-').split('|'); return countryName(cc) + (city ? ' · ' + city : ''); };
+  const geoOf = (s) => (s.cc ? geoLabel(s.cc + (s.city ? '|' + s.city : '')) : '');
+  window.watchingGeoLabel = geoLabel;
   const who = (s) => (s.user ? `<b>${esc(s.user)}</b>` : '<span class="note">로그인 안 함</span>');
   const SORTS = { recent: '최근 순', long: '오래 머문 순', errors: '에러 많은 순', pages: '많이 본 순' };
   async function loadVisits(force) {
     if (cur.kind !== 'web') return;
-    if (V.forName !== cur.name) Object.assign(V, { only: '', q: '', sort: 'recent', page: 0, data: null, sid: '', detail: null, forName: cur.name });
+    if (V.forName !== cur.name) Object.assign(V, { only: '', q: '', cc: '', sort: 'recent', page: 0, data: null, sid: '', detail: null, forName: cur.name });
     if (V.sid) { if (force || !V.detail) await loadVisit(); return renderVisits(); }
     // 다음 쪽을 보는 중이거나 검색어를 치는 중이면 자동 갱신으로 밀리지 않게 둔다
     if (!force && (V.page > 0 || document.activeElement === $('wVisQ'))) return;
     const name = cur.name;
-    const res = await api(`sessions?${query()}&only=${V.only}&sort=${V.sort}&page=${V.page}&q=${encodeURIComponent(V.q)}`);
+    const res = await api(`sessions?${query()}&only=${V.only}&sort=${V.sort}&page=${V.page}&q=${encodeURIComponent(V.q)}&cc=${encodeURIComponent(V.cc || '')}`);
     if (!res || cur.name !== name) return;
     V.data = res;
     renderVisits();
@@ -225,12 +236,12 @@
       : `${period()} 동안 ${cond}방문이 없습니다.`;
     const from = V.page * d.size;
     const pages = Math.max(1, Math.ceil(d.total / d.size));
-    const bar = `<div class="listbar"><span class="note">정렬</span>${Object.entries(SORTS).map(([k, label]) => `<button class="chip" type="button" data-sort="${k}" aria-pressed="${V.sort === k}">${label}</button>`).join('')}<span class="sp"></span>` +
+    const bar = `<div class="listbar"><span class="note">정렬</span>${Object.entries(SORTS).map(([k, label]) => `<button class="chip" type="button" data-sort="${k}" aria-pressed="${V.sort === k}">${label}</button>`).join('')}${V.cc ? `<button class="chip" type="button" data-cc="" aria-pressed="true" title="지역 조건을 풉니다">지역: ${esc(countryName(V.cc))} ✕</button>` : ''}<span class="sp"></span>` +
       `<span class="pg">${d.total ? from + 1 : 0}–${from + d.rows.length}번째 / 조건에 맞는 ${d.total.toLocaleString()}곳</span><button class="chip" type="button" data-pg="-1" ${V.page ? '' : 'disabled'}>‹ 이전</button><span class="pg">${V.page + 1} / ${pages}쪽</span><button class="chip" type="button" data-pg="1" ${V.page + 1 < pages ? '' : 'disabled'}>다음 ›</button></div>`;
     const state = (s) => (s.errors ? `<span class="st critical">✕ 에러 ${s.errors}건</span>` : s.ajaxFail ? `<span class="st warning">! 호출 실패 ${s.ajaxFail}건</span>` : '<span class="st ok">✓ 문제 없음</span>') + (s.live ? ' <span class="st ok" title="지금 화면을 열어 두고 있습니다">● 접속 중</span>' : '');
     $('wVisits').innerHTML = bar + (d.rows.length
-      ? `<div class="scroll listbox"><table><thead><tr><th>상태</th><th>시작</th><th class="num">머문 시간</th><th>사용자</th><th class="num">본 화면</th><th>들어온 곳 → 나간 곳</th><th class="num">서버 호출</th><th>환경</th><th>어디서 왔나</th></tr></thead><tbody>${d.rows.map((s) =>
-          `<tr class="click" data-sid="${esc(s.sid)}"><td class="fit">${state(s)}${s.replay ? ' <span class="st ok" title="화면 녹화가 있습니다. 줄을 눌러 들어가면 다시 볼 수 있습니다">▶</span>' : ''}</td><td class="fit">${fmtStamp(s.start)}</td><td class="num">${dur(s.last - s.start)}</td><td>${who(s)}${s.ret ? '' : ' <span class="note">처음 옴</span>'}</td><td class="num">${s.pages}개</td><td class="mono">${esc(s.entry)}${s.exit && s.exit !== s.entry ? ` → ${esc(s.exit)}` : ''}</td><td class="num">${s.ajax}건</td><td class="fit">${esc(s.browser)}${s.ver ? ' ' + esc(s.ver) : ''} · ${esc(s.os)} · ${esc(s.device)}</td><td>${esc(s.ref || '직접 방문')}</td></tr>`).join('')}</tbody></table></div>`
+      ? `<div class="scroll listbox"><table><thead><tr><th>상태</th><th>시작</th><th class="num">머문 시간</th><th>사용자</th><th class="num">본 화면</th><th>들어온 곳 → 나간 곳</th><th class="num">서버 호출</th><th>환경</th><th>접속 지역</th><th>어디서 왔나</th></tr></thead><tbody>${d.rows.map((s) =>
+          `<tr class="click" data-sid="${esc(s.sid)}"><td class="fit">${state(s)}${s.replay ? ' <span class="st ok" title="화면 녹화가 있습니다. 줄을 눌러 들어가면 다시 볼 수 있습니다">▶</span>' : ''}</td><td class="fit">${fmtStamp(s.start)}</td><td class="num">${dur(s.last - s.start)}</td><td>${who(s)}${s.ret ? '' : ' <span class="note">처음 옴</span>'}</td><td class="num">${s.pages}개</td><td class="mono">${esc(s.entry)}${s.exit && s.exit !== s.entry ? ` → ${esc(s.exit)}` : ''}</td><td class="num">${s.ajax}건</td><td class="fit">${esc(s.browser)}${s.ver ? ' ' + esc(s.ver) : ''} · ${esc(s.os)} · ${esc(s.device)}</td><td class="fit">${s.cc ? `<button class="chip" type="button" data-cc="${esc(s.cc)}" title="이 지역의 방문만 봅니다">${esc(geoOf(s))}</button>` : '<span class="note">–</span>'}</td><td>${esc(s.ref || '직접 방문')}</td></tr>`).join('')}</tbody></table></div>`
       : '<div class="empty">조건에 맞는 방문이 없습니다</div>');
   }
 
@@ -245,7 +256,7 @@
     const verdict = `${s.user ? `<b>${esc(s.user)}</b> 님의` : '이'} 방문은 <b>${fmtStamp(s.start)}</b>에 시작해 <b>${dur(s.last - s.start)}</b> 동안 화면을 <b>${s.pages}번</b> 열고, 버튼·링크를 ${s.actions}번 눌렀습니다. 서버 호출 ${s.ajax}건 중 ${fail ? `<b>${fail}건</b> 실패` : '실패 없음'}, 화면 에러 ${s.errors ? `<b>${s.errors}건</b>` : '없음'}.${s.live ? ' <span class="st ok">● 지금도 접속 중</span>' : ''}`;
     const facts =
       fact('사용자', s.user ? esc(s.user) : '알 수 없음 (로그인 안 함)') + fact('처음 / 다시 옴', s.ret ? '다시 온 브라우저' : '처음 온 브라우저') + fact('브라우저', `${esc(s.browser)}${s.ver ? ' ' + esc(s.ver) : ''}`) + fact('운영체제 · 기기', `${esc(s.os)} · ${esc(s.device)}`) +
-      fact('화면 크기', s.w ? `${s.w}×${s.h}` : '–') + fact('어디서 왔나', esc(s.ref || '직접 방문 (주소 입력 · 즐겨찾기)')) + fact('지역 (기기의 시간대)', esc(s.tz || '–')) + fact('언어', esc(s.lang || '–')) + fact('통신 상태', esc(NET[s.net] || s.net || '–')) + (s.rel ? fact('배포 버전', esc(s.rel)) : '') +
+      fact('화면 크기', s.w ? `${s.w}×${s.h}` : '–') + fact('어디서 왔나', esc(s.ref || '직접 방문 (주소 입력 · 즐겨찾기)')) + fact('접속 지역 (IP 주소 기준)', s.cc ? esc(geoOf(s)) : '<span class="note">알 수 없음</span>') + fact('기기의 시간대', esc(s.tz || '–')) + fact('언어', esc(s.lang || '–')) + fact('통신 상태', esc(NET[s.net] || s.net || '–')) + (s.rel ? fact('배포 버전', esc(s.rel)) : '') +
       fact('들어온 화면', `<span class="mono">${esc(s.entry || '–')}</span>`) + fact('마지막 화면', `<span class="mono">${esc(s.exit || '–')}</span>`);
     // 흐름: 화면이 바뀔 때마다 구분선, 오래 멈춘 곳은 따로 표시
     let prev = s.start;
@@ -370,6 +381,8 @@
   });
   $('wVisForm').addEventListener('submit', (e) => { e.preventDefault(); relist({ q: $('wVisQ').value.trim() }); });
   $('wVisits').addEventListener('click', (e) => {
+    const g = e.target.closest('button[data-cc]');
+    if (g) return relist({ cc: g.dataset.cc });
     const b = e.target.closest('button[data-sort], button[data-pg]');
     if (b) return relist(b.dataset.sort ? { sort: b.dataset.sort } : { page: V.page + Number(b.dataset.pg) });
     const tr = e.target.closest('tr[data-sid]');

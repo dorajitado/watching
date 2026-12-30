@@ -238,6 +238,11 @@
     const limited = d.origins.length > 0;
     const row = (t, bad) => `<tr><td class="mono">${esc(t.origin)}</td><td class="fit">${bad ? (d.origins.includes(t.origin) ? '<span class="note">전에 거부됨 (지금은 허용)</span>' : '<span class="st critical">✕ 거부됨</span>') : '<span class="st ok">✓ 받는 중</span>'}</td><td class="num">${t.n}번</td><td class="fit">${fmtStamp(t.last)}</td><td class="fit">${admin && (bad || !limited) && /^https?:/.test(t.origin) && !d.origins.includes(t.origin) ? `<button class="chip" type="button" data-allow="${esc(t.origin)}">허용 목록에 추가</button>` : ''}</td></tr>`;
     const all = [...d.traffic.rejected.map((t) => row(t, true)), ...d.traffic.seen.map((t) => row(t, false))];
+    const g = d.geo || {};
+    $('wGeoState').innerHTML = g.loaded
+      ? `<span class="st ok">✓ 사용 중</span> ${g.kind === 'city' ? '나라와 도시' : '나라'}까지 구분합니다. <span class="note">주소 구간 ${Number(g.rows).toLocaleString()}개 · ${g.at ? fmtStamp(g.at) + '에 받음' : esc(g.file)}${g.at && Date.now() - g.at > 45 * 86400000 ? ' · 받은 지 45일이 넘었습니다. 다시 받으면 더 정확합니다' : ''}</span>${g.proxy ? '' : '<div class="note" style="margin-top:4px">수집 서버 앞에 프록시나 로드밸런서가 있으면 모든 방문이 같은 지역으로 나옵니다. 그럴 때는 수집 서버를 <span class="mono">WATCHING_TRUST_PROXY=1</span> 로 켜야 합니다.</div>'}`
+      : `<span class="st warning">꺼짐</span> 지역 데이터가 없어 방문의 접속 지역이 "알 수 없음"(내부망은 "내부망")으로 남습니다. 아래 버튼으로 받으면 그 뒤에 온 방문부터 나라가 기록됩니다.${g.error ? `<div class="note" style="margin-top:4px">읽지 못한 파일: ${esc(g.error)}</div>` : ''}`;
+    $('wGeoGet').textContent = g.loaded ? '지역 데이터 다시 받기' : '지역 데이터 받기';
     $('wOriginState').innerHTML = limited
       ? `<span class="st ok">✓ 제한 중</span> 목록에 있는 <b>${d.origins.length}곳</b>에서 보낸 데이터만 받습니다.`
       : `<span class="st warning">제한 없음</span> 지금은 브라우저 키만 맞으면 어느 사이트에서 보내도 받습니다.`;
@@ -251,6 +256,19 @@
     $('wReplayInfo').innerHTML = `지금 보관 중인 녹화: 방문 <b>${d.replay.sessions}곳</b> · <b>${bytes(d.replay.n)}</b> <span class="note">(3일 보관, 전체 300MB를 넘으면 오래된 것부터 지웁니다)</span>`;
   }
   const settingsMsg = (id, text, ok) => { $(id).innerHTML = text ? `<span class="st ${ok ? 'ok' : 'critical'}">${ok ? '✓' : '✕'}</span> ${esc(text)}` : ''; };
+  $('wGeoGet').addEventListener('click', async () => {
+    const btn = $('wGeoGet');
+    if (!(await askConfirm('수집 서버가 db-ip.com 에서 지역 데이터(약 10MB)를 내려받습니다. 방문 기록이나 IP 주소를 밖으로 보내지는 않습니다.', { title: '지역 데이터 받기', ok: '받기' }))) return;
+    btn.disabled = true;
+    settingsMsg('wGeoMsg', '', true);
+    $('wGeoMsg').textContent = '받는 중입니다… (1분쯤 걸릴 수 있습니다)';
+    const res = await postJson('/api/geo-download', {});
+    btn.disabled = false;
+    if (!res || res.error) return settingsMsg('wGeoMsg', (res && res.error) || '받지 못했습니다', false);
+    settingsMsg('wGeoMsg', '받았습니다. 지금부터 오는 방문에 접속 지역이 기록됩니다.', true);
+    const s = await api('settings');
+    if (s) { X.set = s; renderSettings(false); }
+  });
   const saveOrigins = async (list) => {
     const res = await postJson('/api/web-origins', { origins: list });
     if (!res || res.error) return settingsMsg('wOriginMsg', (res && res.error) || '저장하지 못했습니다', false);

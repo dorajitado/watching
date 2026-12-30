@@ -79,9 +79,23 @@
       for (const k of Object.keys(n.a || {})) setAttr(el, k, n.a[k]);
       for (const c of Array.isArray(n.c) ? n.c : []) { const child = make(c, doc, depth + 1); if (child) el.appendChild(child); }
     }
+    // 마우스를 올렸을 때의 모양: 재생 화면에는 진짜 마우스가 없으므로 :hover 규칙을 .w-hover 로 바꿔 두고, 녹화된 마우스 위치의 요소에 그 표시를 붙인다
+    if (!bad && tag.toLowerCase() === 'style') { for (const t of el.childNodes) if (t.nodeType === 3 && t.nodeValue.includes(':hover')) t.nodeValue = hoverCss(t.nodeValue); }
     P.nodes.set(n.i, el);
     return el;
   }
+  const hoverCss = (css) => String(css).replace(/:hover\b/g, '.w-hover');
+  function hover(x, y) {
+    const doc = P.frame.contentDocument;
+    let el = null;
+    try { el = doc.elementFromPoint(x, y); } catch {}
+    const next = new Set();
+    for (let n = el; n && n.nodeType === 1; n = n.parentElement) next.add(n);
+    for (const n of P.hovered || []) if (!next.has(n)) { try { n.classList.remove('w-hover'); } catch {} }
+    for (const n of next) { try { n.classList.add('w-hover'); } catch {} }
+    P.hovered = next;
+  }
+  const EXTRA_CSS = '[data-w-box]{position:relative;overflow:hidden}[data-w-box]::after{content:attr(data-w-box) " · 녹화하지 않음";position:absolute;left:6px;bottom:6px;font:12px/1.4 sans-serif;color:#fff;background:#000a;padding:2px 7px;border-radius:4px;white-space:nowrap}[data-w-box][data-w-state]::after{content:attr(data-w-box) " · " attr(data-w-state)}';
 
   function fit() {
     if (!P) return;
@@ -109,6 +123,7 @@
       P.nodes = new Map();
       const root = make(d.node, doc);
       if (root && root.nodeType === 1 && root.localName === 'html') doc.replaceChild(root, doc.documentElement);
+      { const st = doc.createElement('style'); st.textContent = EXTRA_CSS; (doc.head || doc.documentElement).appendChild(st); P.hovered = null; }
       if (/^https?:\/\//i.test(d.base || '')) { const b = doc.createElement('base'); b.setAttribute('href', d.base); const head = doc.head || doc.documentElement; head.insertBefore(b, head.firstChild); }
       P.w = Math.max(200, Math.min(4000, Number(d.w) || 1280)); P.h = Math.max(200, Math.min(4000, Number(d.h) || 800));
       fit();
@@ -126,10 +141,12 @@
         if (n) parent.insertBefore(n, before && before.parentNode === parent ? before : null);
       }
       for (const [id, name, v] of d.at || []) { const n = P.nodes.get(id); if (!n || n.nodeType !== 1) continue; if (v == null) { try { n.removeAttribute(name); } catch {} } else setAttr(n, name, v); }
-      for (const [id, v] of d.tx || []) { const n = P.nodes.get(id); if (n && n.nodeType === 3) n.nodeValue = String(v); }
+      for (const [id, v] of d.tx || []) { const n = P.nodes.get(id); if (n && n.nodeType === 3) n.nodeValue = n.parentNode && n.parentNode.nodeName === 'STYLE' ? hoverCss(v) : String(v); }
     } else if (kind === 2 || kind === 3) {
       P.cursor.style.display = 'block';
       P.cursor.style.transform = `translate(${Number(e[2]) || 0}px, ${Number(e[3]) || 0}px)`;
+      P.xy = [Number(e[2]) || 0, Number(e[3]) || 0];
+      if (!quiet) hover(P.xy[0], P.xy[1]);
       if (kind === 3 && !quiet) {
         const hit = document.createElement('div');
         hit.className = 'rp-hit'; hit.style.left = e[2] + 'px'; hit.style.top = e[3] + 'px';
@@ -172,6 +189,7 @@
     if (v < P.cur) { P.idx = 0; P.over.querySelectorAll('.rp-hit').forEach((x) => x.remove()); }
     P.cur = v;
     run(true);
+    if (P.xy) hover(P.xy[0], P.xy[1]);
     draw();
   }
   function draw() {
@@ -248,7 +266,7 @@
       <div class="rp-ctl"><button class="chip" type="button" data-play>▶ 재생</button><span class="rp-time mono">0:00 / 0:00</span><div class="rp-bar"><div class="rp-fill"></div><div class="rp-marks"></div><div class="rp-knob"></div></div>
         <span class="quick"><button class="chip" type="button" data-speed="1" aria-pressed="true">1배</button><button class="chip" type="button" data-speed="2" aria-pressed="false">2배</button><button class="chip" type="button" data-speed="4" aria-pressed="false">4배</button></span>
         <label class="note"><input type="checkbox" data-skip checked> 아무 일 없는 구간 건너뛰기</label></div>
-      <div class="note rp-foot">입력한 값은 녹화되지 않아 ●로 보입니다. 마우스를 올렸을 때의 모양, 영상 · 캔버스 · 끼워 넣은 다른 화면은 다시 보이지 않습니다. 눈금: <span style="color:#e76624">누름</span> · <span style="color:#dc3c3d">에러</span> · 화면 이동</div>
+      <div class="note rp-foot">입력한 값은 녹화되지 않아 ●로 보입니다. 영상은 내용 없이 자리와 재생 상태만, 캔버스는 사이트가 켰을 때만 그림으로 남고, 끼워 넣은 다른 화면은 다시 보이지 않습니다. 눈금: <span style="color:#e76624">누름</span> · <span style="color:#dc3c3d">에러</span> · 화면 이동</div>
     </div>`;
     document.body.appendChild(el);
     el.querySelector('.rp-title').textContent = title || '';

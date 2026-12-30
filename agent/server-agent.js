@@ -248,9 +248,10 @@ let net = { rx: 0, tx: 0 }; // bytes/sec
 // NVIDIA: 드라이버에 딸린 nvidia-smi 를 한 번 띄워 두고 2초마다 한 줄씩 받는다 (윈도우·리눅스 공통).
 // 그 밖의 윈도우 그래픽 카드: 프로세스 수집 때 성능 카운터로 사용률·메모리만 읽는다 (온도·전력 없음).
 const gpuMap = new Map(); // 번호 -> {name, util, memUsed, memTotal, temp, power, fan, t}
-let winGpu = null; // 성능 카운터로 읽은 값 {util, memUsed, t}
+let winGpus = null; // 성능 카운터로 읽은 값 {list:[{name, util, memUsed}], t}
 let nvidia = false;
 function watchNvidia() {
+  if (process.env.WATCHING_GPU_SMI === '0') return; // nvidia-smi 를 쓰지 않고 운영체제가 주는 값만 본다
   let child;
   try {
     child = spawn('nvidia-smi', ['--query-gpu=index,name,utilization.gpu,memory.used,memory.total,temperature.gpu,power.draw,fan.speed', '--format=csv,noheader,nounits', '-l', '2'], { windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'] });
@@ -274,12 +275,54 @@ function watchNvidia() {
   child.on('close', () => { if (nvidia) setTimeout(watchNvidia, 60000).unref(); });
 }
 watchNvidia();
+// 리눅스의 AMD 카드: 드라이버가 /sys 에 내놓는 값을 읽는다 (프로그램을 따로 깔 필요가 없다).
+// 인텔 내장 그래픽은 사용률을 /sys 에 내놓지 않아 읽지 못한다.
+const SYSFS = process.env.WATCHING_SYSFS || '/sys';
+const GPU_VENDOR = { '0x1002': 'AMD', '0x10de': 'NVIDIA', '0x8086': 'Intel' };
+function sysGpus() {
+  if (process.platform !== 'linux') return [];
+  let cards;
+  try { cards = fs.readdirSync(SYSFS + '/class/drm').filter((n) => /^card\d+$/.test(n)).sort((a, b) => a.slice(4) - b.slice(4)); } catch { return []; }
+  const out = [];
+  for (const c of cards) {
+    const d = SYSFS + '/class/drm/' + c + '/device';
+    const rd = (f) => { try { return fs.readFileSync(d + '/' + f, 'utf8').trim(); } catch { return null; } };
+    const n = (f, div = 1) => { const v = parseFloat(rd(f)); return Number.isFinite(v) ? v / div : null; };
+    const vendor = (rd('vendor') || '').toLowerCase();
+    if (vendor === '0x10de' && nvidia) continue; // nvidia-smi 가 이미 읽고 있다
+    const util = n('gpu_busy_percent');
+    if (util == null) continue;
+    let hw = null;
+    try { hw = fs.readdirSync(d + '/hwmon').find((x) => /^hwmon\d+$/.test(x)); } catch { }
+    const h = (f, div = 1) => (hw ? n('hwmon/' + hw + '/' + f, div) : null);
+    const fanNow = h('fan1_input'), fanMax = h('fan1_max'), pwm = h('pwm1'), pwmMax = h('pwm1_max');
+    const label = rd('product_name') || ((GPU_VENDOR[vendor] || 'GPU') + (rd('device') ? ' (' + String(rd('device')).replace(/^0x/, '') + ')' : ''));
+    out.push({
+      name: String(label).slice(0, 60), util: Math.max(0, Math.min(100, util)),
+      memUsed: n('mem_info_vram_used') || 0, memTotal: n('mem_info_vram_total') || 0,
+      temp: h('temp1_input', 1000), power: h('power1_average', 1e6) ?? h('power1_input', 1e6),
+      fan: fanNow != null && fanMax ? Math.min(100, (fanNow / fanMax) * 100) : pwm != null ? Math.min(100, (pwm / (pwmMax || 255)) * 100) : null,
+    });
+  }
+  return out.slice(0, 16);
+}
+
 function gpuNow() {
   const fresh = Date.now() - 15000;
-  const list = [...gpuMap.values()].filter((g) => g.t >= fresh).map(({ t, ...g }) => g);
+  const list = [...gpuMap.entries()].filter(([, g]) => g.t >= fresh).sort((a, b) => a[0] - b[0]).map(([, { t, ...g }]) => g).concat(sysGpus());
   if (list.length) return list;
-  if (winGpu && winGpu.t >= Date.now() - 45000) return [{ name: winGpu.name || 'GPU', util: winGpu.util, memUsed: winGpu.memUsed, memTotal: 0, temp: null, power: null, fan: null }];
+  if (winGpus && winGpus.t >= Date.now() - 45000 && winGpus.list.length) return winGpus.list.map((g) => ({ name: g.name, util: g.util, memUsed: g.memUsed, memTotal: g.memTotal || 0, temp: null, power: null, fan: null }));
   return undefined;
+}
+
+// 윈도우 성능 카운터는 카드를 번호(LUID)로만 알려 준다. 전용 메모리를 전혀 쓰지 않는 것은 실제 카드가 아니라 소프트웨어 그리기 장치이므로 뺀다.
+function winAdapters(ga, gn) {
+  const cards = [].concat(ga || []).filter((x) => x && x.l).map((x) => ({ l: String(x.l), util: Math.max(0, Math.min(100, Number(x.u) || 0)), memUsed: Number(x.m) || 0 })).filter((x) => x.memUsed > 0).sort((a, b) => (a.l < b.l ? -1 : 1));
+  const names = [].concat(gn || []).map((x) => (x && typeof x === 'object' ? { n: String(x.n || ''), m: Number(x.m) > 0 ? Number(x.m) : 0 } : { n: String(x || ''), m: 0 })).filter((x) => x.n && !/Basic (Render|Display)|Remote Display|Virtual/i.test(x.n));
+  // 카운터의 카드 번호와 이름을 짝지을 방법이 없어, 카드가 한 장이거나 모두 같은 모델일 때만 이름과 전체 메모리를 붙인다
+  const same = names.length > 0 && names.every((x) => x.n === names[0].n && x.m === names[0].m);
+  const one = cards.length === 1 && names.length === 1;
+  return cards.map((c, i) => ({ name: one ? names[0].n : same ? names[0].n + ' #' + (i + 1) : cards.length === 1 ? 'GPU' : 'GPU ' + (i + 1), util: c.util, memUsed: c.memUsed, memTotal: one || same ? names[0].m : 0 }));
 }
 
 let prevNet = null;
@@ -336,15 +379,18 @@ const PS_SCRIPT =
   // 프로그램별 GPU 사용률: 엔진별 값을 프로세스 번호로 합산한다. 엔진 종류별 합계 중 가장 큰 값이 전체 사용률(작업 관리자와 같은 방식).
   // 성능 카운터 읽기가 몇 초 걸리므로 $doGpu 일 때만(30초에 한 번) 읽는다. 메모리·이름은 NVIDIA가 아닐 때만 필요하다.
   '$l=$null;try{$l=@(Get-NetTCPConnection -State Listen -ErrorAction Stop|ForEach-Object{$_.LocalPort}|Sort-Object -Unique)}catch{};' +
-  '$g=$null;$e=@{};$m=0;$v=\'\';if($doGpu){$g=@{};' +
+  '$g=$null;$a=@{};$mm=@{};$v=@();if($doGpu){$g=@{};' +
   '$cs=(Get-Counter \'\\GPU Engine(*)\\Utilization Percentage\' -ErrorAction SilentlyContinue).CounterSamples;' +
-  'foreach($c in $cs){if($c.InstanceName -match \'pid_(\\d+)_.*engtype_(.+)$\'){$g[$matches[1]]+=$c.CookedValue;$e[$matches[2]]+=$c.CookedValue}};' +
-  'if($needAdapter){$m=((Get-CimInstance Win32_PerfFormattedData_GPUPerformanceCounters_GPUAdapterMemory -ErrorAction SilentlyContinue)|Measure-Object DedicatedUsage -Maximum).Maximum;' +
-  '$v=(Get-CimInstance Win32_VideoController -ErrorAction SilentlyContinue|Select-Object -First 1).Name}};' +
-  '$u=0;if($e.Count){$u=($e.Values|Measure-Object -Maximum).Maximum};' +
+  'foreach($c in $cs){if($c.InstanceName -match \'pid_(\\d+)_luid_(0x[0-9a-f]+_0x[0-9a-f]+)_.*engtype_(.+)$\'){$g[$matches[1]]+=$c.CookedValue;$k=$matches[2].ToLower();if(-not $a.ContainsKey($k)){$a[$k]=@{}};$a[$k][$matches[3]]+=$c.CookedValue}};' +
+  'if($needAdapter){foreach($r in @(Get-CimInstance Win32_PerfFormattedData_GPUPerformanceCounters_GPUAdapterMemory -ErrorAction SilentlyContinue)){if($r.Name -match \'luid_(0x[0-9a-f]+_0x[0-9a-f]+)_\'){$mm[$matches[1].ToLower()]=$r.DedicatedUsage}};' +
+  // 카드 이름과 전체 메모리 크기는 드라이버가 레지스트리에 적어 둔 값을 읽는다 (관리자 권한이 필요 없다)
+  '$v=@(Get-ItemProperty \'HKLM:\\SYSTEM\\CurrentControlSet\\Control\\Class\\{4d36e968-e325-11ce-bfc1-08002be10318}\\0*\' -ErrorAction SilentlyContinue|Where-Object{$_.DriverDesc}|ForEach-Object{@{n=$_.DriverDesc;m=$_.\'HardwareInformation.qwMemorySize\'}});' +
+  'if(-not $v.Count){$v=@(Get-CimInstance Win32_VideoController -ErrorAction SilentlyContinue|ForEach-Object{@{n=$_.Name;m=0}})}}};' +
+  // 카드별: 엔진 종류별 합계 중 가장 큰 값이 그 카드의 사용률
+  '$ga=@($a.Keys|ForEach-Object{@{l=$_;u=($a[$_].Values|Measure-Object -Maximum).Maximum;m=$mm[$_]}});' +
   // 디스크별 읽기 · 쓰기 속도 (_Total 은 뺀다). 윈도우의 이 값에는 대기 시간이 초 단위로만 있어 쓰지 않는다.
   '$d=@(Get-CimInstance Win32_PerfFormattedData_PerfDisk_PhysicalDisk -ErrorAction SilentlyContinue|Where-Object{$_.Name -ne \'_Total\'}|Select-Object Name,DiskReadBytesPersec,DiskWriteBytesPersec,DiskTransfersPersec,PercentIdleTime);' +
-  '@{p=$p;n=$n;l=$l;g=$g;gu=$u;gm=$m;gn=$v;ge=$e.Count;d=$d}|ConvertTo-Json -Compress -Depth 3';
+  '@{p=$p;n=$n;l=$l;g=$g;ga=$ga;gn=$v;gd=$doGpu;d=$d}|ConvertTo-Json -Compress -Depth 3';
 
 let winRuns = 0;
 let procGpu = {}; // 프로세스 번호 -> GPU 사용률 (마지막으로 읽은 값)
@@ -368,7 +414,7 @@ function collectWindows() {
       if (wd.length) { const sum = (k) => wd.reduce((a, x) => a + x[k], 0); winIo = { t: Date.now(), v: { read: sum('read'), write: sum('write'), iops: sum('iops'), util: Math.max(...wd.map((x) => x.util)), devs: wd.sort((a, b) => b.util - a.util).slice(0, 8) } }; }
       if (data.g) procGpu = data.g;
       const g = procGpu;
-      if (data.ge && !nvidia) winGpu = { name: data.gn, util: Math.min(100, data.gu || 0), memUsed: data.gm || 0, t: Date.now() };
+      if (data.gd && !nvidia) winGpus = { list: winAdapters(data.ga, data.gn), t: Date.now() };
       const procs = (data.p || []).map((p) => ({ pid: p.Id, name: p.ProcessName, cpuSec: p.CPU || 0, mem: p.WorkingSet64 || 0, gpu: Math.min(100, g[p.Id] || 0) }));
       report(Date.now(), rx, tx, procs, { ports: Array.isArray(data.l) ? data.l : undefined });
     },

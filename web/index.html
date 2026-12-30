@@ -634,7 +634,7 @@
           <div class="panel"><h2 data-help="그래픽 카드(GPU)의 계산 능력을 얼마나 쓰고 있는지입니다. 게임이나 AI 작업 중에는 100%에 가까운 것이 정상입니다. 점선은 알림 기준입니다(켜져 있을 때).">GPU 사용률 <span class="note">%</span></h2><canvas class="line" id="cGpu"></canvas></div>
           <div class="panel"><h2 data-help="그래픽 카드 전용 메모리를 얼마나 쓰고 있는지입니다. 가득 차면 화면이 끊기거나 AI 작업이 실패합니다. 점선은 알림 기준입니다.">GPU 메모리 사용률 <span class="note">% · 점선 = 알림 기준</span></h2><canvas class="line" id="cGpuMem"></canvas></div>
         </div>
-        <div class="panel" style="margin-bottom:14px"><h2>그래픽 카드 <span class="note">지금 상태</span></h2><div id="gpuFacts"></div></div>
+        <div class="panel" style="margin-bottom:14px"><h2 data-help="카드가 여러 장이면 한 줄에 한 장씩 나옵니다. 위 그래프와 알림은 그중 가장 높은 값을 기준으로 합니다. 온도·전력·팬은 카드와 드라이버가 알려 줄 때만 나옵니다.">그래픽 카드 <span class="note">지금 상태 · 카드별</span></h2><div id="gpuFacts"></div></div>
       </div>
       <div class="row c2">
         <div class="panel"><h2>네트워크 수신 <span class="note">KB/s</span></h2><canvas class="line" id="cRx2"></canvas></div>
@@ -854,6 +854,12 @@
         <textarea id="wOrigins" rows="4" spellcheck="false" placeholder="https://shop.example.com"></textarea>
         <div class="row"><button class="btn primary" type="button" id="wOriginSave">저장</button><span id="wOriginMsg" class="note"></span></div>
         <div id="wTraffic"></div>
+      </div>
+      <div class="panel">
+        <h2 data-help="방문자가 어느 나라에서 접속했는지 봅니다. 수집 서버가 방문자의 IP 주소를 나라로 바꾼 뒤 나라 이름만 남기고, IP 주소 자체는 저장하지 않습니다. 바꾸는 데 쓰는 지역 데이터(약 10MB)는 한 번 내려받아 수집 서버에 두며, 한 달에 한 번쯤 다시 받으면 됩니다.">접속 지역 <span class="note">방문자가 접속한 나라</span></h2>
+        <div id="wGeoState" style="margin-bottom:8px"></div>
+        <div class="row"><button class="btn primary" type="button" id="wGeoGet">지역 데이터 받기</button><span id="wGeoMsg" class="note"></span></div>
+        <div class="note" style="margin-top:8px">지역 데이터 출처: <a href="https://db-ip.com" target="_blank" rel="noopener">IP Geolocation by DB-IP</a> (무료판, 나라 단위). 수집 서버가 인터넷에 나갈 수 없으면 파일을 직접 받아 수집 서버의 데이터 폴더 아래 <span class="mono">geo</span> 폴더에 넣고 수집 서버를 다시 켜면 됩니다. 도시 단위 파일(dbip-city-lite)을 넣으면 도시까지 나옵니다.</div>
       </div>
       <div class="panel">
         <h2 data-help="배포할 때 스크립트를 압축하면 에러가 'app.min.js 1번째 줄 48213번째 글자'처럼 나옵니다. 빌드 도구가 함께 만드는 .map 파일을 올려 두면 원래 파일 · 줄 · 코드로 바꿔서 보여 줍니다. 소스맵에는 원본 코드가 들어 있으므로 사이트에는 올리지 말고 여기에만 올리는 것이 좋습니다.">소스맵 <span class="note">압축된 스크립트의 에러를 원래 파일과 줄로 보여 줍니다 · 올린 뒤에는 이미 난 에러에도 적용됩니다</span></h2>

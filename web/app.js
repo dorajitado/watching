@@ -301,6 +301,8 @@ lineChart('cCpu', () => SV().samples.map((s) => ({ t: s.t, v: s.cpu })), { max: 
 // GPU가 여러 장이면 가장 높은 값을 대표로 쓴다
 const gpuUtil = (s) => (s && s.gpu && s.gpu.length ? Math.max(...s.gpu.map((g) => g.util || 0)) : null);
 const gpuMemPct = (s) => (s && s.gpu && s.gpu.some((g) => g.memTotal) ? Math.max(...s.gpu.map((g) => (g.memTotal ? (g.memUsed / g.memTotal) * 100 : 0))) : null);
+const gpuMemOf = (g) => (g.memTotal ? (g.memUsed / g.memTotal) * 100 : 0);
+const gpuTop = (s, f) => s.gpu.reduce((a, g) => (f(g) > f(a) ? g : a), s.gpu[0]);
 const gpuTemp = (s) => (s && s.gpu && s.gpu.some((g) => g.temp != null) ? Math.max(...s.gpu.map((g) => g.temp || 0)) : null);
 lineChart('cGpu', () => SV().samples.filter((s) => gpuUtil(s) != null).map((s) => ({ t: s.t, v: gpuUtil(s) })), { max: 100, fmt: n0, tip: (v) => `${v.toFixed(1)}%`, limit: () => (ruleOn('server', 'gpu') ? rule('server', 'gpu') : undefined) });
 lineChart('cGpuMem', () => SV().samples.filter((s) => gpuMemPct(s) != null).map((s) => ({ t: s.t, v: gpuMemPct(s) })), { max: 100, fmt: n0, tip: (v) => `${v.toFixed(1)}%`, limit: () => rule('server', 'gpuMem') });
@@ -1052,8 +1054,8 @@ function renderServer() {
           ['네트워크 송신', fmtBytes(sv.netTx), '/s', ''],
           ...(gpuUtil(sv) != null
             ? [
-                ['GPU 사용률', gpuUtil(sv).toFixed(0), '%', `${esc(sv.gpu[0].name || 'GPU').replace(/^NVIDIA GeForce /, '')}${gpuTemp(sv) != null ? ` · ${gpuTemp(sv).toFixed(0)}℃` : ''}`, ruleOn('server', 'gpu') ? over(gpuUtil(sv), rule('server', 'gpu')) : gpuTemp(sv) != null && ruleOn('server', 'gpuTemp') ? over(gpuTemp(sv), rule('server', 'gpuTemp')) : undefined],
-                ...(gpuMemPct(sv) != null ? [['GPU 메모리', gpuMemPct(sv).toFixed(0), '%', `${fmtBytes(sv.gpu[0].memUsed)} / ${fmtBytes(sv.gpu[0].memTotal)} · ${ruleText('server', 'gpuMem', '%')}`, over(gpuMemPct(sv), rule('server', 'gpuMem'))]] : []),
+                ['GPU 사용률', gpuUtil(sv).toFixed(0), '%', `${sv.gpu.length > 1 ? `카드 ${sv.gpu.length}장 중 가장 바쁜 ` : ''}${esc(gpuTop(sv, (g) => g.util || 0).name || 'GPU').replace(/^NVIDIA GeForce /, '')}${gpuTemp(sv) != null ? ` · ${gpuTemp(sv).toFixed(0)}℃` : ''}`, ruleOn('server', 'gpu') ? over(gpuUtil(sv), rule('server', 'gpu')) : gpuTemp(sv) != null && ruleOn('server', 'gpuTemp') ? over(gpuTemp(sv), rule('server', 'gpuTemp')) : undefined],
+                ...(gpuMemPct(sv) != null ? [['GPU 메모리', gpuMemPct(sv).toFixed(0), '%', `${sv.gpu.length > 1 ? '가장 많이 찬 카드 · ' : ''}${fmtBytes(gpuTop(sv, gpuMemOf).memUsed)} / ${fmtBytes(gpuTop(sv, gpuMemOf).memTotal)} · ${ruleText('server', 'gpuMem', '%')}`, over(gpuMemPct(sv), rule('server', 'gpuMem'))]] : []),
               ]
             : [['운영체제', sv.os || '–', '', '']]),
         ])
