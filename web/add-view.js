@@ -127,6 +127,16 @@
       sql: (pw) => `CREATE USER 'watching'@'%' IDENTIFIED BY '${pw}';\nGRANT PROCESS ON *.* TO 'watching'@'%';\nGRANT SELECT ON performance_schema.* TO 'watching'@'%';` },
   };
 
+  // DB · 네트워크 장비를 지켜보는 프로그램: 재부팅해도 저절로 켜지게 서비스로 설치한다. 나중에 같은 PC 에서 다시 실행하면 목록에 더해진다
+  const monitor = (role, what) => ({
+    install: unix()
+      ? fetchSh('install.sh', `--key ${P().key} --install-node --${role} '${what}'`, true)
+      : fetchPs('install.ps1', `-Key ${q1(P().key)} -InstallNode -${role === 'db' ? 'Db' : 'Snmp'} ${q1(what)}`),
+    drop: unix()
+      ? fetchSh('install.sh', `--key ${P().key} --role ${role} --remove '${what.split('=')[0]}'`, true)
+      : fetchPs('install.ps1', `-Key ${q1(P().key)} -Role ${role} -Remove ${q1(what.split('=')[0])}`),
+    del: unix() ? fetchSh('install.sh', `--role ${role} --uninstall`, true) : fetchPs('install.ps1', `-Role ${role} -Uninstall`),
+  });
   const CODES = {
     server: () => ({
       run: unix()
@@ -148,21 +158,24 @@
         py: viaPy,
         was: unix() ? '. /설치한폴더/watching/env.sh' : 'call "C:\\설치한폴더\\watching\\env.cmd"',
         unit: `ExecStart=/설치한폴더/watching/run /usr/bin/${cmd.replace(/^\.?\//, '')}`,
-        docker: `RUN curl -fsSL -H "x-watching-key: ${P().key}" ${S.addr}/attach.sh | sh -s -- --name '${n}' --dir /opt/watching\nCMD ["/opt/watching/run", ${cmd.split(/\s+/).map((x) => JSON.stringify(x)).join(', ')}]`,
+        docker: `RUN ${({ python: P().selfSigned ? '' : viaPy, node: P().selfSigned ? '' : viaNode }[S.sample] || `curl -fsSL -H "x-watching-key: ${P().key}" ${S.addr}/attach.sh ${args}`)} --dir /opt/watching --shared && test -x /opt/watching/run\nCMD ["/opt/watching/run", ${cmd.split(/\s+/).map((x) => JSON.stringify(x)).join(', ')}]`,
         tracer: `const { createTracer } = require('./watching/tracer');\nconst tracer = createTracer({ agent: '${n}', collector: '${S.addr}', key: '${P().key}' });\n\nawait tracer.transaction('GET /orders', async () => {\n  await tracer.sql('주문DB', 'SELECT * FROM orders WHERE user_id = ?', () => db.query(...));\n  await tracer.api('결제API', 'POST /v1/payments', () => fetch(...));\n});`,
       };
     },
     db: () => {
       const t = DB[S.db.type], base = S.db.base.trim() || t.base, name = S.name || dbName();
+      const url = `${name}=${t.scheme}://watching:${encodeURIComponent(S.db.pw)}@${S.db.host.trim() || '127.0.0.1'}:${S.db.port.trim() || t.port}/${base}${t.tail}`;
       return {
         sql: t.sql(S.db.pw),
+        ...monitor('db', url),
         prep: unix()
           ? `mkdir -p watching-db && cd watching-db\n${getFile('db-agent.js')}\nnpm install --prefix . ${t.pkg}`
           : `mkdir watching-db -Force | Out-Null; cd watching-db\n${getFile('db-agent.js')}\nnpm.cmd install --prefix . ${t.pkg}`,
-        run: withEnv({ WATCHING_URL: S.addr, WATCHING_KEY: P().key, WATCHING_DBS: `${name}=${t.scheme}://watching:${encodeURIComponent(S.db.pw)}@${S.db.host.trim() || '127.0.0.1'}:${S.db.port.trim() || t.port}/${base}${t.tail}` }, 'db-agent.js', 'db-agent.log'),
+        run: withEnv({ WATCHING_URL: S.addr, WATCHING_KEY: P().key, WATCHING_DBS: url }, 'db-agent.js', 'db-agent.log'),
       };
     },
     net: () => ({
+      ...monitor('snmp', `${S.name || netName()}=${S.net.host.trim() || '192.168.0.1'}@${S.net.comm.trim() || 'public'}`),
       prep: getFile('snmp-agent.js'),
       run: withEnv({ WATCHING_URL: S.addr, WATCHING_KEY: P().key, WATCHING_SNMP: `${S.name || netName()}=${S.net.host.trim() || '192.168.0.1'}@${S.net.comm.trim() || 'public'}` }, 'snmp-agent.js', 'snmp-agent.log'),
     }),
@@ -180,6 +193,10 @@
   const FIX_NODE = `<table class="rules fix"><tbody>
         <tr><td>node · npm 을 찾을 수 없습니다</td><td><span class="mono">https://nodejs.org</span> 에서 Node.js 를 설치한 뒤 창을 새로 열고 다시 실행하세요.</td></tr>
         <tr><td>아무 반응이 없음</td><td>실행한 폴더의 <span class="mono">.log</span> 파일에 이유가 적혀 있습니다.</td></tr>`;
+  // 설치 단계 · 설치하지 않고 돌려 보기 · 지우기 (DB 와 네트워크 장비가 같이 쓴다)
+  const installStep = (n) => step(n, S.os === 'win' ? '관리자 권한 PowerShell 에 붙여 넣기' : '그 PC 의 터미널에 붙여 넣기', code('install') + '<span class="note">재부팅해도 저절로 다시 켜집니다. Node.js 가 없으면 설치 폴더 안에 받아서 씁니다.</span>', S.os === 'win' ? '시작 메뉴에서 PowerShell 을 오른쪽 클릭 → 관리자 권한으로 실행' : '');
+  const tryBox = (what) => more('설치하지 않고 잠깐 돌려 보기', `<p>관리자 권한이 없을 때 씁니다. 그 PC 에 Node.js 18 이상이 있어야 하고, PC 를 다시 켜면 멈춥니다.</p>${code('prep')}${code('run')}${bgBox()}`) +
+    more('지우는 방법', `<p>설치한 PC 에서 실행합니다. 이 ${what}만 빼기:</p>${code('drop')}<p>프로그램까지 모두 지우기:</p>${code('del')}`);
   const bgBox = () => `<label class="ck"><input type="checkbox" data-ck="bg"${S.bg ? ' checked' : ''}><span>창을 닫아도 계속 돌게 하기</span><span class="note">서버를 다시 켜면 이 명령을 한 번 더 실행해야 합니다</span></label>`;
   const VIEWS = {
     server: () => head('서버 연결', 'CPU · 메모리 · 디스크 · 네트워크 · 프로세스를 봅니다. 재부팅해도 저절로 다시 켜집니다.') +
@@ -202,9 +219,9 @@
       step(4, '앞에 run 을 붙여 다시 켜기', code('run'), '준비 명령이 만든 watching 폴더의 도우미입니다') +
       waitBox(5) +
       more('Tomcat 서비스 · systemd · Dockerfile 처럼 실행 명령을 직접 치지 않을 때', `
-        <p><b>Tomcat 등 WAS</b> — <span class="mono">${unix() ? 'bin/setenv.sh' : 'bin\\setenv.bat'}</span> 에 이 한 줄을 넣고 다시 켭니다 (파일이 없으면 만듭니다). 폴더 경로는 준비 명령이 끝날 때 알려 줍니다.</p>${code('was')}
-        <p><b>systemd 서비스</b> — 서비스 파일의 <span class="mono">ExecStart</span> 앞에 run 의 전체 경로를 붙입니다.</p>${code('unit')}
-        <p><b>Dockerfile</b> — 이미지를 만들 때 함께 넣습니다. 키가 이미지 안에 남으므로 공개 저장소에는 올리지 마세요.</p>${code('docker')}`) +
+        <p><b>Tomcat · JBoss(WildFly)</b> — 아래 파일에 이 한 줄을 넣고 다시 켭니다. 폴더 경로는 준비 명령이 끝날 때 알려 줍니다.<br>Tomcat: <span class="mono">${unix() ? 'bin/setenv.sh' : 'bin\\setenv.bat'}</span> (없으면 만듭니다) · JBoss: <span class="mono">${unix() ? 'bin/standalone.conf' : 'bin\\standalone.conf.bat'}</span> 맨 아래</p>${code('was')}
+        <p><b>systemd 서비스</b> — 서비스 파일의 <span class="mono">ExecStart</span> 앞에 run 의 전체 경로를 붙입니다. 준비 명령은 그 서비스를 돌리는 계정(<span class="mono">User=</span>)으로 실행하세요.</p>${code('unit')}
+        <p><b>Dockerfile</b> — 이미지를 만들 때 함께 넣습니다. <span class="mono">USER</span> 줄이 있으면 그보다 위에 두세요. 키가 이미지 안에 남으므로 공개 저장소에는 올리지 마세요.</p>${code('docker')}`) +
       more('잘 안 될 때', `<table class="rules fix"><tbody>
         <tr><td>curl: command not found</td><td>아래에서 되는 것을 쓰세요.${code('wget')}${code('py')}${code('node')}</td></tr>
         <tr><td>로그에 [watching] 이 아예 없음</td><td>앞에 run 을 붙이지 않고 켰거나, 다른 방식(서비스)으로 켜진 것입니다. 바로 위 항목을 보세요.</td></tr>
@@ -213,27 +230,27 @@
         <tr><td>Java 8 로 실행되고 있습니다</td><td>모니터링에는 Java 11 이상이 필요합니다. 애플리케이션은 평소처럼 돌아갑니다.</td></tr></tbody></table>`) +
       more('더 자세히: 자동으로 잡히지 않는 구간을 코드에서 직접 표시하기 (Node.js)', code('tracer')) +
       more('떼어 내는 방법', '<p>실행 명령에서 <span class="mono">run</span> 을 빼고 다시 켠 뒤 <span class="mono">watching</span> 폴더를 지우면 됩니다. 애플리케이션 파일은 바뀐 것이 없습니다.</p>'),
-    db: () => head('데이터베이스 연결', 'DB 에 접속할 수 있는 PC 한 곳에서 작은 프로그램을 돌립니다. <b>DB 서버에 설치할 것은 없습니다.</b> 그 PC 에는 Node.js 18 이상이 있어야 합니다.') +
+    db: () => head('데이터베이스 연결', 'DB 에 접속할 수 있는 PC 한 곳에서 작은 프로그램을 돌립니다. <b>DB 서버에 설치할 것은 없습니다.</b>') +
       step(1, '어떤 DB 인가요?', `<div class="quick" style="margin-top:6px">${seg('dbtype', S.db.type, Object.entries(DB).map(([k, v]) => [k, v.name]))}</div>
         <div class="two">${field('DB 주소', 'db.host', S.db.host, 'class="inp mono" placeholder="127.0.0.1"')}${field('포트', 'db.port', S.db.port, `class="inp mono" inputmode="numeric" placeholder="${DB[S.db.type].port}"`)}
         ${S.db.type === 'pg' ? field('DB 이름', 'db.base', S.db.base, 'class="inp mono" placeholder="postgres"') : ''}${field('화면에 나올 이름', 'name', S.name, `placeholder="${dbName()}" maxlength="60"`, '비워 두면 회색 글자를 씁니다')}</div>`) +
       step(2, '모니터링 전용 계정 만들기', `${code('sql', 'SQL')}<div class="two">${field('비밀번호', 'db.pw', S.db.pw, 'class="inp mono"', '방금 만든 무작위 값입니다. 이미 계정이 있으면 그 비밀번호로 바꾸세요')}</div>`, 'DB 관리자 계정으로 실행합니다. 읽기 권한만 줍니다') +
       where(3, '프로그램을 어디에서 돌릴까요?') +
-      step(4, '준비', code('prep'), `한 번만 · ${unix() ? '터미널' : 'PowerShell'}`) +
-      step(5, '실행', code('run') + bgBox(), '4번을 실행한 그 창에서') +
-      waitBox(6) +
-      more('잘 안 될 때', FIX_NODE + `<tr><td>계정 이름이나 비밀번호가 맞지 않습니다</td><td>2번 SQL 을 실행했는지, 그 비밀번호가 5번 명령의 것과 같은지 확인하세요.</td></tr>
+      installStep(4) +
+      waitBox(5) +
+      tryBox('DB') +
+      more('잘 안 될 때', FIX_NODE + `<tr><td>계정 이름이나 비밀번호가 맞지 않습니다</td><td>2번 SQL 을 실행했는지, 그 비밀번호가 4번 명령의 것과 같은지 확인하세요.</td></tr>
         <tr><td>DB 가 접속을 받지 않습니다</td><td>DB 주소와 포트를 확인하세요. DB 가 다른 서버에 있으면 그 서버의 방화벽과 접속 허용 설정(PostgreSQL <span class="mono">pg_hba.conf</span>, MySQL <span class="mono">bind-address</span>)도 확인합니다.</td></tr></tbody></table>`) +
-      more('더 자세히: 실행 계획 · 쿼리 취소 권한', `<p><b>실행 계획</b>을 보려면 그 계정이 해당 테이블을 읽을 수 있어야 합니다. <b>쿼리 취소 · 세션 끊기</b>는 PostgreSQL <span class="mono">pg_signal_backend</span>, MySQL <span class="mono">CONNECTION_ADMIN</span> 권한이 더 필요하고, <span class="mono">WATCHING_DB_CONTROL=0</span> 으로 아예 막아 둘 수 있습니다. 느린 쿼리 기준은 <span class="mono">WATCHING_DB_SLOW_MS</span> (기본 1000) 입니다. 여러 DB 는 <span class="mono">WATCHING_DBS</span> 에 쉼표로 이어 적습니다.</p>`),
-    net: () => head('네트워크 장비 연결', '장비에 설치할 것은 없습니다. 장비에 닿을 수 있는 PC 한 곳이 10초마다 장비를 읽습니다 (SNMP). 그 PC 에는 Node.js 18 이상이 있어야 합니다.') +
+      more('더 자세히: 실행 계획 · 쿼리 취소 권한', `<p><b>실행 계획</b>을 보려면 그 계정이 해당 테이블을 읽을 수 있어야 합니다. <b>쿼리 취소 · 세션 끊기</b>는 PostgreSQL <span class="mono">pg_signal_backend</span>, MySQL <span class="mono">CONNECTION_ADMIN</span> 권한이 더 필요하고, <span class="mono">WATCHING_DB_CONTROL=0</span> 으로 아예 막아 둘 수 있습니다. 느린 쿼리 기준은 <span class="mono">WATCHING_DB_SLOW_MS</span> (기본 1000) 입니다. 여러 DB 는 이 화면에서 DB 를 바꿔 4번 명령을 한 번씩 더 실행하면 목록에 더해집니다.</p>`),
+    net: () => head('네트워크 장비 연결', '장비에 설치할 것은 없습니다. 장비에 닿을 수 있는 PC 한 곳이 10초마다 장비를 읽습니다 (SNMP).') +
       step(1, '장비', `<div class="two">${field('장비 주소', 'net.host', S.net.host, 'class="inp mono" placeholder="192.168.0.1"')}${field('커뮤니티', 'net.comm', S.net.comm, 'class="inp mono"', '장비의 SNMP 설정에 적힌 이름')}${field('화면에 나올 이름', 'name', S.name, `placeholder="${netName()}" maxlength="60"`, '비워 두면 회색 글자를 씁니다')}</div>
         <span class="note">장비에서 SNMP(v2c) 읽기를 켜고, 아래 PC 의 주소만 허용해 두세요.</span>`) +
       where(2, '프로그램을 어디에서 돌릴까요?') +
-      step(3, '준비', code('prep'), `한 번만 · ${unix() ? '터미널' : 'PowerShell'}`) +
-      step(4, '실행', code('run') + bgBox()) +
-      waitBox(5) +
+      installStep(3) +
+      waitBox(4) +
+      tryBox('장비') +
       more('잘 안 될 때', FIX_NODE + `<tr><td>장비가 응답하지 않습니다</td><td>장비에서 SNMP 가 켜져 있는지, 커뮤니티 이름이 맞는지, 이 PC 의 주소를 허용했는지 확인하세요. 방화벽에서는 UDP 161 포트가 열려 있어야 합니다.</td></tr></tbody></table>`) +
-      more('더 자세히: 여러 대 · SNMP v3 · 장비가 보내는 알림(트랩)', '<p>여러 대는 <span class="mono">WATCHING_SNMP</span> 에 쉼표로 이어 적습니다: <span class="mono">core-sw=192.168.0.1@public,edge-rt=192.168.0.254@public</span></p><p>SNMP v3(암호로 보호)는 <span class="mono">WATCHING_SNMP_V3="core-sw=사용자:sha256:인증암호:aes:암호화암호"</span> 를 더 적습니다. 트랩은 <span class="mono">WATCHING_SNMP_TRAP_PORT=162</span> 로 받습니다.</p>'),
+      more('더 자세히: 여러 대 · SNMP v3 · 장비가 보내는 알림(트랩)', '<p>여러 대는 이 화면에서 장비를 바꿔 3번 명령을 한 번씩 더 실행하면 목록에 더해집니다.</p><p>SNMP v3(암호로 보호)와 트랩은 설치 폴더의 <span class="mono">watching.conf</span> 에 적고 서비스를 다시 켭니다: <span class="mono">"snmpV3": ["core-sw=사용자:sha256:인증암호:aes:암호화암호"], "snmpTrapPort": 162</span></p>'),
     web: () => head('브라우저 연결', '방문자의 브라우저에서 로딩 속도 · 화면 에러 · 서버 호출을 잽니다. 웹페이지에 한 줄만 넣습니다.') +
       step(1, '사이트', `<div class="two">${field('화면에 나올 이름', 'name', S.name, 'placeholder="my-site" maxlength="60"')}${field('수집 서버 주소', 'addr', S.addr, 'class="inp mono"', '방문자의 브라우저에서 열리는 주소')}</div><div id="addWarn"></div>`) +
       step(2, '모든 페이지의 <span class="mono">&lt;head&gt;</span> 맨 위에 넣기', code('tag', '스크립트')) +

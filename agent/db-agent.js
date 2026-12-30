@@ -28,7 +28,23 @@ const path = require('node:path');
 
 let conf = {};
 try { conf = JSON.parse(fs.readFileSync(process.env.WATCHING_CONF || path.join(__dirname, 'watching.conf'), 'utf8').replace(/^\uFEFF/, '')); } catch {}
-const COLLECTOR = (process.env.WATCHING_URL || conf.collector || 'http://127.0.0.1:7700').replace(/\/$/, '');
+// 수집 서버를 두 대로 운영하면 주소를 쉼표로 여럿 적는다. 지금 주소가 받지 못하면(연결 실패 · 5xx) 다음 주소로 넘어간다.
+// 수집 서버가 짝의 주소(peers)를 알려 주면 목록에 더하므로, 보통은 하나만 적어도 된다.
+const URLS = String(process.env.WATCHING_URL || conf.collector || 'http://127.0.0.1:7700').split(',').map((u) => u.trim().replace(/\/$/, '')).filter(Boolean);
+let urlAt = 0;
+async function toCollector(path, opt) {
+  const at = urlAt;
+  const turn = () => { if (urlAt === at) urlAt = (at + 1) % URLS.length; }; // 여러 건이 함께 실패해도 한 칸만 넘어간다
+  try {
+    const r = await callCollector(URLS[at] + path, opt);
+    const text = await r.text();
+    if (r.status >= 500) turn();
+    else if (path === '/ingest' && text.includes('"peers"')) {
+      try { for (const u of (JSON.parse(text).peers || []).slice(0, 4)) if (/^https?:\/\/[^\s,]+$/.test(u) && !URLS.includes(u) && URLS.length < 6) URLS.push(u); } catch { /* 주소가 아닌 답은 넘어간다 */ }
+    }
+    return { ok: r.ok, status: r.status, text: async () => text, json: async () => JSON.parse(text) };
+  } catch (e) { turn(); throw e; }
+}
 const KEY = process.env.WATCHING_KEY || conf.key || '';
 const SLOW_MS = Math.max(100, Number(process.env.WATCHING_DB_SLOW_MS || conf.dbSlowMs || 1000));
 const CONTROL = process.env.WATCHING_DB_CONTROL !== '0';
@@ -65,7 +81,7 @@ function callCollector(url, { method = 'GET', headers = {}, body, timeout = 1000
   });
 }
 const post = (body) =>
-  callCollector(`${COLLECTOR}/ingest`, { method: 'POST', headers: { 'content-type': 'application/json', 'x-watching-key': KEY }, body: JSON.stringify(body), timeout: 8000 });
+  toCollector('/ingest', { method: 'POST', headers: { 'content-type': 'application/json', 'x-watching-key': KEY }, body: JSON.stringify(body), timeout: 8000 });
 const cut = (s, n) => (s == null ? '' : String(s).replace(/\s+/g, ' ').trim().slice(0, n));
 const num = (v) => Number(v) || 0;
 // 문장 통계에서 이 에이전트(와 다른 모니터링 도구)가 DB 상태를 보려고 던진 조회는 뺀다
@@ -553,5 +569,5 @@ for (const db of LIST) {
   };
   tick();
   setInterval(tick, 1000);
-  console.log(`[watching] DB 에이전트 시작: ${db.name} (${driver.engine}) → ${COLLECTOR}`);
+  console.log(`[watching] DB 에이전트 시작: ${db.name} (${driver.engine}) → ${URLS.join(', ')}`);
 }

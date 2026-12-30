@@ -21,7 +21,7 @@
   lineChart('cNetCpu', () => view.health.map((r) => ({ t: r.t, v: r.cpu })), p100);
   lineChart('cNetMem', () => view.health.map((r) => ({ t: r.t, v: r.mem })), p100);
   // 장비 상태: 결론 한 줄 + 타일. 장비가 이 값을 알려 주지 않으면 아무것도 그리지 않는다
-  function healthHtml(h) {
+  function healthHtml(h, live) {
     if (!h) return '';
     const worst = h.disks && h.disks.length ? h.disks.reduce((a, d) => (d.used / d.size > a.used / a.size ? d : a)) : null, wp = worst ? (worst.used / worst.size) * 100 : null;
     const bad = [h.cpu >= HOT ? `CPU 사용률이 <b>${pct(h.cpu)}%</b> 로 거의 한계입니다` : '', h.memPct >= HOT ? `메모리를 <b>${pct(h.memPct)}%</b> 쓰고 있습니다` : '', wp >= HOT ? `저장 공간 <b>${esc(worst.name)}</b> 이(가) <b>${pct(wp)}%</b> 찼습니다` : ''].filter(Boolean);
@@ -31,12 +31,12 @@
     if (h.memPct != null) tiles.push(['메모리', pct(h.memPct), '%', `${fmtBytes(h.memUsed)} / ${fmtBytes(h.memTotal)}${h.memCache ? ' · 캐시 제외' : ''}`, h.memPct >= HOT ? 'warning' : undefined]);
     if (worst) tiles.push(['저장 공간', pct(wp), '%', `${h.disks.length > 1 ? '가장 많이 찬 곳 ' : ''}${worst.name} · ${fmtBytes(worst.used)} / ${fmtBytes(worst.size)}`, wp >= HOT ? 'warning' : undefined]);
     if (h.temp != null) tiles.push(['온도', pct(h.temp), '°C', `${h.tempN > 1 ? `센서 ${h.tempN}개 중 가장 높은 값` : '장비 안의 온도 센서'} · 실제 장비 검증 전`]);
-    return `<div class="verdict" style="margin-top:10px">${bad.length ? `<span class="st warning">! 장비가 힘들어함</span> ${bad.join(' · ')}. 계속되면 통신이 느려지거나 끊길 수 있습니다.` : `<span class="st ok">✓ 장비 상태 여유 있음</span> ${ok.join(' · ')}`}</div>` +
+    return `<div class="verdict" style="margin-top:10px">${bad.length ? `<span class="st warning">! 장비가 힘들어함</span> ${bad.join(' · ')}. 계속되면 통신이 느려지거나 끊길 수 있습니다.` : live ? `<span class="st ok">✓ 장비 상태 여유 있음</span> ${ok.join(' · ')}` : `<span class="note">끊기기 전 마지막 값</span> ${ok.join(' · ')}`}</div>` +
       `<div class="row kpis" style="margin-top:10px">${kpiTiles(tiles)}</div>`;
   }
   function disksHtml(h) {
     if (!h || !h.disks || !h.disks.length) return '';
-    return `<h2>저장 공간 <span class="note">많이 찬 순서 · ${HOT}% 넘으면 주의</span></h2><table class="rules"><thead><tr><th>이름</th><th>찬 정도</th><th>쓴 양</th><th>전체</th></tr></thead><tbody>${h.disks.map((d) => { const p = Math.min(100, (d.used / d.size) * 100); return `<tr><td><b>${esc(d.name)}</b></td><td><div class="stack" style="width:140px;display:inline-flex;vertical-align:middle"><i style="flex:${p};background:${p >= HOT ? C.warn : C.blue}"></i><i style="flex:${100 - p};background:var(--surface-2)"></i></div> ${pct(p)}%${p >= HOT ? ' <span class="st warning">!</span>' : ''}</td><td>${fmtBytes(d.used)}</td><td>${fmtBytes(d.size)}</td></tr>`; }).join('')}</tbody></table>`;
+    return `<h2>저장 공간 <span class="note">많이 찬 순서 · ${HOT}% 넘으면 주의</span></h2><table class="rules"><thead><tr><th>이름</th><th>찬 정도</th><th class="r">쓴 양</th><th class="r">전체</th></tr></thead><tbody>${h.disks.map((d) => { const p = Math.min(100, (d.used / d.size) * 100); return `<tr><td><b>${esc(d.name)}</b></td><td><div class="stack" style="width:140px;display:inline-flex;vertical-align:middle"><i style="flex:${p};background:${p >= HOT ? C.warn : C.blue}"></i><i style="flex:${100 - p};background:var(--surface-2)"></i></div> ${pct(p)}%${p >= HOT ? ' <span class="st warning">!</span>' : ''}</td><td class="r">${fmtBytes(d.used)}</td><td class="r">${fmtBytes(d.size)}</td></tr>`; }).join('')}</tbody></table>`;
   }
   // 장비가 스스로 보낸 알림(트랩). 아는 종류는 쉬운 말로, 모르는 종류는 온 그대로 보여 준다
   const stamp = (t) => { const d = new Date(t); return `${d.getMonth() + 1}/${d.getDate()} ${fmtTime(t)}`; };
@@ -66,12 +66,12 @@
     const downs = s.ifs.filter((f) => !f.up), busy = s.ifs.filter((f) => f.speed && Math.max(f.inBps, f.outBps) / f.speed >= 0.8);
     box.innerHTML =
       `<div class="verdict"${(s.dropped && s.dropped.length) || busy.length ? "" : " hidden"}>${s.dropped && s.dropped.length ? `<span class="st serious">! 포트 내려감</span> 켜져 있던 포트 <b>${s.dropped.map(esc).join(', ')}</b> 가 내려갔습니다. 케이블 · 상대 장비를 확인하세요.` : busy.length ? `<span class="st warning">! 거의 꽉 참</span> <b>${busy.map((f) => esc(f.name)).join(', ')}</b> 포트가 속도 한도의 80% 넘게 쓰고 있습니다.` : ""}</div>` +
-      `<div class="row kpis" style="margin-top:10px">${kpiTiles([['받는 양', bps(s.inBps), '', '모든 포트 합계'], ['보내는 양', bps(s.outBps), '', '모든 포트 합계'], ['연결된 포트', `${s.up}/${s.total}`, '개', downs.length ? `꺼진 포트 ${downs.length}개` : '모두 연결됨', s.dropped && s.dropped.length ? 'serious' : undefined], ['통신 에러', s.errs, '건', '방금 읽은 간격 동안', s.errs > 0 ? 'warning' : undefined], ['켜진 지', dur(s.uptime), '', '장비가 마지막으로 켜진 뒤']])}</div>` + healthHtml(s.health);
+      `<div class="row kpis" style="margin-top:10px">${kpiTiles([['받는 양', bps(s.inBps), '', '모든 포트 합계'], ['보내는 양', bps(s.outBps), '', '모든 포트 합계'], ['연결된 포트', `${s.up}/${s.total}`, '개', downs.length ? `꺼진 포트 ${downs.length}개` : '모두 연결됨', s.dropped && s.dropped.length ? 'serious' : undefined], ['통신 에러', s.errs, '건', '방금 읽은 간격 동안', s.errs > 0 ? 'warning' : undefined], ['켜진 지', dur(s.uptime), '', '장비가 마지막으로 켜진 뒤']])}</div>` + healthHtml(s.health, alive(D.targets.get('net:' + cur.name)));
     fill(diskEl, disksHtml(s.health));
     const max = Math.max(1, ...s.ifs.map((f) => Math.max(f.inBps, f.outBps)));
     const list = s.ifs.filter((f) => showDown || f.up).sort((a, b) => b.inBps + b.outBps - (a.inBps + a.outBps));
     $('netIfs').innerHTML = `<h2>포트 (인터페이스) <span class="note">통신량이 많은 순서 · ${esc(s.sysName || '')} ${esc(s.host || '')}</span><label class="note" style="float:right"><input type="checkbox" id="netShowDown" ${showDown ? 'checked' : ''}> 꺼진 포트도 보기</label></h2>` +
-      (list.length ? `<table class="rules"><thead><tr><th>이름</th><th>상태</th><th>속도 한도</th><th>받는 양</th><th>보내는 양</th><th>에러</th></tr></thead><tbody>${list.map((f) => `<tr><td><b>${esc(f.name)}</b></td><td>${f.up ? '<span class="st ok">✓ 연결됨</span>' : (s.dropped || []).includes(f.name) ? '<span class="st serious">! 내려감</span>' : '<span class="note">꺼짐</span>'}</td><td>${f.speed ? bps(f.speed) : '–'}</td>${[f.inBps, f.outBps].map((v) => `<td><div class="stack" style="width:110px;display:inline-flex;vertical-align:middle"><i style="flex:${(v / max) * 100};background:${C.blue}"></i><i style="flex:${100 - (v / max) * 100};background:var(--surface-2)"></i></div> ${bps(v)}${f.speed && v / f.speed >= 0.8 ? ' <span class="st warning">!</span>' : ''}</td>`).join('')}<td>${f.errs || '–'}</td></tr>`).join('')}</tbody></table>` : '<div class="empty">보여 줄 포트가 없습니다.</div>') +
+      (list.length ? `<table class="rules"><thead><tr><th>이름</th><th>상태</th><th class="r">속도 한도</th><th style="padding-left:28px">받는 양</th><th>보내는 양</th><th class="r">에러</th></tr></thead><tbody>${list.map((f) => `<tr><td><b>${esc(f.name)}</b></td><td>${f.up ? '<span class="st ok">✓ 연결됨</span>' : (s.dropped || []).includes(f.name) ? '<span class="st serious">! 내려감</span>' : '<span class="note">꺼짐</span>'}</td><td class="r">${f.speed ? bps(f.speed) : '–'}</td>${[f.inBps, f.outBps].map((v, i) => `<td${i ? '' : ' style="padding-left:28px"'}><div class="stack" style="width:110px;display:inline-flex;vertical-align:middle"><i style="flex:${(v / max) * 100};background:${C.blue}"></i><i style="flex:${100 - (v / max) * 100};background:var(--surface-2)"></i></div> ${bps(v)}${f.speed && v / f.speed >= 0.8 ? ' <span class="st warning">!</span>' : ''}</td>`).join('')}<td class="r">${f.errs || '–'}</td></tr>`).join('')}</tbody></table>` : '<div class="empty">보여 줄 포트가 없습니다.</div>') +
       `<div class="note" style="margin-top:6px">${esc(s.descr)}${s.sec ? ` · 읽는 방식: SNMP ${esc(s.sec === 'v3 authPriv' ? 'v3 (암호로 확인 + 내용 암호화)' : s.sec === 'v3 authNoPriv' ? 'v3 (암호로 확인, 내용은 암호화 안 함)' : s.sec === 'v3 noAuthNoPriv' ? 'v3 (암호 없음)' : 'v2c (암호화 없음)')}` : ''}</div>`;
     redraw();
   }

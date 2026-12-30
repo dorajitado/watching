@@ -3,7 +3,7 @@ const crypto = require('node:crypto');
 const { badName, strict, numKeys, num, cleanTx, shapeServer, shapeProcs } = require('./clean');
 
 module.exports = function createIngest(S) {
-  const { foreign, storage, servers, apps, games, txById, newServer, newApp, newGame, getOr, touch, broadcast, txPoint, ruleOf, held, checkWatches, pushEvent, setAlert, traceRoot, logs, releases, dbmon, netmon, checkCustom } = S;
+  const { foreign, storage, servers, apps, games, txById, newServer, newApp, newGame, getOr, touch, broadcast, txPoint, ruleOf, held, checkWatches, pushEvent, setAlert, traceRoot, logs, releases, dbmon, netmon, checkCustom, stats } = S;
 
   const USAGE_KIND = { server: 'server', procs: 'server', log: 'server', app: 'app', diag: 'app', profile: 'app', db: 'db', 'db-result': 'db', game: 'game', snmp: 'net' };
 
@@ -256,6 +256,7 @@ module.exports = function createIngest(S) {
           x.agent = name;
           if (skew) { x.start += skew; x.end += skew; }
           if (typeof x.trace === 'string' && x.trace.length === 32 && !traceRoot.has(x.trace)) { traceRoot.set(x.trace, x.id); if (traceRoot.size > 30000) traceRoot.delete(traceRoot.keys().next().value); }
+          stats.note(name, x); // 기능 · 외부 호출 · 부른 쪽 · 접속 IP 별 합계 (접속 IP 는 여기서 다듬는다)
           app.tx.push(x);
           storage.tx(name, x);
           txById.set(x.id, x);

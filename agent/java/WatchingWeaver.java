@@ -38,6 +38,9 @@ final class WatchingWeaver implements ClassFileTransformer {
 
   // 이름이 정해져 있는 대상: 클래스 → { 종류, 메서드 이름, 인자 부분 }
   static final Object[][] FIXED = {
+    // 서버가 서블릿을 부르는 입구. RESTEasy(JBoss 의 JAX-RS)처럼 아래의 service 를 덮어쓴 서블릿도 여기는 반드시 지난다. 안쪽 것과 겹치면 먼저 들어온 것만 센다.
+    { "javax/servlet/http/HttpServlet", Hooks.SERVLET, "service", "(Ljavax/servlet/ServletRequest;Ljavax/servlet/ServletResponse;)" },
+    { "jakarta/servlet/http/HttpServlet", Hooks.SERVLET, "service", "(Ljakarta/servlet/ServletRequest;Ljakarta/servlet/ServletResponse;)" },
     { "javax/servlet/http/HttpServlet", Hooks.SERVLET, "service", "(Ljavax/servlet/http/HttpServletRequest;Ljavax/servlet/http/HttpServletResponse;)" },
     { "jakarta/servlet/http/HttpServlet", Hooks.SERVLET, "service", "(Ljakarta/servlet/http/HttpServletRequest;Ljakarta/servlet/http/HttpServletResponse;)" },
     // JSP: 컴파일된 JSP 는 HttpServlet.service 를 덮어쓴 이 클래스로 바로 들어온다 (Tomcat · JBoss 의 Jasper)
@@ -107,6 +110,7 @@ final class WatchingWeaver implements ClassFileTransformer {
       for (Object[] f : FIXED) if (name.equals(f[0])) { if (fixed == null) fixed = new ArrayList<Object[]>(); fixed.add(f); }
       if (fixed != null) return done(name, weave(buf, name, 0, fixed.toArray(new Object[0][])));
       if (loader == null || name.startsWith("java/") || name.startsWith("jdk/") || name.startsWith("sun/") || name.startsWith("com/sun/") || name.startsWith("watching/")) return null;
+      if (mine(name, pd)) { byte[] out = weaveMethods(buf, name); if (out != null) return done(name, out); }
       if (!mentions(buf)) return null; // 대부분의 클래스는 여기서 끝난다
       ClassReader cr = new ClassReader(buf);
       if ((cr.getAccess() & Opcodes.ACC_INTERFACE) != 0) return null;
@@ -122,6 +126,167 @@ final class WatchingWeaver implements ClassFileTransformer {
     } finally {
       flag[0] = false;
     }
+  }
+
+  // =====================================================================
+  // 함수 흐름: 애플리케이션 자신의 클래스에서 함수마다 시작 · 끝을 알리는 명령을 넣는다
+  //   WATCHING_METHODS        비워 두면 내 코드를 스스로 찾는다. com.shop.*,com.shop.order.OrderService.place 처럼 직접 정할 수도 있다. 0 이면 끈다
+  //   WATCHING_METHODS_IGNORE 뺄 것 (같은 모양)
+  // =====================================================================
+  static boolean methods = true; // 함수 흐름을 재는가
+  static List<String[]> only, ignore; // { 클래스 모양, 함수 모양 }
+  static String home; // 시작 클래스의 패키지 앞부분 (com/shop/)
+  static final AtomicInteger methodCount = new AtomicInteger();
+
+  // 자동으로 찾을 때 절대 내 코드로 보지 않는 것: 프레임워크 · 라이브러리
+  static final String[] LIBS = { "org/springframework/", "org/apache/", "org/eclipse/", "org/jboss/", "org/wildfly/", "org/hibernate/", "org/slf4j/", "org/thymeleaf/", "org/aspectj/", "org/mybatis/", "org/postgresql/", "org/mariadb/",
+    "org/glassfish/", "org/yaml/", "org/h2/", "org/junit/", "org/gradle/", "ch/qos/", "com/fasterxml/", "com/google/", "com/mysql/", "com/zaxxer/", "com/oracle/", "com/microsoft/", "com/ibm/", "io/netty/", "io/undertow/", "io/micrometer/",
+    "io/opentelemetry/", "io/quarkus/", "io/smallrye/", "reactor/", "javax/", "jakarta/", "kotlin/", "kotlinx/", "scala/", "groovy/", "okhttp3/", "okio/", "net/bytebuddy/", "net/sf/cglib/" };
+
+  static List<String[]> patterns(String v) {
+    List<String[]> out = new ArrayList<String[]>();
+    for (String raw : v.split("[,;\\s]+")) {
+      String p = raw.trim();
+      if (p.isEmpty()) continue;
+      // com.shop.* → 그 패키지 전부 · com.shop.OrderService → 그 클래스 · com.shop.OrderService.place → 그 함수
+      int dot = p.lastIndexOf('.');
+      String tail = p.substring(dot + 1);
+      if (tail.equals("*") || tail.equals("**") || dot < 0) { out.add(new String[] { p.replace('.', '/'), "*" }); if (tail.startsWith("*") && dot > 0) out.add(new String[] { p.substring(0, dot).replace('.', '/'), "*" }); }
+      else if (Character.isUpperCase(tail.charAt(0))) out.add(new String[] { p.replace('.', '/'), "*" });
+      else if (dot > 0 && Character.isUpperCase(p.charAt(p.lastIndexOf('.', dot - 1) + 1))) out.add(new String[] { p.substring(0, dot).replace('.', '/'), tail });
+      else out.add(new String[] { p.replace('.', '/') + "/*", "*" }); // com.shop → 그 패키지 전부
+    }
+    return out;
+  }
+
+  static boolean like(String pattern, String v) {
+    int star = pattern.indexOf('*');
+    if (star < 0) return pattern.equals(v) || v.startsWith(pattern + "$"); // 안쪽 클래스도 함께
+    String a = pattern.substring(0, star), b = pattern.substring(pattern.lastIndexOf('*') + 1);
+    return v.length() >= a.length() + b.length() && v.startsWith(a) && v.endsWith(b);
+  }
+
+  static boolean any(List<String[]> list, String cls, String method) {
+    for (String[] p : list) if (like(p[0], cls) && (method == null || like(p[1], method))) return true;
+    return false;
+  }
+
+  // 시작 클래스로 내 코드의 패키지를 짐작한다: java -jar app.jar(명세의 Start-Class · Main-Class) 또는 java com.shop.Main
+  static String homeOf(String command) {
+    try {
+      String first = command == null ? "" : command.trim();
+      int jarAt = first.indexOf(".jar");
+      String main = null;
+      if (jarAt > 0 && (first.length() == jarAt + 4 || first.charAt(jarAt + 4) == ' ')) {
+        try (java.util.jar.JarFile jf = new java.util.jar.JarFile(first.substring(0, jarAt + 4))) {
+          java.util.jar.Manifest mf = jf.getManifest();
+          if (mf != null) { main = mf.getMainAttributes().getValue("Start-Class"); if (main == null) main = mf.getMainAttributes().getValue("Main-Class"); }
+        }
+      } else if (!first.isEmpty()) {
+        main = first.split("\\s+")[0];
+        int slash = main.lastIndexOf('/');
+        if (slash >= 0) main = main.substring(slash + 1); // java -m 모듈/클래스
+      }
+      if (main == null) return null;
+      String[] seg = main.trim().split("\\.");
+      if (seg.length < 2) return null;
+      String h = seg.length > 3 ? seg[0] + "/" + seg[1] + "/" : main.substring(0, main.lastIndexOf('.')).replace('.', '/') + "/";
+      for (String l : LIBS) if (h.startsWith(l) || l.startsWith(h)) return null;
+      return h;
+    } catch (Throwable e) {
+      return null;
+    }
+  }
+
+  // 이 클래스가 애플리케이션 자신의 코드인가
+  static boolean mine(String name, ProtectionDomain pd) {
+    if (!methods || name.indexOf("$$") >= 0 || name.indexOf("$Proxy") >= 0) return false; // 프레임워크가 실행 중에 만든 클래스
+    if (ignore != null && any(ignore, name, null) && ignoredWhole(name)) return false;
+    if (only != null) return any(only, name, null);
+    for (String l : LIBS) if (name.startsWith(l)) return false;
+    if (home != null && name.startsWith(home)) return true;
+    java.security.CodeSource cs = pd == null ? null : pd.getCodeSource();
+    if (cs == null || cs.getLocation() == null) return false;
+    String at = cs.getLocation().toString();
+    if (at.contains("/BOOT-INF/classes") || at.contains("/WEB-INF/classes")) return true;
+    return at.startsWith("file:") && at.endsWith("/"); // jar 가 아니라 폴더에서 읽힌 클래스 (target/classes 등)
+  }
+  static boolean ignoredWhole(String name) { for (String[] p : ignore) if (p[1].equals("*") && like(p[0], name)) return true; return false; }
+
+  // 값만 꺼내거나 넣는 함수(getter · setter)처럼 하는 일이 없는 함수는 재지 않는다: 부르는 것도, 되풀이하는 것도 없으면 뺀다
+  static boolean plain(String owner, String name) {
+    if (!owner.startsWith("java/lang/")) return owner.equals("java/util/Objects");
+    String c = owner.substring(10);
+    return c.equals("String") || c.equals("StringBuilder") || c.equals("Object") || c.equals("Integer") || c.equals("Long") || c.equals("Boolean") || c.equals("Double") || c.equals("Float") || c.equals("Short") || c.equals("Byte") || c.equals("Character") || c.equals("Math") || c.equals("Enum") || c.equals("Record");
+  }
+
+  static final class Info { String key; int line; boolean work; }
+
+  byte[] weaveMethods(byte[] buf, final String owner) {
+    ClassReader cr = new ClassReader(buf);
+    if ((cr.getAccess() & (Opcodes.ACC_INTERFACE | Opcodes.ACC_ANNOTATION | Opcodes.ACC_SYNTHETIC)) != 0) return null;
+    // 1) 훑어보기: 함수마다 하는 일이 있는지, 몇 번째 줄인지
+    final java.util.HashMap<String, Info> found = new java.util.HashMap<String, Info>();
+    final String[] file = { null };
+    cr.accept(new ClassVisitor(API) {
+      @Override public void visitSource(String source, String debug) { file[0] = source; }
+      @Override public MethodVisitor visitMethod(int access, final String name, final String desc, String signature, String[] exceptions) {
+        if ((access & (Opcodes.ACC_ABSTRACT | Opcodes.ACC_NATIVE | Opcodes.ACC_SYNTHETIC | Opcodes.ACC_BRIDGE)) != 0 || name.charAt(0) == '<') return null;
+        if (name.equals("hashCode") || name.equals("equals") || name.equals("toString") || name.equals("compareTo") || name.startsWith("access$") || name.equals("main") && desc.equals("([Ljava/lang/String;)V")) return null;
+        if (only != null && !any(only, owner, name) || ignore != null && any(ignore, owner, name)) return null;
+        final Info in = new Info();
+        final java.util.HashSet<Label> seen = new java.util.HashSet<Label>();
+        return new MethodVisitor(API) {
+          @Override public void visitLineNumber(int line, Label start) { if (in.line == 0) in.line = line; }
+          @Override public void visitLabel(Label l) { seen.add(l); }
+          @Override public void visitJumpInsn(int op, Label l) { if (seen.contains(l)) in.work = true; }
+          @Override public void visitMethodInsn(int op, String o, String n, String d, boolean itf) { if (!plain(o, n)) in.work = true; }
+          @Override public void visitInvokeDynamicInsn(String n, String d, jdk.internal.org.objectweb.asm.Handle b, Object... args) { if (!b.getOwner().equals("java/lang/invoke/StringConcatFactory") && !b.getOwner().equals("java/lang/runtime/ObjectMethods")) in.work = true; }
+          @Override public void visitEnd() { if (in.work) found.put(name + desc, in); }
+        };
+      }
+    }, ClassReader.SKIP_FRAMES);
+    if (found.isEmpty()) return null;
+    // 2) 고른 함수의 앞뒤에 명령을 넣는다. 함수의 이름 · 개수 · 지역 변수는 그대로다
+    final ClassWriter cw = new ClassWriter(cr, 0);
+    final int[] version = { 0 };
+    cr.accept(new ClassVisitor(API, cw) {
+      @Override public void visit(int v, int access, String name, String signature, String superName, String[] interfaces) {
+        version[0] = v & 0xffff;
+        super.visit(v, access, name, signature, superName, interfaces);
+      }
+      @Override public MethodVisitor visitMethod(int access, String name, String desc, String signature, String[] exceptions) {
+        MethodVisitor mv = super.visitMethod(access, name, desc, signature, exceptions);
+        Info in = found.get(name + desc);
+        if (in == null) return mv;
+        final int id = Hooks.method(owner.replace('/', '.'), name, file[0], in.line);
+        methodCount.incrementAndGet();
+        return new MethodVisitor(API, mv) {
+          final Label from = new Label(), to = new Label(), handler = new Label();
+          @Override public void visitCode() {
+            super.visitCode();
+            super.visitLdcInsn(Integer.valueOf(id));
+            super.visitMethodInsn(Opcodes.INVOKESTATIC, HOOKS, "mEnter", "(I)V", false);
+            super.visitLabel(from);
+          }
+          @Override public void visitInsn(int op) {
+            if (op >= Opcodes.IRETURN && op <= Opcodes.RETURN) super.visitMethodInsn(Opcodes.INVOKESTATIC, HOOKS, "mExit", "()V", false);
+            super.visitInsn(op);
+          }
+          @Override public void visitMaxs(int stack, int locals) {
+            // catch (Throwable t) { throw Hooks.mThrow(t); }  — 원래 있던 catch 들보다 뒤에 두어 함수 밖으로 나가는 예외만 받는다
+            super.visitLabel(to);
+            super.visitTryCatchBlock(from, to, handler, null);
+            super.visitLabel(handler);
+            if (version[0] >= 50) super.visitFrame(Opcodes.F_FULL, 0, new Object[0], 1, new Object[] { "java/lang/Throwable" });
+            super.visitMethodInsn(Opcodes.INVOKESTATIC, HOOKS, "mThrow", "(Ljava/lang/Throwable;)Ljava/lang/Throwable;", false);
+            super.visitInsn(Opcodes.ATHROW);
+            super.visitMaxs(Math.max(stack, 1), locals);
+          }
+        };
+      }
+    }, 0);
+    return cw.toByteArray();
   }
 
   static byte[] done(String name, byte[] out) {
@@ -280,6 +445,23 @@ final class WatchingWeaver implements ClassFileTransformer {
     }
     mv.visitMethodInsn(Opcodes.INVOKESTATIC, HOOKS, "enter", ENTER, false);
     mv.visitVarInsn(Opcodes.ASTORE, ctx);
+
+    // 요청의 입구에서만: if (Hooks.stopped(ctx)) return;  — 몰림 막기로 이미 답한 요청은 원래 메서드를 부르지 않는다
+    if ((kind == Hooks.SERVLET || kind == Hooks.EXCHANGE) && ret.getSort() == Type.VOID) {
+      Label go = new Label();
+      mv.visitVarInsn(Opcodes.ALOAD, ctx);
+      mv.visitMethodInsn(Opcodes.INVOKESTATIC, HOOKS, "stopped", "(Ljava/lang/Object;)Z", false);
+      mv.visitJumpInsn(Opcodes.IFEQ, go);
+      mv.visitInsn(Opcodes.RETURN);
+      mv.visitLabel(go);
+      if (version >= 50) {
+        Object[] locals = new Object[args.length + 2];
+        locals[0] = owner;
+        for (int i = 0; i < args.length; i++) locals[i + 1] = frameType(args[i]);
+        locals[args.length + 1] = "java/lang/Object";
+        mv.visitFrame(Opcodes.F_FULL, locals.length, locals, 0, new Object[0]);
+      }
+    }
 
     // try { 결과 = this.원래(인자들) }
     mv.visitLabel(from);

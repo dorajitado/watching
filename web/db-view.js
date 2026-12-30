@@ -80,16 +80,16 @@
     return `<div class="verdict">${lead}</div>` +
       (big
         ? `<div class="panel" style="margin-top:10px"><h2>큰 테이블 <span class="note">큰 순서로 ${Math.min(20, tables.length)}개${tables.length > 20 ? ` (모두 ${tables.length}개 이상)` : ''} · ${since} · 1분마다 갱신 (${fmtTime(st.t)} 기준)</span></h2>` +
-          '<table class="rules"><thead><tr><th>테이블</th><th>행 수 (어림)</th><th style="width:22%">크기</th><th>그중 인덱스</th><th style="width:28%">어떻게 읽나 <span class="note">전체 훑기 비율</span></th></tr></thead><tbody>' +
-          tables.slice(0, 20).map((t) => `<tr><td class="mono">${esc(t.name)}${t.dead != null && t.dead >= 1000 && t.dead > t.rows * 0.2 ? `<div class="note">지워졌지만 자리를 차지한 행 ${cnt(t.dead)}개 — 정리(VACUUM)가 밀려 있을 수 있습니다</div>` : ''}</td><td>${cnt(t.rows)}</td><td>${bar((t.size / total) * 100)}<div class="note">${fmtBytes(t.size)} · 전체의 ${((t.size / total) * 100).toFixed(0)}%</div></td><td>${fmtBytes(t.idxSize)}</td><td>${how(t)}</td></tr>`).join('') +
+          '<table class="rules"><thead><tr><th>테이블</th><th class="r">행 수 (어림)</th><th style="width:22%;padding-left:28px">크기</th><th class="r">그중 인덱스</th><th style="width:28%;padding-left:28px">어떻게 읽나 <span class="note">전체 훑기 비율</span></th></tr></thead><tbody>' +
+          tables.slice(0, 20).map((t) => `<tr><td class="mono">${esc(t.name)}${t.dead != null && t.dead >= 1000 && t.dead > t.rows * 0.2 ? `<div class="note">지워졌지만 자리를 차지한 행 ${cnt(t.dead)}개 — 정리(VACUUM)가 밀려 있을 수 있습니다</div>` : ''}</td><td class="r">${cnt(t.rows)}</td><td style="padding-left:28px">${bar((t.size / total) * 100)}<div class="note">${fmtBytes(t.size)} · 전체의 ${((t.size / total) * 100).toFixed(0)}%</div></td><td class="r">${fmtBytes(t.idxSize)}</td><td style="padding-left:28px">${how(t)}</td></tr>`).join('') +
           '</tbody></table>' +
           (noUsage ? `<div class="note" style="margin-top:8px">"어떻게 읽나"와 안 쓰는 인덱스는 이 계정으로 볼 수 없습니다. ${grant('GRANT SELECT ON performance_schema.* TO 계정;', 'GRANT pg_monitor TO 계정;')} 을 주면 보입니다.</div>` : '<div class="note" style="margin-top:8px">전체 훑기 = 조건에 맞는 인덱스가 없어 테이블을 처음부터 끝까지 읽는 것. 행이 많은 테이블에서 자주 일어나면 느려집니다. "느린 쿼리"의 실행 계획에서 어떤 문장인지 확인하세요.</div>') +
           '</div>'
         : '') +
       (unused.length
         ? '<div class="panel" style="margin-top:10px"><h2>한 번도 쓰이지 않은 인덱스 <span class="note">읽을 때는 안 쓰이는데, 쓸 때마다 같이 고쳐야 해서 느려지고 자리도 차지합니다</span></h2>' +
-          '<table class="rules"><thead><tr><th>테이블</th><th>인덱스</th><th>크기</th></tr></thead><tbody>' +
-          unused.slice(0, 30).map((x) => `<tr><td class="mono">${esc(x.table)}</td><td class="mono">${esc(x.name)}</td><td>${x.size == null ? '–' : fmtBytes(x.size)}</td></tr>`).join('') + '</tbody></table>' +
+          '<table class="rules"><thead><tr><th>테이블</th><th>인덱스</th><th class="r">크기</th></tr></thead><tbody>' +
+          unused.slice(0, 30).map((x) => `<tr><td class="mono">${esc(x.table)}</td><td class="mono">${esc(x.name)}</td><td class="r">${x.size == null ? '–' : fmtBytes(x.size)}</td></tr>`).join('') + '</tbody></table>' +
           `<div class="note" style="margin-top:8px">${since} 기준입니다. 한 달에 한 번 도는 작업에서만 쓰는 인덱스일 수 있으니, 지우기 전에 통계가 충분히 쌓였는지 확인하세요. 기본 키 · 중복 방지(UNIQUE) 인덱스는 여기서 뺐습니다.</div></div>`
         : '') +
       (st.lastError ? `<div class="note" style="margin-top:6px">마지막 수집은 실패했습니다 (위는 ${fmtTime(st.t)} 값): <span class="mono">${esc(st.lastError)}</span></div>` : '');
@@ -126,7 +126,7 @@
     const name = (x) => waitName(x.wait) || x.wait;
     return `<div class="panel" style="margin-top:12px">${head}` +
       `<div style="margin-bottom:8px"><span class="st ${lockPct >= 30 ? 'warning' : 'ok'}">${lockPct >= 30 ? '!' : '✓'}</span> 실행 중인 세션은 평균 <b>${(total / w.ticks).toFixed(total / w.ticks < 10 ? 1 : 0)}개</b>였고, 그 시간의 <b>${((top.n / total) * 100).toFixed(0)}%</b> 는 "${esc(name(top).split(' — ')[0])}" 이었습니다.${lockPct >= 30 && !isLock(top) ? ` 락 대기도 ${lockPct.toFixed(0)}% 입니다.` : ''}</div>` +
-      w.list.slice(0, 10).map((x) => `<div style="display:grid;grid-template-columns:minmax(0,1fr) 220px 56px;gap:10px;align-items:center;padding:5px 0;border-top:1px solid var(--border)"><span>${esc(name(x))}${waitName(x.wait) ? ` <span class="note mono">${esc(x.wait)}</span>` : ''}</span>${bar((x.n / total) * 100, isLock(x) ? C.crit : C.blue)}<span style="text-align:right">${((x.n / total) * 100).toFixed(0)}%</span></div>`).join('') +
+      w.list.slice(0, 10).map((x) => `<div style="display:grid;grid-template-columns:minmax(0,1fr) minmax(48px,24%) 44px;gap:10px;align-items:center;padding:5px 0;border-top:1px solid var(--border)"><span>${esc(name(x))}${waitName(x.wait) ? ` <span class="note mono">${esc(x.wait)}</span>` : ''}</span>${bar((x.n / total) * 100, isLock(x) ? C.crit : C.blue)}<span style="text-align:right">${((x.n / total) * 100).toFixed(0)}%</span></div>`).join('') +
       '<div class="note" style="margin-top:8px">쿼리가 느릴 때 "일하느라 느린지, 무언가를 기다리느라 느린지"를 가릅니다. 락 대기나 디스크 대기가 크면 쿼리 자체보다 그쪽이 원인입니다.</div></div>';
   }
 
@@ -147,13 +147,13 @@
     const recent = st.stmtSec > 0;
     return wrap(
       `<div style="margin-bottom:8px">시간을 가장 많이 쓴 문장은 <b>${cnt(top.calls)}번</b> 실행돼 모두 <b>${dur(top.totalMs)}</b> (보이는 문장 전체의 ${((top.totalMs / total) * 100).toFixed(0)}%) 를 썼습니다. 한 번은 평균 ${ms1(top.avgMs)} 입니다. <span class="note">${st.since ? day(st.since) + ' 부터' : '처음부터'} 쌓인 값 · ${fmtTime(st.t)} 기준</span></div>` +
-      '<table class="rules"><thead><tr><th></th><th>문장</th><th>실행 횟수</th><th>평균</th><th>가장 길게</th><th style="width:16%">모두 합쳐</th><th>' + (recent ? `최근 ${st.stmtSec}초` : '최근') + '</th></tr></thead><tbody>' +
+      '<table class="rules"><thead><tr><th></th><th>문장</th><th class="r">실행 횟수</th><th class="r">평균</th><th class="r">가장 길게</th><th style="width:16%;padding-left:28px">모두 합쳐</th><th class="r">' + (recent ? `최근 ${st.stmtSec}초` : '최근') + '</th></tr></thead><tbody>' +
       list.slice(0, 30).map((q, i) => {
         const open = openStmt === i;
         return `<tr class="dbStmt" data-i="${i}" style="cursor:pointer"><td><b>${i + 1}</b></td><td class="mono" style="max-width:520px;${open ? 'white-space:pre-wrap;word-break:break-all' : 'overflow:hidden;text-overflow:ellipsis;white-space:nowrap'}" title="${open ? '' : esc(q.sql)}">${esc(q.sql)}` +
           `${q.noIndex ? `<div class="note" style="white-space:normal"><span class="st warning">! 인덱스 없이 ${cnt(q.noIndex)}번</span>${q.examined != null && q.calls ? ` · 한 번에 평균 ${cnt(q.examined / q.calls)}행을 살펴봄` : ''}</div>` : ''}</td>` +
-          `<td>${cnt(q.calls)}</td><td><b>${ms1(q.avgMs)}</b></td><td>${ms1(q.maxMs)}</td><td>${bar((q.totalMs / total) * 100)}<div class="note">${dur(q.totalMs)} · ${((q.totalMs / total) * 100).toFixed(0)}%</div></td>` +
-          `<td>${q.dCalls == null ? '<span class="note">–</span>' : q.dCalls ? `${cnt(q.dCalls)}번<div class="note">${dur(q.dMs || 0)}</div>` : '<span class="note">0번</span>'}</td></tr>`;
+          `<td class="r">${cnt(q.calls)}</td><td class="r"><b>${ms1(q.avgMs)}</b></td><td class="r">${ms1(q.maxMs)}</td><td style="padding-left:28px">${bar((q.totalMs / total) * 100)}<div class="note">${dur(q.totalMs)} · ${((q.totalMs / total) * 100).toFixed(0)}%</div></td>` +
+          `<td class="r">${q.dCalls == null ? '<span class="note">–</span>' : q.dCalls ? `${cnt(q.dCalls)}번<div class="note">${dur(q.dMs || 0)}</div>` : '<span class="note">0번</span>'}</td></tr>`;
       }).join('') + '</tbody></table>' +
       '<div class="note" style="margin-top:8px">평균은 짧아도 실행 횟수가 아주 많으면 DB 시간을 가장 많이 씁니다. 그런 문장은 호출 횟수를 줄이는 것(묶어서 한 번에 · 캐시)이 효과적입니다. 줄을 누르면 문장 전체가 보입니다. 모니터링이 DB 상태를 보려고 던진 조회는 뺐습니다.</div>');
   }
@@ -182,6 +182,7 @@
     if (!el.firstChild) dashSkeleton(el);
     const s = R.last;
     const lead = el.querySelector('.dbLead');
+    lead.style.display = '';
     if (!s) { lead.innerHTML = 'DB 에이전트의 첫 데이터를 기다리는 중입니다.'; return; }
     el.querySelector('.dbRepl').innerHTML = replHtml();
     el.querySelector('.dbTables').innerHTML = tablesHtml();
@@ -203,7 +204,9 @@
       ? `<span class="st critical">✕ 멈춤</span> DB 에이전트가 ${fmtTime(s.t)} 이후로 데이터를 보내지 않습니다. 아래는 그때 값입니다.`
       : s.down
         ? `<span class="st critical">✕ 접속 불가</span> DB 에이전트가 DB 에 접속하지 못하고 있습니다 — <span class="mono">${esc(s.down)}</span>`
-        : bad.length ? `<span class="st warning">! 확인 필요</span> ${bad.join('<br>')}` : `<span class="st ok">✓ 정상</span> 접속 ${m.conn}개(한도 ${m.maxConn}), 실행 중인 쿼리 ${active.length}개, ${blind ? '락 대기는 권한이 없어 확인하지 못했습니다 ("세션 · 락" 참고)' : '락 대기 없음'}.`;
+        : bad.join('<br>');
+    // 맨 위 한 줄 요약과 같은 말은 되풀이하지 않는다: 덧붙일 말이 있을 때만 보인다
+    lead.style.display = lead.innerHTML ? '' : 'none';
     const rate = isMy() ? m.qps : m.tps;
     el.querySelector('.dbKpis').innerHTML = s.down ? '' : kpiTiles([
       ['접속 수', m.conn, `/ ${m.maxConn}`, `한도의 ${pct.toFixed(0)}% · 쉬는 접속 ${ss.filter((x) => x.state === 'idle').length}개`, over(pct, 90)],
@@ -229,23 +232,102 @@
   }
 
   // ---------- 세션 · 락 ----------
+  // ---------- 지난 시점 다시 보기 ----------
+  let P = null; // { name, from, to, rows, s, busy } 지난 시점을 보는 중이면
+  const modeBar = () => `<div class="stbar" style="margin-bottom:10px"><span class="seg" role="group" aria-label="언제의 세션을 볼까">${[['now', '지금'], ['past', '지난 시점']].map(([k, n]) => `<button type="button" data-dbwhen="${k}" aria-pressed="${(k === 'past') === !!P}">${n}</button>`).join('')}</span>${P ? '' : '<span class="note">문제가 있던 때의 세션과 락을 다시 볼 수 있습니다.</span>'}</div>`;
+  async function enterPast() {
+    const name = cur.name, to = FIXED ? FIXED.to : Date.now(), from = FIXED ? FIXED.from : to - (RANGE || 3600000);
+    P = { name, from, to, rows: [], s: null, busy: true };
+    renderSessions();
+    const r = await fetch(`/api/db/${encodeURIComponent(name)}?from=${from}&to=${to}`).then((x) => (x.ok ? x.json() : null)).catch(() => null);
+    if (!P || P.name !== name || P.from !== from) return;
+    P.rows = r ? r.rows : [];
+    await jump({ from, to }); // 처음에는 이 기간에서 가장 심했던 때를 보여 준다
+  }
+  let asked = 0;
+  async function jump(q) {
+    const p = P, no = ++asked;
+    const s = await fetch(`/api/db/${encodeURIComponent(p.name)}/snap?${new URLSearchParams(q)}`).then((x) => (x.ok ? x.json() : null)).catch(() => null);
+    if (P !== p || no !== asked) return;
+    p.busy = false;
+    p.s = s && 't' in s ? s : { old: true };
+    renderPast();
+  }
+  // 락 대기가 이어진 구간들
+  function lockSpans() {
+    const step = P.rows.length > 1 ? Math.min(...P.rows.slice(1).map((r, i) => r.t - P.rows[i].t)) : 5000, out = [];
+    for (const r of P.rows) {
+      if (!r.waiting) continue;
+      const l = out.at(-1);
+      if (l && r.t - l.to <= step * 1.5) { l.to = r.t + step; l.max = Math.max(l.max, r.waiting); } else out.push({ from: r.t, to: r.t + step, max: r.waiting });
+    }
+    return { step, out };
+  }
+  const clock = (t) => (P.to - P.from > 86400000 ? day(t).split(' ')[0] + ' ' : '') + fmtTime(t);
+  function renderPast() { // 시간 막대는 그대로 두고 아래만 바꾼다 (끌던 손잡이가 끊기지 않게)
+    const el = box('sessions');
+    if (!el || !P) return;
+    const s = P.s;
+    if (!el.querySelector('.dbTime')) {
+      const { step, out } = lockSpans(), top = Math.max(1, ...P.rows.map((r) => r.active || 0)), span = P.to - P.from;
+      const bars = P.rows.map((r) => `<i style="left:${((r.t - P.from) / span) * 100}%;width:max(2px, ${(step / span) * 100}%)"><b style="height:${((r.waiting || 0) / top) * 100}%;background:${C.crit}"></b><b style="height:${(Math.max(0, (r.active || 0) - (r.waiting || 0)) / top) * 100}%;background:${C.blue}"></b></i>`).join('');
+      el.innerHTML = modeBar() + (s && s.old ? '<div class="empty">수집 서버를 새 버전으로 다시 켜면 그때부터의 세션이 남습니다.</div>' : P.busy ? '<div class="empty">불러오는 중…</div>' : !P.rows.length ? '<div class="empty">이 기간에는 DB 에이전트의 기록이 없습니다. 위쪽에서 다른 기간을 골라 보세요.</div>' :
+        `<div class="panel dbTime"><h2>언제를 볼까요 <span class="note">막대가 높을수록 일하는 세션이 많았던 때 · 가장 높은 막대 ${top}개</span></h2>
+          <div class="dbBars" aria-hidden="true">${bars}<u class="dbAt"></u></div><input type="range" class="dbSlide" min="${P.from}" max="${P.to}" step="1000" aria-label="볼 시각">
+          <div class="note" style="display:flex;justify-content:space-between"><span>${clock(P.from)}</span><span>${clock(P.to)}</span></div>
+          <div class="legend"><span><i class="sw" style="background:${C.blue}"></i>실행 중</span><span><i class="sw" style="background:${C.crit}"></i>락 대기</span></div>
+          <div class="stbar" style="margin-top:10px"><button class="chip" type="button" data-dbstep="prev">◀ 5초 전</button><b class="dbWhen mono"></b><button class="chip" type="button" data-dbstep="next">5초 뒤 ▶</button>${out.length ? '' : '<span class="note">이 기간에는 락 대기가 없었습니다.</span>'}</div>
+          ${out.length ? `<div class="stbar" style="margin-top:8px"><span class="note">락 대기가 있던 때</span>${out.slice(-8).map((o) => `<button class="chip" type="button" data-dbspan="${o.from}-${o.to}">${clock(o.from)} · 최대 ${o.max}개</button>`).join('')}${out.length > 8 ? `<span class="note">이 밖에 ${out.length - 8}번 더</span>` : ''}</div>` : ''}</div><div class="dbThen" style="margin-top:10px"></div>`);
+      if (!el.querySelector('.dbTime')) return;
+    }
+    if (!s || !s.t) return;
+    el.querySelector('.dbWhen').textContent = clock(s.t);
+    el.querySelector('.dbAt').style.left = `${Math.min(100, Math.max(0, ((s.t - P.from) / (P.to - P.from)) * 100))}%`;
+    const sl = el.querySelector('.dbSlide');
+    if (document.activeElement !== sl || !P.drag) sl.value = s.t;
+    sl.setAttribute('aria-valuetext', clock(s.t));
+    el.querySelector('[data-dbstep=prev]').disabled = !s.prev; el.querySelector('[data-dbstep=next]').disabled = !s.next;
+    el.querySelector('.dbThen').innerHTML = s.down ? '<div class="verdict">이때는 DB 에 접속하지 못했습니다.</div>'
+      : s.lost ? `<div class="verdict">이때 실행 중 ${s.active}개 · 락 대기 ${s.waiting}개였습니다. 누가 무엇을 하고 있었는지는 남아 있지 않습니다. 세션의 내용은 이 기능이 들어간 버전으로 수집 서버를 켠 뒤부터, 최근 3일치만 남깁니다.</div>`
+      : !s.sessions.length ? '<div class="verdict"><span class="st ok">✓ 한가했습니다</span> 이때는 일하던 세션이 없었습니다.</div>'
+      : sessionsHtml({ ...((R && R.last) || {}), sessions: s.sessions, idle: s.idle, more: s.more }, s.t);
+  }
+  let sliding;
+  document.addEventListener('input', (e) => { if (!P || !e.target.matches('.dbSlide')) return; P.drag = true; clearTimeout(sliding); const at = e.target.value; sliding = setTimeout(() => { if (P) jump({ at }); }, 60); });
+  document.addEventListener('change', (e) => { if (P && e.target.matches('.dbSlide')) P.drag = false; });
+  document.addEventListener('click', (e) => {
+    const w = e.target.closest('[data-dbwhen]'), st = e.target.closest('[data-dbstep]'), sp = e.target.closest('[data-dbspan]');
+    if (w) { if (w.dataset.dbwhen === 'past') enterPast(); else { P = null; renderSessions(); load(); } }
+    else if (st && P && P.s) jump({ at: P.s[st.dataset.dbstep] });
+    else if (sp && P) { const [from, to] = sp.dataset.dbspan.split('-'); jump({ from, to }); }
+  });
+
   function renderSessions() {
     const el = box('sessions');
     if (!el) return;
+    if (P && (P.name !== cur.name || (!FIXED && RANGE && P.to - P.from !== RANGE) || (FIXED && P.from !== FIXED.from))) { if (P.name !== cur.name) P = null; else return void enterPast(); }
+    if (P) { if (P.busy) { el.innerHTML = ''; renderPast(); } return; }
     const s = R.last;
-    if (!s || s.down) { el.innerHTML = `<div class="verdict">${s ? 'DB 에 접속하지 못해 세션을 볼 수 없습니다.' : 'DB 에이전트의 첫 데이터를 기다리는 중입니다.'}</div>`; return; }
+    if (!s || s.down) { el.innerHTML = modeBar() + `<div class="verdict">${s ? 'DB 에 접속하지 못해 지금 세션을 볼 수 없습니다.' : 'DB 에이전트의 첫 데이터를 기다리는 중입니다.'}</div>`; return; }
+    el.innerHTML = modeBar() + sessionsHtml(s, 0) + waitsHtml();
+  }
+  // 세션과 락 한 벌. then: 지난 시점이면 그 시각 (끊기 단추를 빼고, 말을 지난 일로 바꾼다)
+  function sessionsHtml(s, then) {
     const ss = s.sessions || [];
     const byId = new Map(ss.map((x) => [x.id, x]));
     const waiting = ss.filter((x) => x.blockedBy.length);
     // 락 나무: 아무도 기다리지 않으면서 남을 막고 있는 세션이 뿌리
     const blockers = [...new Set(waiting.flatMap((x) => x.blockedBy))];
     const roots = blockers.filter((id) => !(byId.get(id) || { blockedBy: [] }).blockedBy.length);
-    const canKill = admin() && s.control;
+    // 여러 세션을 한꺼번에 기다리면(줄 서서 기다리는 락) 가장 안쪽 것 아래에 한 번만 그린다
+    const depthOf = (id, path = []) => { const x = byId.get(id); return !x || path.includes(id) || !x.blockedBy.length ? 0 : 1 + Math.max(...x.blockedBy.map((b) => depthOf(b, [...path, id]))); };
+    const parent = new Map(waiting.map((x) => [x.id, x.blockedBy.length === 1 ? x.blockedBy[0] : [...x.blockedBy].map((b) => [b, depthOf(b)]).sort((a, b) => b[1] - a[1])[0][0]]));
+    const canKill = admin() && s.control && !then;
     const kill = (x) => (canKill ? ` <button class="chip" data-kill="cancel" data-pid="${x.id}" title="지금 도는 쿼리만 멈춥니다. 접속은 유지됩니다.">쿼리 취소</button> <button class="chip" data-kill="terminate" data-pid="${x.id}" title="접속 자체를 끊습니다. 열려 있던 트랜잭션은 되돌려집니다.">세션 끊기</button>` : '');
     const line = (x, depth, seen) => {
       if (!x) return '';
       const st = STATE[x.state] || STATE.idle;
-      const kids = seen.has(x.id) ? [] : waiting.filter((w) => w.blockedBy.includes(x.id));
+      const kids = seen.has(x.id) ? [] : waiting.filter((w) => parent.get(w.id) === x.id && !seen.has(w.id));
       seen.add(x.id);
       return `<div style="margin-left:${depth * 26}px;padding:7px 10px;border:1px solid var(--border);border-left:3px solid ${depth ? C.warn : C.crit};border-radius:6px;margin-top:6px">` +
         `<div>${depth ? '<span class="note">↳ 기다리는 중</span> ' : '<b>막고 있는 세션</b> '}<span class="st ${st[0]}">${st[1]}</span> <b class="mono">#${x.id}</b> <span class="note">${esc(x.user)}@${esc(x.client)}${x.app ? ' · ' + esc(x.app) : ''} · ${x.state === 'idle-tx' ? `트랜잭션을 연 지 ${fmtMs(x.xactMs)}` : `${fmtMs(x.runMs)} 째`}</span>${kill(x)}</div>` +
@@ -256,24 +338,24 @@
       (limited('locks') ? `<div class="verdict" style="margin-top:8px"><span class="st warning">! 락 관계를 볼 수 없음</span> DB 에이전트의 계정에 권한이 없어, 누가 누구를 막고 있는지 알 수 없습니다. <span class="mono">GRANT SELECT ON performance_schema.* TO 계정;</span> 을 주면 보입니다.</div>` : '') +
       (limited('process') ? `<div class="verdict" style="margin-top:8px"><span class="st warning">! 일부만 보임</span> DB 에이전트의 계정으로는 ${isMy() ? '같은 계정의 세션만 보이고, 열어 둔 트랜잭션도 알 수 없습니다' : '다른 사용자의 쿼리가 보이지 않습니다'}. <span class="mono">${who}</span> 을 주면 모두 보입니다.</div>` : '');
     const tree = roots.length
-      ? `<div class="verdict"><span class="st critical">✕ 락 대기</span> <b>${waiting.length}개</b> 세션이 <b>${roots.length}개</b> 세션 때문에 멈춰 있습니다. 맨 위의 "막고 있는 세션"이 끝나거나 취소되면 아래가 풀립니다.</div>` + roots.map((id) => line(byId.get(id) || { id, user: '?', client: '?', app: '', state: 'idle', runMs: 0, xactMs: 0, sql: '(다른 데이터베이스의 세션)', blockedBy: [] }, 0, new Set())).join('')
-      : limited('locks') ? '' : '<div class="verdict"><span class="st ok">✓ 락 대기 없음</span> 서로 막고 있는 세션이 없습니다.</div>';
+      ? `<div class="verdict"><span class="st critical">✕ 락 대기</span> <b>${waiting.length}개</b> 세션이 <b>${roots.length}개</b> 세션 때문에 멈춰 ${then ? '있었습니다. 맨 위가 막고 있던 세션입니다.' : '있습니다. 맨 위의 "막고 있는 세션"이 끝나거나 취소되면 아래가 풀립니다.'}</div>` + roots.map((id) => line(byId.get(id) || { id, user: '?', client: '?', app: '', state: 'idle', runMs: 0, xactMs: 0, sql: '(다른 데이터베이스의 세션)', blockedBy: [] }, 0, new Set())).join('')
+      : limited('locks') ? '' : `<div class="verdict"><span class="st ok">✓ 락 대기 없음</span> 서로 막고 ${then ? '있던' : '있는'} 세션이 ${then ? '없었습니다' : '없습니다'}.</div>`;
     const order = { lock: 0, active: 1, 'idle-tx': 2, idle: 3 };
     const list = [...ss].sort((a, b) => order[a.state] - order[b.state] || b.runMs - a.runMs || b.xactMs - a.xactMs);
     const count = (k) => ss.filter((x) => x.state === k).length;
-    el.innerHTML = tree + perms +
-      `<div class="panel" style="margin-top:12px"><h2>지금 붙어 있는 세션 <span class="note">${ss.length}개 — 실행 중 ${count('active')} · 락 대기 ${count('lock')} · 트랜잭션 열어 둠 ${count('idle-tx')} · 쉬는 중 ${count('idle')} · 5초마다 갱신</span></h2>` +
+    return tree + (then ? '' : perms) +
+      `<div class="panel" style="margin-top:12px"><h2>${then ? `${fmtTime(then)} 에 일하던 세션` : '지금 붙어 있는 세션'} <span class="note">${ss.length}개 — 실행 중 ${count('active')} · 락 대기 ${count('lock')} · 트랜잭션 열어 둠 ${count('idle-tx')} · 쉬는 중 ${then ? s.idle : count('idle')}${then ? (s.more ? ` · 이 밖에 ${s.more}개 더` : '') : ' · 5초마다 갱신'}</span></h2>` +
       (list.length
-        ? '<table class="rules"><thead><tr><th>상태</th><th>번호</th><th>누가 · 어디서</th><th>걸린 시간</th><th>쿼리</th><th></th></tr></thead><tbody>' +
+        ? '<div class="mstack"><table class="rules"><thead><tr><th>상태</th><th>번호</th><th>누가 · 어디서</th><th>걸린 시간</th><th>쿼리</th><th></th></tr></thead><tbody>' +
           list.map((x) => {
             const st = STATE[x.state] || STATE.idle;
             return `<tr><td><span class="st ${st[0]}">${st[1]}</span></td><td class="mono">#${x.id}</td><td>${esc(x.user)}<div class="note">${esc(x.client)}${x.app ? ' · ' + esc(x.app) : ''}</div></td>` +
-              `<td>${x.state === 'idle' ? '–' : x.state === 'idle-tx' ? fmtMs(x.xactMs) : fmtMs(x.runMs)}${x.wait && x.state !== 'idle' ? `<div class="note">${esc(x.wait)}</div>` : ''}</td>` +
-              `<td class="mono" style="max-width:520px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="${esc(x.sql)}">${esc(x.sql || '')}</td><td style="white-space:nowrap">${x.state === 'idle' ? '' : kill(x)}</td></tr>`;
-          }).join('') + '</tbody></table>'
+              `<td class="end">${x.state === 'idle' ? '–' : x.state === 'idle-tx' ? fmtMs(x.xactMs) : fmtMs(x.runMs)}${x.wait && x.state !== 'idle' ? `<div class="note">${esc(x.wait)}</div>` : ''}</td>` +
+              `<td class="mono full dbSql" title="${esc(x.sql)}">${esc(x.sql || '')}</td><td style="white-space:nowrap">${x.state === 'idle' ? '' : kill(x)}</td></tr>`;
+          }).join('') + '</tbody></table></div>'
         : '<div class="empty">다른 세션이 없습니다.</div>') +
-      (admin() ? (s.control ? '' : '<div class="note" style="margin-top:8px">쿼리 취소 · 세션 끊기는 DB 에이전트 설정(WATCHING_DB_CONTROL=0)으로 막혀 있습니다.</div>') : '<div class="note" style="margin-top:8px">보기 전용 계정은 쿼리를 취소하거나 세션을 끊을 수 없습니다.</div>') +
-      `<div class="dbMsg note" style="margin-top:8px">${killMsg && Date.now() - killMsg.t < 30000 ? killMsg.html : ''}</div></div>` + waitsHtml();
+      (then ? '</div>' : (admin() ? (s.control ? '' : '<div class="note" style="margin-top:8px">쿼리 취소 · 세션 끊기는 DB 에이전트 설정(WATCHING_DB_CONTROL=0)으로 막혀 있습니다.</div>') : '<div class="note" style="margin-top:8px">보기 전용 계정은 쿼리를 취소하거나 세션을 끊을 수 없습니다.</div>') +
+      `<div class="dbMsg note" style="margin-top:8px">${killMsg && Date.now() - killMsg.t < 30000 ? killMsg.html : ''}</div></div>`);
   }
 
   // ---------- 느린 쿼리 ----------
@@ -310,7 +392,7 @@
             const open = openSql === q.shape;
             const p = plans.get(q.sample);
             return `<div class="dbSlow" data-i="${i}" style="padding:8px 0;border-top:1px solid var(--border);cursor:pointer">` +
-              `<div style="display:grid;grid-template-columns:28px minmax(0,1fr) 200px;gap:10px;align-items:center"><b>${i + 1}</b><span class="mono" style="${open ? 'white-space:pre-wrap;word-break:break-all' : 'overflow:hidden;text-overflow:ellipsis;white-space:nowrap'}">${esc(open ? q.sample : q.shape)}</span>` +
+              `<div style="display:grid;grid-template-columns:28px minmax(0,1fr) minmax(48px,22%);gap:10px;align-items:center"><b>${i + 1}</b><span class="mono" style="${open ? 'white-space:pre-wrap;word-break:break-all' : 'overflow:hidden;text-overflow:ellipsis;white-space:nowrap'}">${esc(open ? q.sample : q.shape)}</span>` +
               `<span><div class="stack"><i style="flex:${Math.max(1, (q.total / total) * 100)};background:${C.blue}"></i><i style="flex:${Math.max(0, 100 - (q.total / total) * 100)};background:var(--surface-2)"></i></div></span></div>` +
               `<div class="note" style="margin-left:38px">${q.n}번 · 평균 <b>${fmtMs(q.avg)}</b> · 가장 길게 ${fmtMs(q.max)} · 모두 합쳐 ${fmtMs(q.total)} (${((q.total / total) * 100).toFixed(0)}%)${q.locked ? ` · <span class="st warning">락 대기 포함 ${q.locked}번</span>` : ''} · 마지막 ${fmtStamp(q.last)}</div>` +
               (open ? `<div style="margin-left:38px;margin-top:8px"><button class="chip" data-explain="${i}" ${p && p.status === 'wait' ? 'disabled' : ''}>실행 계획 보기</button> <span class="note">왜 느린지 — 인덱스를 타는지, 전체를 훑는지 확인합니다${admin() ? '' : ' (관리자만 실행할 수 있습니다)'}</span>${planHtml(p)}</div>` : '') + '</div>';

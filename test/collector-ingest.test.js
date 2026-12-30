@@ -227,7 +227,7 @@ test('애플리케이션 연결 스크립트: 주소를 채워 주고, 키는 �
     const far = await c.req('GET', f, { headers: { 'x-forwarded-for': '203.0.113.9', 'x-watching-key': 'wrong' } });
     assert.equal(far.status, 401, f + ' 틀린 키');
   }
-  for (const f of ['auto.js', 'tracer.js', 'watching-agent.jar', 'python/watching_agent.py', 'python/watching_run.py', 'python/sitecustomize.py']) assert.equal((await c.req('GET', '/install/' + f)).status, 200, f + ' 는 연결 스크립트가 받아 가는 파일이다');
+  for (const f of ['auto.js', 'tracer.js', 'methods.js', 'vendor/acorn.js', 'watching-agent.jar', 'python/watching_agent.py', 'python/watching_run.py', 'python/sitecustomize.py']) assert.equal((await c.req('GET', '/install/' + f)).status, 200, f + ' 는 연결 스크립트가 받아 가는 파일이다');
 });
 
 test('거부한 데이터: 등록 화면이 "왜 안 나타나는지" 알려 줄 수 있게 남기고, 관리자에게만 보인다', async () => {

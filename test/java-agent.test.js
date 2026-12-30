@@ -112,3 +112,20 @@ test('수집 서버가 꺼져 있던 동안의 요청 기록을 모아 두었다
     s.closeAllConnections(); if (s.listening) await new Promise((r) => s.close(r));
   }
 });
+
+test('JBoss 처럼 켜지는 프로그램: 로그 관리자를 가로채지 않고, 훅 패키지를 모듈 로더에 알리고, 그 뒤에 데이터를 보낸다', { skip: !hasJdk && 'JDK 가 없습니다' }, async () => {
+  const c = spawnSync('javac', ['-encoding', 'UTF-8', '-d', out, path.join(SRC, 'JbossLike.java')], { encoding: 'utf8' });
+  assert.equal(c.status, 0, c.stderr);
+  let text = '';
+  const p = spawn('java', ['-javaagent:' + path.join(ROOT, 'agent', 'java', 'watching-agent.jar'), '-Dwatching.url=' + fake.url, '-Dwatching.app=jboss-like', '-Djboss.modules.system.pkgs=org.jboss.byteman', '-cp', out, 'JbossLike']);
+  p.stdout.on('data', (d) => (text += d)); p.stderr.on('data', (d) => (text += d));
+  try {
+    assert.ok(await until(() => text.includes('READY'), 20000), text);
+    assert.match(text, /MANAGER JbossLike\$Mine/, text);
+    assert.match(text, /PKGS org\.jboss\.byteman,watching\.rt/, text);
+    assert.ok(await until(() => fake.got.some((m) => m.agent === 'jboss-like'), 15000), '로그 관리자가 자리 잡은 뒤에는 데이터를 보낸다: ' + text);
+  } finally {
+    p.kill();
+    await new Promise((r) => p.once('exit', r));
+  }
+});

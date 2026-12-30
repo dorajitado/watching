@@ -61,7 +61,9 @@
   // 안내 글의 빈칸 중 이미 아는 것은 채워 준다
   function filled(code) {
     const p = project || {};
-    const url = window.collectorAddr ? window.collectorAddr() : '', host = (/^https?:\/\/([^/:]+)/.exec(url) || ['', ''])[1];
+    const url = window.collectorAddr ? window.collectorAddr() : '', name = (/^https?:\/\/([^/:]+)/.exec(url) || ['', ''])[1];
+    // Nginx 의 allow 처럼 IP 만 받는 설정이 있다. 이름(localhost 등)을 넣어 주면 그 프로그램이 켜지지 않는다
+    const host = /^\d+(\.\d+){3}$/.test(name) ? name : /(^|\.)localhost$/.test(name) ? '127.0.0.1' : '';
     return code.replaceAll('<프로젝트 키>', p.key || '<프로젝트 키>').replaceAll('<수집 서버 주소>', url || '<수집 서버 주소>').replaceAll('<수집 서버 IP>', host || '<수집 서버 IP>');
   }
   const freeName = (base) => { const b = base.toLowerCase().replace(/[^a-z0-9가-힣]+/g, '-').replace(/^-|-$/g, '') || 'target'; for (let i = 1; ; i++) if (!D.targets.has(`mw:${b}-${i}`)) return `${b}-${i}`; };

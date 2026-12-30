@@ -3,8 +3,11 @@
 // 그 밖에 대기 이벤트 요약(최근 10분, 메모리), 복제 상태, 테이블 · 인덱스 · 문장 통계(가장 최근 것 한 벌만 저장)를 받는다.
 // 에이전트가 보낸 값은 믿지 않는다: 숫자는 숫자로, 글자는 길이를 자르고, 목록은 개수를 제한한다.
 const crypto = require('node:crypto');
+const zlib = require('node:zlib');
 
 const KEEP_MS = 7 * 24 * 3600 * 1000;
+const SNAP_MS = (Number(process.env.WATCHING_DB_SNAP_DAYS) || 3) * 24 * 3600 * 1000; // 세션 상황을 남겨 두는 기간
+const SNAP_MAX = 100; // 한 번에 남기는 세션 수
 
 module.exports = function createDbmon({ storage, touch, broadcast, setAlert, held, pushEvent, checkCustom }) {
   const db = storage.db;
@@ -14,11 +17,22 @@ module.exports = function createDbmon({ storage, touch, broadcast, setAlert, hel
     CREATE TABLE IF NOT EXISTS db_slow (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT, t REAL, ms REAL, shape TEXT, sql TEXT, usr TEXT, app TEXT, client TEXT, lock REAL);
     CREATE INDEX IF NOT EXISTS db_slow_i ON db_slow (name, t);
     CREATE TABLE IF NOT EXISTS db_stats (name TEXT PRIMARY KEY, t REAL, body TEXT);
+    CREATE TABLE IF NOT EXISTS db_snaps (name TEXT, t REAL, body BLOB, PRIMARY KEY (name, t)) WITHOUT ROWID;
   `);
   const putStats = db.prepare('INSERT INTO db_stats (name, t, body) VALUES (?, ?, ?) ON CONFLICT(name) DO UPDATE SET t = excluded.t, body = excluded.body');
   const getStats = db.prepare('SELECT body FROM db_stats WHERE name = ?');
   const insSample = db.prepare('INSERT INTO db_samples VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)');
   const insSlow = db.prepare('INSERT INTO db_slow (name, t, ms, shape, sql, usr, app, client, lock) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)');
+  const insSnap = db.prepare('INSERT OR REPLACE INTO db_snaps VALUES (?, ?, ?)');
+  const RANK = { lock: 0, 'idle-tx': 1, active: 2 };
+  // 그 순간의 세션 상황을 남긴다 (나중에 "그때 무엇이 막고 있었나"를 보려고). 쉬는 세션은 수만 세고, 일하는 세션이 없으면 남기지 않는다
+  function keepSnap(name, s) {
+    const busy = s.sessions.filter((x) => x.state !== 'idle');
+    if (!busy.length) return;
+    const blocks = new Set(busy.flatMap((x) => x.blockedBy)); // 남을 막고 있는 세션은 빠지면 안 된다
+    const ss = busy.sort((a, b) => blocks.has(b.id) - blocks.has(a.id) || RANK[a.state] - RANK[b.state] || b.runMs - a.runMs).slice(0, SNAP_MAX).map((x) => ({ ...x, sql: x.sql.slice(0, 500) }));
+    insSnap.run(name, s.t, zlib.deflateRawSync(JSON.stringify({ ss, idle: s.sessions.length - busy.length, more: busy.length - ss.length })));
+  }
   // 값만 다른 같은 문장을 하나로 묶는다
   const shape = (sql) => String(sql).replace(/'(?:[^'\\]|\\.|'')*'/g, '?').replace(/\b\d+(\.\d+)?\b/g, '?').replace(/\(\s*\?(\s*,\s*\?)+\s*\)/g, '(?)').replace(/\s+/g, ' ').trim().slice(0, 600);
 
@@ -105,6 +119,7 @@ module.exports = function createDbmon({ storage, touch, broadcast, setAlert, hel
       if (!q || !q.sql) continue;
       insSlow.run(name, Number(q.t) || now, Number(q.ms) || 0, shape(q.sql), String(q.sql).slice(0, 1500), String(q.user || '').slice(0, 60), String(q.app || '').slice(0, 80), String(q.client || '').slice(0, 80), q.lock ? 1 : 0);
     }
+    if (!s.down) keepSnap(name, s);
     broadcast('db', sum);
     // 알림: 접속 불가, 접속 수가 한도에 가까움, 락 대기가 이어짐
     const tg = { kind: 'db', name };
@@ -173,6 +188,19 @@ module.exports = function createDbmon({ storage, touch, broadcast, setAlert, hel
     const waits = { from: log.length ? log[0].t : 0, ticks, list: [...agg].map(([wait, n]) => ({ wait, n })).sort((a, b) => b.n - a.n).slice(0, 15) };
     return { info: s ? { engine: s.engine, version: s.version, dbname: s.dbname, control: s.control, slowMs: s.slowMs } : null, last: s || null, rows, slow, recent, waits, stats: statsOf(name) };
   }
+  // 과거 한 시점의 세션 상황. from · to 를 주면 그 사이에서 가장 심했던 때(락 대기 → 실행 중이 많은 순), at 을 주면 그때와 가장 가까운 때
+  function snap(name, { at, from, to }) {
+    const cols = 't, conn, active, waiting, idle_tx AS idleTx, down';
+    const row = at ? [db.prepare(`SELECT ${cols} FROM db_samples WHERE name = ? AND t <= ? ORDER BY t DESC LIMIT 1`).get(name, at), db.prepare(`SELECT ${cols} FROM db_samples WHERE name = ? AND t > ? ORDER BY t LIMIT 1`).get(name, at)].filter(Boolean).sort((a, b) => Math.abs(a.t - at) - Math.abs(b.t - at))[0]
+      : db.prepare(`SELECT ${cols} FROM db_samples WHERE name = ? AND t BETWEEN ? AND ? ORDER BY waiting DESC, active DESC, t LIMIT 1`).get(name, from, to);
+    if (!row) return { t: 0 };
+    const b = db.prepare('SELECT body FROM db_snaps WHERE name = ? AND t = ?').get(name, row.t);
+    let body = null;
+    try { if (b) body = JSON.parse(zlib.inflateRawSync(Buffer.from(b.body), { maxOutputLength: 5e6 }).toString()); } catch { /* 깨진 줄은 없는 것으로 */ }
+    const beside = (op, dir) => (db.prepare(`SELECT t FROM db_samples WHERE name = ? AND t ${op} ? ORDER BY t ${dir} LIMIT 1`).get(name, row.t) || {}).t || 0;
+    const busy = (row.active || 0) + (row.idleTx || 0);
+    return { ...row, sessions: body ? body.ss : [], idle: body ? body.idle : null, more: body ? body.more : 0, lost: !body && busy > 0, prev: beside('<', 'DESC'), next: beside('>', 'ASC') };
+  }
   function statsOf(name) {
     if (stats.has(name)) return stats.get(name);
     let st = null;
@@ -181,15 +209,17 @@ module.exports = function createDbmon({ storage, touch, broadcast, setAlert, hel
     return st;
   }
 
+  let purged = 0;
   setInterval(() => {
     const cutAt = Date.now() - KEEP_MS;
     db.prepare('DELETE FROM db_samples WHERE t < ?').run(cutAt);
     db.prepare('DELETE FROM db_slow WHERE t < ?').run(cutAt);
+    if (Date.now() - purged > 600000) { purged = Date.now(); db.prepare('DELETE FROM db_snaps WHERE t < ?').run(Date.now() - SNAP_MS); }
     for (const [id, c] of cmds) if (c.status === 'wait' && Date.now() - c.t > 30000) { c.status = 'fail'; c.result = { error: 'DB 에이전트가 30초 안에 답하지 않았습니다.' }; }
   }, 10000).unref();
 
   return {
-    ingest, take, request, result, view,
+    ingest, take, request, result, view, snap,
     drop(name) { state.delete(name); stats.delete(name); waitLog.delete(name); queue.delete(name); },
     cmd: (id) => cmds.get(id) || null,
     snapshot: () => Object.fromEntries([...state.entries()].map(([name, s]) => [name, { last: summary(name, s), samples: [] }])),

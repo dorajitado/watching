@@ -13,13 +13,17 @@
 #   --url <주소>    수집 서버 주소 (기본: 이 파일을 받은 주소)
 #   --dir <폴더>    만들 폴더 (기본: ./watching)
 #   --ca <파일>     수집 서버가 자체 서명 인증서(HTTPS)를 쓸 때 그 인증서 파일
+#   --shared        설정 파일을 누구나 읽게 둔다 (도커 이미지처럼 설치한 계정과 실행하는 계정이 다를 때)
 set -e
 
 URL="__URL__"
+PEERS="__PEERS__" # 예비 수집 서버의 주소 (있을 때만 채워진다)
+case "$PEERS" in http*) PEERS=",$PEERS" ;; *) PEERS="" ;; esac
 KEY="__KEY__"
 NAME=""
 DIR="watching"
 CA=""
+SHARED=""
 case "$KEY" in __*) KEY="" ;; esac
 
 while [ $# -gt 0 ]; do
@@ -29,6 +33,7 @@ while [ $# -gt 0 ]; do
     --url) URL="$2"; shift 2 ;;
     --dir) DIR="$2"; shift 2 ;;
     --ca) CA="$2"; shift 2 ;;
+    --shared) SHARED=1; shift ;;
     *) echo "모르는 옵션: $1" >&2; exit 1 ;;
   esac
 done
@@ -52,7 +57,7 @@ open(e["W_OUT"],"wb").write(u.urlopen(u.Request(e["W_URL"],headers={"x-watching-
   else echo "curl 이나 wget 이 필요합니다." >&2; return 1; fi
 }
 
-mkdir -p "$DIR/auto" || { echo "폴더를 만들 수 없습니다: $DIR (쓰기 권한을 확인하세요)" >&2; exit 1; }
+mkdir -p "$DIR/auto" "$DIR/vendor" || { echo "폴더를 만들 수 없습니다: $DIR (쓰기 권한을 확인하세요)" >&2; exit 1; }
 DIR="$(cd "$DIR" && pwd)"
 one() {
   get "$URL/install/$1" "$DIR/$2.new" || { echo "내려받지 못했습니다: $URL/install/$1 — 수집 서버 주소와 키를 확인하세요." >&2; exit 1; }
@@ -60,6 +65,8 @@ one() {
 }
 one auto.js auto.js
 one tracer.js tracer.js
+one methods.js methods.js
+one vendor/acorn.js vendor/acorn.js
 one watching-agent.jar watching-agent.jar
 one python/watching_agent.py watching_agent.py
 one python/watching_run.py watching_run.py
@@ -68,8 +75,9 @@ if [ -n "$CA" ]; then cp -f "$CA" "$DIR/ca.pem"; fi
 
 # 설정. 키가 들어 있으므로 소유자만 읽게 한다. systemd 의 EnvironmentFile, docker 의 --env-file 로도 쓸 수 있는 모양이다.
 ( umask 077
-  { echo "WATCHING_APP=$NAME"; echo "WATCHING_URL=$URL"; echo "WATCHING_KEY=$KEY"; if [ -n "$CA" ]; then echo "WATCHING_CA=$DIR/ca.pem"; fi; } > "$DIR/watching.env.new"
+  { echo "WATCHING_APP=$NAME"; echo "WATCHING_URL=$URL$PEERS"; echo "WATCHING_KEY=$KEY"; if [ -n "$CA" ]; then echo "WATCHING_CA=$DIR/ca.pem"; fi; } > "$DIR/watching.env.new"
   mv -f "$DIR/watching.env.new" "$DIR/watching.env" )
+if [ -n "$SHARED" ]; then chmod 755 "$DIR" "$DIR/auto" "$DIR/vendor"; chmod 644 "$DIR"/*.* "$DIR/auto/sitecustomize.py" "$DIR/vendor/acorn.js"; fi
 # 키가 git 저장소에 섞여 올라가지 않게 이 폴더를 통째로 제외한다
 echo '*' > "$DIR/.gitignore"
 
@@ -78,6 +86,14 @@ echo '*' > "$DIR/.gitignore"
   echo "W_DIR='$DIR'"
   cat <<'ENVSH'
 [ -n "$WATCHING_HOME" ] && W_DIR="$WATCHING_HOME"
+# 준비한 계정과 실행하는 계정이 다르면 파일을 못 읽을 수 있다. 그대로 붙이면 java 와 node 가 켜지지 않으므로,
+# 하나라도 못 읽으면 이유를 알리고 붙이지 않는다 (애플리케이션은 평소처럼 켜진다)
+for w_k in watching.env auto.js tracer.js methods.js vendor/acorn.js watching-agent.jar auto/sitecustomize.py watching_agent.py; do
+  [ -r "$W_DIR/$w_k" ] && continue
+  echo "[watching] 파일을 읽을 수 없어 모니터링을 붙이지 못했습니다: $W_DIR/$w_k — 애플리케이션을 실행하는 계정($(id -un 2>/dev/null))이 읽을 수 있게 해 주세요. 예) sudo chown -R $(id -un 2>/dev/null) $W_DIR" >&2
+  unset W_DIR w_k
+  return 0
+done
 # watching.env 의 값을 넣는다. 이미 정해 둔 환경 변수가 있으면 그것을 쓴다.
 while IFS='=' read -r w_k w_v || [ -n "$w_k" ]; do
   case "$w_k" in

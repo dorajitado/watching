@@ -81,3 +81,27 @@ test('Java 에이전트의 문지기: 낮은 버전의 JVM 도 읽을 수 있는
   assert.match(fs.readFileSync(path.join(out, 'META-INF', 'MANIFEST.MF'), 'utf8'), /Premain-Class: WatchingBoot/);
   assert.equal(fs.readFileSync(path.join(out, 'WatchingBoot.class')).readUInt16BE(6), 52, 'Java 8 클래스 형식');
 });
+
+test('env.sh: 에이전트 파일을 읽을 수 없으면 붙이지 않고 이유를 말한다 (그대로 붙이면 java · node 가 켜지지 않는다)', { skip: spawnSync('sh', ['-c', 'exit 0']).status !== 0 && 'sh 가 없습니다' }, () => {
+  const src = fs.readFileSync(path.join(ROOT, 'agent', 'attach.sh'), 'utf8').replace(/\r/g, '');
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'watching-env-'));
+  try {
+    for (const d of ['auto', 'vendor']) fs.mkdirSync(path.join(home, d));
+    const files = ['auto.js', 'tracer.js', 'methods.js', 'vendor/acorn.js', 'watching-agent.jar', 'auto/sitecustomize.py', 'watching_agent.py'];
+    for (const f of files) fs.writeFileSync(path.join(home, f), '');
+    fs.writeFileSync(path.join(home, 'watching.env'), 'WATCHING_APP=env-test\n');
+    fs.writeFileSync(path.join(home, 'env.sh'), src.slice(src.indexOf("<<'ENVSH'\n") + 9, src.indexOf('\nENVSH\n') + 1));
+    const run = () => spawnSync('sh', ['-c', '. ./env.sh; echo "APP=$WATCHING_APP NODE=$NODE_OPTIONS JAVA=$JAVA_TOOL_OPTIONS PY=$PYTHONPATH"'], { cwd: home, encoding: 'utf8', env: { ...clean, WATCHING_HOME: '.' } });
+    const ok = run();
+    assert.match(ok.stdout, /APP=env-test NODE=--require .*auto\.js.* JAVA=-javaagent:.*watching-agent\.jar.* PY=.*auto/, ok.stdout + ok.stderr);
+    assert.equal(ok.stderr, '');
+    for (const f of ['watching-agent.jar', 'methods.js', 'watching.env']) {
+      fs.renameSync(path.join(home, f), path.join(home, f + '.off'));
+      const r = run();
+      assert.equal(r.status, 0);
+      assert.match(r.stdout, /APP= NODE= JAVA= PY=\s*$/, f + ': ' + r.stdout);
+      assert.ok(r.stderr.includes(f), r.stderr);
+      fs.renameSync(path.join(home, f + '.off'), path.join(home, f));
+    }
+  } finally { fs.rmSync(home, { recursive: true, force: true }); }
+});

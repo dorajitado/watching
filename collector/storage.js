@@ -24,7 +24,8 @@ const ROLL = 300000;
 const SLOW_MS = 300;
 
 fs.mkdirSync(DIR, { recursive: true });
-const db = new DatabaseSync(FILE);
+const db = require('./ha-log').capture(new DatabaseSync(FILE));
+if (require('./ha-net').load()) db.ha.start(); // 예비 서버가 있으면 처음 문장부터 남긴다
 db.exec(`
   PRAGMA journal_mode = WAL;
   PRAGMA synchronous = NORMAL;
@@ -103,11 +104,13 @@ const rowRum = (r) => ({ t: r.t, type: r.type, name: r.name, page: r.page, ms: r
 let queue = [];
 const sqlAgg = new Map(); // "앱|분|SQL" -> {name, minute, sql, target, n, total, mx}
 const put = (stmt, ...args) => queue.push([stmt, args.map((v) => (v === undefined ? null : v))]);
+const beforeFlush = [], onExit = [], onPurge = []; // 다른 모듈(stats.js 등)이 자기 표를 함께 쓰고 지울 때 여기에 함수를 더한다
 
 const api = {
   file: FILE,
   keepMs: KEEP_MS,
   keepTxMs: KEEP_TX_MS,
+  put, beforeFlush, onExit, onPurge,
 
   event: (e) => put(S.event, e.id, e.t, e.level, e.title, e.detail, e.target && e.target.kind, e.target && e.target.name),
   sample: (m) => put(S.sample, m.agent, m.t, m.cpu, m.memTotal ? (m.memUsed / m.memTotal) * 100 : 0, m.netRx, m.netTx, JSON.stringify(m)),
@@ -188,9 +191,9 @@ const api = {
     api.flush();
     const T = {
       server: [['server_samples', 'name'], ['server_roll', 'name']],
-      app: [['app_stats', 'name'], ['app_roll', 'name'], ['tx', 'name'], ['app_rt', 'name'], ['diag', 'app'], ['profiles', 'app'], ['sql_stats', 'name'], ['tx_links', 'app'], ['app_rel', 'name'], ['otel_metric', 'name']],
+      app: [['app_stats', 'name'], ['app_roll', 'name'], ['tx', 'name'], ['app_rt', 'name'], ['diag', 'app'], ['profiles', 'app'], ['sql_stats', 'name'], ['svc_stats', 'name'], ['api_stats', 'name'], ['caller_stats', 'name'], ['ip_stats', 'name'], ['block_stats', 'name'], ['tx_links', 'app'], ['app_rel', 'name'], ['otel_metric', 'name']],
       web: [['rum', 'app'], ['rum_sessions', 'app'], ['sourcemaps', 'app'], ['replay', 'app']],
-      db: [['db_samples', 'name'], ['db_slow', 'name'], ['db_stats', 'name']],
+      db: [['db_samples', 'name'], ['db_slow', 'name'], ['db_stats', 'name'], ['db_snaps', 'name']],
       net: [['net_samples', 'name'], ['net_health', 'name'], ['net_traps', 'name']],
       game: [['game_series', 'name'], ['game_items', 'name']],
       url: [['url_checks', 'name']],
@@ -217,6 +220,7 @@ const api = {
   },
 
   flush() {
+    for (const f of beforeFlush) f();
     for (const a of sqlAgg.values()) put(S.sql, a.name, a.minute, a.sql, a.target, a.n, a.total, a.mx);
     sqlAgg.clear();
     if (!queue.length) return;
@@ -282,6 +286,7 @@ const api = {
     db.prepare('DELETE FROM replay WHERE t < ?').run(Date.now() - KEEP_REPLAY_MS);
     for (let i = 0; i < 200 && db.prepare('SELECT coalesce(sum(size), 0) AS n FROM replay').get().n > REPLAY_CAP; i++) db.prepare('DELETE FROM replay WHERE id IN (SELECT id FROM replay ORDER BY id LIMIT 200)').run();
     db.prepare('DELETE FROM tx_links WHERE t < ?').run(cutTx);
+    for (const f of onPurge) f();
     db.exec('COMMIT');
   },
 
@@ -450,7 +455,7 @@ const api = {
     }
     const sqls = db
       .prepare(`SELECT sql, max(target) AS target, sum(n) AS count, sum(total) AS total, max(mx) AS max
-        FROM sql_stats WHERE name = ? AND minute BETWEEN ? AND ? GROUP BY sql ORDER BY total DESC LIMIT 30`)
+        FROM sql_stats WHERE name = ? AND minute BETWEEN ? AND ? GROUP BY sql ORDER BY total DESC LIMIT 50`)
       .all(name, Math.floor(from / 60000) * 60000, to)
       .map((q) => ({ ...q, avg: q.total / q.count }));
     const errors = db

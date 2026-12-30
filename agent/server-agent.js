@@ -21,7 +21,23 @@ try {
 } catch {
   /* 설정 파일이 없으면 기본값 */
 }
-const COLLECTOR = (process.env.WATCHING_URL || conf.collector || 'http://127.0.0.1:7700').replace(/\/$/, '');
+// 수집 서버를 두 대로 운영하면 주소를 쉼표로 여럿 적는다. 지금 주소가 받지 못하면(연결 실패 · 5xx) 다음 주소로 넘어간다.
+// 수집 서버가 짝의 주소(peers)를 알려 주면 목록에 더하므로, 보통은 하나만 적어도 된다.
+const URLS = String(process.env.WATCHING_URL || conf.collector || 'http://127.0.0.1:7700').split(',').map((u) => u.trim().replace(/\/$/, '')).filter(Boolean);
+let urlAt = 0;
+async function toCollector(path, opt) {
+  const at = urlAt;
+  const turn = () => { if (urlAt === at) urlAt = (at + 1) % URLS.length; }; // 여러 건이 함께 실패해도 한 칸만 넘어간다
+  try {
+    const r = await callCollector(URLS[at] + path, opt);
+    const text = await r.text();
+    if (r.status >= 500) turn();
+    else if (path === '/ingest' && text.includes('"peers"')) {
+      try { for (const u of (JSON.parse(text).peers || []).slice(0, 4)) if (/^https?:\/\/[^\s,]+$/.test(u) && !URLS.includes(u) && URLS.length < 6) URLS.push(u); } catch { /* 주소가 아닌 답은 넘어간다 */ }
+    }
+    return { ok: r.ok, status: r.status, text: async () => text, json: async () => JSON.parse(text) };
+  } catch (e) { turn(); throw e; }
+}
 const KEY = process.env.WATCHING_KEY || conf.key || '';
 // 수집 서버 호출. 수집 서버가 자체 서명 인증서를 쓰면 그 인증서 파일을 WATCHING_CA 로 알려 준다.
 // (공인 인증서면 아무 설정 없이 https:// 주소만 적으면 된다)
@@ -95,7 +111,7 @@ function keepSample(p) {
   if (heldSamples.length > 600) heldSamples.shift();
 }
 function post(payload) {
-  return callCollector(`${COLLECTOR}/ingest`, {
+  return toCollector('/ingest', {
     method: 'POST',
     headers: { 'content-type': 'application/json', 'x-watching-key': KEY },
     body: JSON.stringify({ agent: AGENT, ...payload, now: Date.now() }), // at = 잰 시각, now = 보낸 시각
@@ -133,7 +149,7 @@ function send(payload) {
       // 수집 서버가 내려가 있어도 에이전트는 계속 돈다
       if (warned !== 'down') {
         warned = 'down';
-        console.error(`수집 서버에 연결할 수 없습니다: ${COLLECTOR} (계속 재시도)`);
+        console.error(`수집 서버에 연결할 수 없습니다: ${URLS.join(', ')} (계속 재시도)`);
       }
     });
 }
@@ -606,7 +622,7 @@ const collectProcesses = WINDOWS ? collectWindows : LINUX ? collectLinux : () =>
 async function checkUpdate() {
   let next;
   try {
-    const r = await callCollector(`${COLLECTOR}/install/server-agent.js`, { headers: { 'x-watching-key': KEY } });
+    const r = await toCollector('/install/server-agent.js', { headers: { 'x-watching-key': KEY } });
     if (!r.ok) return;
     next = (await r.text()).replace(/\r\n/g, '\n');
   } catch {
@@ -701,4 +717,4 @@ collectProcesses();
 setTimeout(collectProcesses, 3000); // 첫 증가분을 빨리 얻기 위해 한 번 더
 setInterval(collectProcesses, PROCESS_MS);
 
-console.log(`서버 에이전트 시작: ${AGENT} (${OS_LABEL}) → ${COLLECTOR} · 디스크 ${mounts.join(', ')}${LIMIT.cpus || LIMIT.mem ? ` · 컨테이너 한도 CPU ${LIMIT.cpus || '없음'} / 메모리 ${LIMIT.mem ? Math.round(LIMIT.mem / 1048576) + 'MB' : '없음'}` : ''}${KEY ? '' : ' · 프로젝트 키 없음(같은 PC 전용)'}`);
+console.log(`서버 에이전트 시작: ${AGENT} (${OS_LABEL}) → ${URLS.join(', ')} · 디스크 ${mounts.join(', ')}${LIMIT.cpus || LIMIT.mem ? ` · 컨테이너 한도 CPU ${LIMIT.cpus || '없음'} / 메모리 ${LIMIT.mem ? Math.round(LIMIT.mem / 1048576) + 'MB' : '없음'}` : ''}${KEY ? '' : ' · 프로젝트 키 없음(같은 PC 전용)'}`);

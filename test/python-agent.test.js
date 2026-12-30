@@ -64,10 +64,11 @@ test('밖으로 나가는 호출(urllib): 주소 · 시간 · 상태를 기록�
   assert.equal(c.api[0].status, 200);
   assert.ok(c.api[0].el >= 250 && c.tx.apiTime >= 250, JSON.stringify(c.api[0]));
   assert.ok(!JSON.stringify(c.tx).includes('secret'), '주소의 ? 뒤는 보내지 않는다');
-  assert.match(c.body, new RegExp(`^00-${c.tx.trace}-${c.tx.id}0000-01$`), '받는 쪽에 traceparent 가 갔다');
+  const nth = c.tx.steps.indexOf(c.api[0]).toString(16).padStart(4, '0'); // 몇 번째 구간이 부른 것인지도 함께 간다
+  assert.equal(c.body, `00-${c.tx.trace}-${c.tx.id}${nth}-01`, '받는 쪽에 traceparent 가 갔다');
   const callee = await until(() => fake.got.flatMap((m) => m.tx || []).find((t) => t.service === 'GET /slow/:id' && t.trace === c.tx.trace), 8000);
   assert.ok(callee, '받는 쪽 요청이 같은 추적 번호로 기록된다');
-  assert.equal(callee.parent, c.tx.id + '0000');
+  assert.equal(callee.parent, c.tx.id + nth);
 
   const f = await hit('/call-fail');
   assert.equal(f.api[0].status, 503);
@@ -172,4 +173,24 @@ test('실제 FastAPI(uvicorn): async · 스레드 풀 처리 함수 모두 요�
   const b = await hit('/boom');
   assert.equal(b.status, 500);
   assert.ok(b.tx.error, JSON.stringify(b.tx.error));
+});
+
+test('실제 httpx · aiohttp: 비동기 외부 호출을 하나씩, 동시에 부른 것도 빠짐없이 기록한다', { skip: !has('fastapi, uvicorn, httpx, aiohttp') && 'test/lib-python 에 httpx · aiohttp 가 없습니다' }, async () => {
+  const { hit, fake, port } = await boot('app_async.py', 'path', {}, VPY);
+  const t = await hit('/together');
+  assert.equal(t.body, '[200,200,200]');
+  assert.equal(t.api.length, 3, '동시에 부른 셋이 모두 남는다: ' + JSON.stringify(t.tx.steps));
+  for (const s of t.api) { assert.equal(s.name, 'GET /slow/:id'); assert.equal(s.target, '127.0.0.1:' + port); assert.equal(s.status, 200); assert.ok(s.el >= 180, String(s.el)); }
+  assert.ok(await until(() => fake.got.flatMap((m) => m.tx || []).filter((x) => x.service === 'GET /slow/:id' && x.trace === t.tx.trace).length === 3, 8000), '부른 쪽 셋이 같은 추적 번호로 이어진다');
+  for (const p of ['/aio', '/plain']) {
+    const o = await hit(p);
+    assert.equal(o.body, '200');
+    assert.equal(o.api.length, 1, p + JSON.stringify(o.tx.steps));
+    assert.equal(o.api[0].status, 200);
+    assert.ok(o.api[0].el >= 180, p + ' ' + o.api[0].el);
+  }
+  const r = await hit('/refused');
+  assert.equal(r.body, '"handled"');
+  assert.equal(r.api.length, 1);
+  assert.ok(r.api[0].err, '연결 실패가 에러로 남는다');
 });

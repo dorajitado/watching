@@ -7,6 +7,11 @@
 #   Running it again (update, new key): settings added to watching.conf by hand (logs, disks, dbs, ca ...) are kept.
 #     The server name and auto-update setting are kept too unless -Name / -AutoUpdate (or -AutoUpdate:$false) is given.
 #
+# The database and network-device monitors are installed the same way (each one is its own startup task):
+#     -Db 'name=postgres://user:password@host:5432/dbname'   add a database (repeat, or run again later, to add more)
+#     -Snmp 'name=address@community'                          add a network device
+#     -Role db -Remove name                                   remove one of them;  -Role db -Uninstall removes the whole monitor
+#
 # The agent runs as SYSTEM, so the install folder is locked: only SYSTEM and Administrators can write to it.
 #
 # Messages are kept in English so that they survive any console code page.
@@ -14,15 +19,31 @@ param(
   [string]$Key,
   [string]$Name = $env:COMPUTERNAME,
   [string]$Url = '__URL__',
-  [string]$Dir = "$env:ProgramData\WatchingAgent",
+  [string]$Dir,          # default: %ProgramData%\WatchingAgent (WatchingDb, WatchingSnmp for the monitors)
+  [string[]]$Db,
+  [string[]]$Snmp,
+  [ValidateSet('server', 'db', 'snmp')][string]$Role = 'server',
+  [string]$Remove,       # with -Role db or snmp: the name to take off the list
   [switch]$AutoUpdate,   # replace the agent automatically when the collector has a newer one (default: off)
   [switch]$InstallNode,  # download Node.js into the install folder when it is missing or older than 20
-  [string]$TaskName = 'WatchingAgent',
+  [string]$TaskName,
   [switch]$NoService,    # only download and write the config; do not register the startup task
   [switch]$Uninstall
 )
 $ErrorActionPreference = 'Stop'
+if ($Db) { $Role = 'db' } elseif ($Snmp) { $Role = 'snmp' }
+$Kind = @{
+  server = @{ Task = 'WatchingAgent'; File = 'server-agent.js'; Label = 'Watching agent' }
+  db     = @{ Task = 'WatchingDb'; File = 'db-agent.js'; Label = 'Watching database monitor' }
+  snmp   = @{ Task = 'WatchingSnmp'; File = 'snmp-agent.js'; Label = 'Watching network device monitor' }
+}[$Role]
+if (-not $TaskName) { $TaskName = $Kind.Task }
+if (-not $Dir) { $Dir = Join-Path $env:ProgramData $Kind.Task }
 $Task = $TaskName
+$List = @($Db) + @($Snmp) | Where-Object { $_ }
+$Packages = @()
+if ($List -match '=postgres') { $Packages += 'pg@8' }
+if ($List -match '=mysql:') { $Packages += 'mysql2@3' }
 
 function Test-Admin {
   ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
@@ -101,10 +122,22 @@ conf.collector = e.W_URL;
 conf.key = e.W_KEY;
 if (e.W_NAME_SET === "1" || typeof conf.name !== "string" || !conf.name) conf.name = e.W_NAME;
 if (e.W_AUTO_SET === "1" || typeof conf.autoUpdate !== "boolean") conf.autoUpdate = e.W_AUTO === "true";
+const listKey = { db: "dbs", snmp: "snmp" }[e.W_ROLE], nameOf = (v) => String(v).split("=")[0].trim();
+if (listKey) {
+  delete conf.autoUpdate; delete conf.name;
+  const list = Array.isArray(conf[listKey]) ? conf[listKey] : [];
+  for (const one of (e.W_LIST || "").split("\n").map((v) => v.trim()).filter(Boolean)) {
+    if (one.indexOf("=") < 1) { console.log(JSON.stringify({ error: "Expected name=address: " + one.replace(/:[^:@/]*@/, ":***@") })); process.exit(0); }
+    const at = list.findIndex((v) => nameOf(v) === nameOf(one));
+    if (at >= 0) list[at] = one; else list.push(one);
+  }
+  if (e.W_REMOVE) { const at = list.findIndex((v) => nameOf(v) === e.W_REMOVE); if (at < 0) { console.log(JSON.stringify({ error: "Not on the list: " + e.W_REMOVE })); process.exit(0); } list.splice(at, 1); }
+  conf[listKey] = list;
+}
 fs.writeFileSync(f, JSON.stringify(conf, null, 2) + "\n");
-const kept = Object.keys(conf).filter((k) => ["collector", "key", "name", "autoUpdate"].indexOf(k) < 0);
+const kept = Object.keys(conf).filter((k) => ["collector", "key", "name", "autoUpdate", "dbs", "snmp"].indexOf(k) < 0);
 const ascii = (t) => t.replace(/[\u0080-\uffff]/g, (c) => "\\u" + ("000" + c.charCodeAt(0).toString(16)).slice(-4));
-console.log(ascii(JSON.stringify({ bad: bad, existed: !!old, kept: kept, name: conf.name, autoUpdate: conf.autoUpdate })));
+console.log(ascii(JSON.stringify({ bad: bad, existed: !!old, kept: kept, name: listKey ? conf[listKey].map(nameOf).join(", ") : conf.name, autoUpdate: conf.autoUpdate })));
 '@
 
 function Merge-Conf([string]$Node, [string]$File, [string]$Url, [string]$Key, [string]$Name, [bool]$NameSet, [bool]$Auto, [bool]$AutoSet) {
@@ -112,12 +145,15 @@ function Merge-Conf([string]$Node, [string]$File, [string]$Url, [string]$Key, [s
   $env:W_NAME_SET = if ($NameSet) { '1' } else { '0' }
   $env:W_AUTO = if ($Auto) { 'true' } else { 'false' }
   $env:W_AUTO_SET = if ($AutoSet) { '1' } else { '0' }
+  $env:W_ROLE = $Role; $env:W_LIST = $List -join "`n"; $env:W_REMOVE = $Remove
   try {
     $out = $MergeConfJs | & $Node -
     if ($LASTEXITCODE -ne 0) { throw 'Could not write watching.conf.' }
-    return (($out | Out-String).Trim() | ConvertFrom-Json)
+    $r = (($out | Out-String).Trim() | ConvertFrom-Json)
+    if ($r.error) { throw $r.error }
+    return $r
   } finally {
-    foreach ($n in 'W_FILE', 'W_URL', 'W_KEY', 'W_NAME', 'W_NAME_SET', 'W_AUTO', 'W_AUTO_SET') { Remove-Item "Env:$n" -ErrorAction SilentlyContinue }
+    foreach ($n in 'W_FILE', 'W_URL', 'W_KEY', 'W_NAME', 'W_NAME_SET', 'W_AUTO', 'W_AUTO_SET', 'W_ROLE', 'W_LIST', 'W_REMOVE') { Remove-Item "Env:$n" -ErrorAction SilentlyContinue }
   }
 }
 
@@ -127,11 +163,12 @@ if ($Uninstall) {
     Unregister-ScheduledTask -TaskName $Task -Confirm:$false
   }
   if (Test-Path $Dir) { Remove-Item -Recurse -Force $Dir }
-  Write-Host 'Watching agent removed.'
+  Write-Host "$($Kind.Label) removed."
   return
 }
 
 if (-not $Key) { throw 'Missing -Key <project key>.' }
+if ($Role -ne 'server' -and -not $List -and -not $Remove -and -not (Test-Path -LiteralPath (Join-Path $Dir 'watching.conf'))) { throw "Say what to monitor: -Db 'name=postgres://user:password@host:5432/dbname' or -Snmp 'name=address@community'." }
 if (-not $NoService -and -not (Test-Admin)) { throw 'Run this in an administrator PowerShell (needed to register the startup task).' }
 $admin = Test-Admin
 if ($admin -and (Test-Path -LiteralPath $Dir)) {
@@ -152,6 +189,8 @@ $own = Join-Path $Dir 'node\node.exe'
 $node = (Get-Command node -ErrorAction SilentlyContinue).Source
 $major = 0
 if ($node) { $major = [int](& $node -p 'parseInt(process.versions.node)') }
+# The database drivers come from npm, which must sit next to Node.js.
+if ($Packages -and $node -and -not (Test-Path (Join-Path (Split-Path $node) 'npm.cmd'))) { $major = 0 }
 if ($major -lt 20 -and (Test-Path $own)) { $node = $own; $major = [int](& $node -p 'parseInt(process.versions.node)') }
 if ($major -lt 20) {
   if (-not $InstallNode) { throw 'Node.js 20 or later is required. Install it, or add -InstallNode to download it into the install folder.' }
@@ -178,22 +217,41 @@ if ($major -lt 20) {
   Write-Host "Node.js $(& $node -v) placed in $Dir\node"
 }
 
-$tmp = Join-Path $Dir 'server-agent.new.js'
-$agent = Join-Path $Dir 'server-agent.js'
-Invoke-WebRequest "$Url/install/server-agent.js" -Headers @{ 'x-watching-key' = $Key } -UseBasicParsing -OutFile $tmp
+$tmp = Join-Path $Dir 'agent.new.js'
+$agent = Join-Path $Dir $Kind.File
+Invoke-WebRequest "$Url/install/$($Kind.File)" -Headers @{ 'x-watching-key' = $Key } -UseBasicParsing -OutFile $tmp
 & $node --check $tmp
 if ($LASTEXITCODE -ne 0) { throw 'The downloaded agent file is not valid.' }
 Move-Item -Force $tmp $agent
+if ($Packages) {
+  Write-Host "Downloading database driver: $($Packages -join ', ')"
+  $old = $env:Path
+  $env:Path = "$(Split-Path $node);$old"
+  try {
+    $ErrorActionPreference = 'Continue'  # npm writes notices to stderr; the exit code decides
+    $out = & (Join-Path (Split-Path $node) 'npm.cmd') install --prefix $Dir --no-audit --no-fund --omit=dev --loglevel=error --no-update-notifier @Packages 2>&1
+    $code = $LASTEXITCODE
+  } finally { $env:Path = $old; $ErrorActionPreference = 'Stop' }
+  if ($code -ne 0) { throw "Could not download the database driver. Check that this computer can reach registry.npmjs.org.`n$(($out | Out-String).Trim())" }
+}
 
 # Config file (contains the key). Written without a byte-order mark. An existing file is updated, not replaced.
 $confFile = Join-Path $Dir 'watching.conf'
-$c = Merge-Conf $node $confFile $Url $Key $Name $PSBoundParameters.ContainsKey('Name') ([bool]$AutoUpdate) $PSBoundParameters.ContainsKey('AutoUpdate')
+$peers = '__PEERS__' # standby collector address (filled in only when there is one)
+$allUrls = if ($peers -like 'http*') { "$Url,$peers" } else { $Url }
+$c = Merge-Conf $node $confFile $allUrls $Key $Name $PSBoundParameters.ContainsKey('Name') ([bool]$AutoUpdate) $PSBoundParameters.ContainsKey('AutoUpdate')
 if ($admin) { Protect-ConfigFile $confFile }
 $Name = $c.name
 if ($c.bad) { Write-Host "The existing watching.conf could not be read as JSON. It was saved as watching.conf.bad and a new one was written." }
-elseif ($c.existed) {
+elseif ($c.existed -and $Role -eq 'server') {
   Write-Host "Existing watching.conf updated (collector address and key). Server name: '$($c.name)', auto-update: $($c.autoUpdate)."
   if (@($c.kept).Count) { Write-Host "Kept your other settings: $(@($c.kept) -join ', ')" }
+}
+
+if ($Role -ne 'server' -and -not $Name) {
+  if ($admin -and (Get-ScheduledTask -TaskName $Task -ErrorAction SilentlyContinue)) { Stop-ScheduledTask -TaskName $Task -ErrorAction SilentlyContinue; Unregister-ScheduledTask -TaskName $Task -Confirm:$false }
+  Write-Host "Nothing is left to monitor, so the task was stopped. To remove everything, run this with -Role $Role -Uninstall."
+  return
 }
 
 if ($NoService) {
@@ -209,4 +267,5 @@ $settings = New-ScheduledTaskSettingsSet -RestartCount 999 -RestartInterval (New
 Register-ScheduledTask -TaskName $Task -Action $action -Trigger $trigger -Principal $principal -Settings $settings -Force | Out-Null
 Stop-ScheduledTask -TaskName $Task -ErrorAction SilentlyContinue
 Start-ScheduledTask -TaskName $Task
-Write-Host "Installed: startup task '$Task' is running. Server name '$Name' reports to $Url and will appear in the dashboard shortly."
+if ($Role -eq 'server') { Write-Host "Installed: startup task '$Task' is running. Server name '$Name' reports to $Url and will appear in the dashboard shortly." }
+else { Write-Host "Installed: startup task '$Task' is running and starts again after a reboot. Monitoring: $Name  ->  $Url (it will appear in the dashboard shortly)." }

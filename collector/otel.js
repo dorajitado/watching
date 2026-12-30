@@ -70,7 +70,9 @@ module.exports = function createOtel({ ingest }) {
           start, end, elapsed: Math.max(0, end - start), error: r.status && r.status.code === 2 ? String(r.status.message || a['exception.message'] || `HTTP ${a['http.response.status_code'] || 'error'}`).slice(0, 300) : null,
           sqlTime: 0, sqlCount: 0, apiTime: 0, steps: [], otel: true,
         };
-        if (r.parentSpanId && !byId.has(r.parentSpanId)) tx.parent = links.get(r.parentSpanId) || undefined;
+        if (r.parentSpanId && !byId.has(r.parentSpanId)) { tx.parent = links.get(r.parentSpanId) || undefined; tx.from = r.parentSpanId; } // from: 부른 쪽을 찾는 데만 쓴다 (부른 쪽이 나중에 도착할 수 있다)
+        const ip = a['client.address'] || a['http.client_ip'] || a['net.sock.peer.addr'] || a['network.peer.address'];
+        if (ip) tx.ip = String(ip);
         // 아래 구간들을 시작 순서대로 단계로 편다 (다른 요청의 시작점은 건너뛴다)
         const walked = new Set(); // 잘못된 데이터가 서로를 부모로 가리켜도 끝없이 돌지 않게
         const walk = (id) => {

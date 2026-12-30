@@ -20,6 +20,8 @@ $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
 if ($Key -like '__*') { $Key = '' }
 $Url = $Url.TrimEnd('/')
+$peers = '__PEERS__' # standby collector address (filled in only when there is one)
+$allUrls = if ($peers -like 'http*') { "$Url,$peers" } else { $Url }
 if (-not $Name) { throw 'A name is required: add -Name <name> (for example -Name order-api).' }
 if ($Name -match '[\s"''`$%&|<>^!()=;,\\]') { throw "The name must not contain spaces, quotes or any of `$ % & | < > ^ ! ( ) = ; , \ : $Name" }
 if ($Ca -and -not (Test-Path -LiteralPath $Ca)) { throw "Certificate file not found: $Ca" }
@@ -29,10 +31,10 @@ $oem = [Text.Encoding]::GetEncoding([Globalization.CultureInfo]::CurrentCulture.
 if ($oem.GetString($oem.GetBytes($Name)) -ne $Name) { throw "This Windows cannot write the name in a .cmd file. Use letters of the system language or English: $Name" }
 
 $full = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Dir)
-New-Item -ItemType Directory -Force -Path (Join-Path $full 'auto') | Out-Null
+New-Item -ItemType Directory -Force -Path (Join-Path $full 'auto'), (Join-Path $full 'vendor') | Out-Null
 [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
 $files = @(
-  @('auto.js', 'auto.js'), @('tracer.js', 'tracer.js'), @('watching-agent.jar', 'watching-agent.jar'),
+  @('auto.js', 'auto.js'), @('tracer.js', 'tracer.js'), @('methods.js', 'methods.js'), @('vendor/acorn.js', 'vendor\acorn.js'), @('watching-agent.jar', 'watching-agent.jar'),
   @('python/watching_agent.py', 'watching_agent.py'), @('python/watching_run.py', 'watching_run.py'), @('python/sitecustomize.py', 'auto\sitecustomize.py')
 )
 foreach ($f in $files) {
@@ -51,7 +53,7 @@ if ($Ca) { Copy-Item -LiteralPath $Ca -Destination (Join-Path $full 'ca.pem') -F
 $envCmd = @"
 @echo off
 if not defined WATCHING_APP set "WATCHING_APP=$Name"
-if not defined WATCHING_URL set "WATCHING_URL=$Url"
+if not defined WATCHING_URL set "WATCHING_URL=$allUrls"
 if not defined WATCHING_KEY set "WATCHING_KEY=$Key"
 if exist "%~dp0ca.pem" if not defined WATCHING_CA set "WATCHING_CA=%~dp0ca.pem"
 if defined WATCHING_CA if not defined NODE_EXTRA_CA_CERTS set "NODE_EXTRA_CA_CERTS=%WATCHING_CA%"

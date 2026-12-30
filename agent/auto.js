@@ -17,6 +17,9 @@
 //   WATCHING_APP  대시보드에 나올 애플리케이션 이름 (기본: 실행 파일 이름)
 //   WATCHING_URL  수집 서버 주소 (기본: http://127.0.0.1:7700)
 //   WATCHING_KEY  프로젝트 키 (수집 서버와 다른 서버에서 보낼 때)
+//   WATCHING_CLIENT_IP=0  접속한 쪽의 IP 를 보내지 않는다
+//   WATCHING_CONTROL=0    "몰림 막기"(동시 처리 제한)를 받지 않는다
+//   WATCHING_METHODS  함수 흐름을 잴 범위. 비워 두면 내 코드 전부, 0 이면 끔 (자세한 것은 methods.js)
 // 아래 둘은 기본으로 꺼져 있다. 실제 데이터가 수집 서버로 나가므로 개인정보가 있는 서비스에서는 주의해서 켠다.
 //   WATCHING_SQL_PARAMS=1  쿼리의 바인드 값($1, $2 … 에 들어간 실제 값)도 기록
 //   WATCHING_SQL_ROWS=5    쿼리 결과의 앞 5행을 미리 보기로 기록 (0 = 끔)
@@ -34,6 +37,7 @@ const { createTracer } = require('./tracer');
 
 const COLLECTOR = (process.env.WATCHING_URL || 'http://127.0.0.1:7700').replace(/\/$/, '');
 const APP = process.env.WATCHING_APP || path.basename(process.argv[1] || 'app', '.js');
+const CLIENT_IP = process.env.WATCHING_CLIENT_IP !== '0'; // 접속한 쪽의 주소도 보낸다 (공인 IP 는 수집 서버가 끝자리를 가리고 저장한다)
 const SQL_PARAMS = process.env.WATCHING_SQL_PARAMS === '1';
 const SQL_RAW = process.env.WATCHING_SQL_RAW === '1';
 const SQL_ROWS = Math.min(20, Math.max(0, Number(process.env.WATCHING_SQL_ROWS || 0)));
@@ -56,6 +60,17 @@ const tracer = createTracer({ agent: APP, collector: COLLECTOR, key: process.env
 // 로그 파일에 요청 번호를 찍고 싶을 때: globalThis.watchingTxId() → 지금 처리 중인 요청의 번호 (없으면 null). 그 번호가 찍힌 로그 줄은 화면에서 요청과 이어진다.
 globalThis.watchingTxId = () => tracer.txId();
 
+// ---------- 함수 흐름 ----------
+// 내 코드(node_modules 가 아닌 파일)의 함수가 어떤 순서로 불렸는지 기록한다. WATCHING_METHODS=0 이면 끈다. (methods.js 참고)
+if (process.env.WATCHING_METHODS !== '0') {
+  try {
+    const m = process.env.WATCHING_METHODS || '';
+    require('./methods').createMethods({ tracer, only: m === '1' || m === 'auto' ? '' : m, ignore: process.env.WATCHING_METHODS_IGNORE || '', debug: process.env.WATCHING_DEBUG === '1' }).install();
+  } catch (e) {
+    process.stderr.write('[watching] 함수 흐름 추적을 켜지 못했습니다(요청 · SQL 추적은 그대로 합니다): ' + e.message + '\n');
+  }
+}
+
 // ---------- 들어오는 HTTP 요청 ----------
 // /products/17 과 /products/18 을 같은 서비스로 묶기 위해 숫자 구간은 :id 로 바꾼다.
 const routeOf = (url) =>
@@ -65,11 +80,28 @@ const routeOf = (url) =>
     .map((seg) => (/^\d+$/.test(seg) || /^[0-9a-f-]{24,}$/i.test(seg) ? ':id' : seg))
     .join('/');
 
+// 실패한 까닭: 마지막으로 난 예외의 말. 그것이 'HTTP 500' 뿐이면 어느 호출이 그렇게 답했는지 적는다.
+function causeOf(steps) {
+  const bad = steps.filter((s) => s.err);
+  const told = [...bad].reverse().find((s) => !/^HTTP \d+$/.test(s.err));
+  const last = bad[bad.length - 1];
+  return told ? told.err : last ? `${last.target || ''} ${last.name} 호출이 ${last.err} 으로 답함` : '';
+}
 // HTTPS 로 받는 서버(https.Server)는 http.Server 와 다른 갈래라서 둘 다 고친다
 for (const Server of [http.Server, https.Server]) {
 const emit = Server.prototype.emit;
 Server.prototype.emit = function (event, req, res) {
   if (event !== 'request') return emit.apply(this, arguments);
+  // 몰림 막기: 정해 둔 수를 넘겼으면 애플리케이션에 넘기지 않고 안내 화면으로 답한다
+  const leave = tracer.gate(req.method, routeOf(req.url), req.url);
+  if (leave === false) {
+    const r = tracer.busyReply(req.method, req.headers.accept);
+    res.writeHead(r.status, r.headers);
+    res.end(req.method === 'HEAD' ? undefined : r.body);
+    req.resume(); // 보내던 본문은 읽어서 버린다
+    return true;
+  }
+  if (leave) res.once('close', leave);
   const self = this;
   const args = arguments;
   // 처리 함수가 바로(동기) 던진 예외는 트랜잭션에 에러로 남긴 뒤, 에이전트가 없을 때와 똑같이 밖으로 다시 던진다.
@@ -83,8 +115,8 @@ Server.prototype.emit = function (event, req, res) {
         res.once('finish', () => {
           if (res.statusCode < 500) return resolve();
           // 응답이 5xx 이면 에러로 기록하고, 원인이 된 구간의 메시지를 함께 남긴다
-          const cause = [...tx.steps].reverse().find((s) => s.err);
-          reject(new Error(`HTTP ${res.statusCode}${cause ? ` · ${cause.err}` : ''}`));
+          const cause = causeOf(tx.steps);
+          reject(new Error(`HTTP ${res.statusCode}${cause ? ` · ${cause}` : ''}`));
         });
         res.once('close', resolve); // 응답 전에 끊긴 연결
         try {
@@ -96,6 +128,7 @@ Server.prototype.emit = function (event, req, res) {
       }),
       req.headers['x-watching-rum'], // 브라우저 에이전트가 붙인 번호
       req.headers.traceparent, // 호출한 쪽 서비스가 붙인 추적 번호
+      CLIENT_IP ? { ip: req.socket && req.socket.remoteAddress, fwd: req.headers['x-forwarded-for'] } : null,
     )
     .catch(() => {});
   if (thrown) throw thrown[0];
@@ -491,8 +524,10 @@ let pgDone = false;
 let myDone = false;
 let msDone = false;
 let oraDone = false;
+let onSonic = null; // 로그 수집이 켜져 있으면 아래에서 채운다
 Module._load = function (request, parent) {
   const exported = load.apply(this, arguments);
+  if (request === 'sonic-boom' && onSonic && typeof exported === 'function') return onSonic(exported);
   if (typeof request !== 'string' || !exported || (pgDone && myDone && msDone && oraDone)) return exported;
   const at = path.isAbsolute(request) ? PKG.exec(request) : null; // 경로로 들어온 경우: [, 패키지 이름, 패키지 안의 파일]
   const pkg = at ? at[1] : '';
@@ -630,6 +665,7 @@ try { Module.syncBuiltinESMExports(); } catch { /* 없는 버전이면 넘어간
 // 요청 상세에서 "이 요청이 남긴 로그"로 보인다. WATCHING_LOGS=0 이면 보내지 않는다.
 if (process.env.WATCHING_LOGS !== '0') {
   const util = require('node:util');
+  let direct = 0; // console 이 화면에 쓰는 중
   for (const [fn, lv] of [['log', 'info'], ['info', 'info'], ['warn', 'warn'], ['error', 'error'], ['debug', 'debug']]) {
     const orig = console[fn];
     console[fn] = function (...args) {
@@ -637,9 +673,53 @@ if (process.env.WATCHING_LOGS !== '0') {
         const msg = util.format(...args);
         if (!msg.startsWith('[watching]')) tracer.log(lv, msg);
       } catch { /* 로그 수집 때문에 애플리케이션이 죽으면 안 된다 */ }
-      return orig.apply(this, args);
+      direct++;
+      try { return orig.apply(this, args); } finally { direct--; }
     };
   }
+  // console 을 거치지 않고 화면에 바로 쓰는 로거(winston · NestJS · morgan 등)의 줄도 받는다. pino 의 JSON 줄은 내용만 뽑는다.
+  const ANSI = /\x1b\[[0-9;?]*[a-zA-Z]/g, MORE = /^(\s+\S|Caused by:|[}\])])/;
+  const LEVEL = /(?:^|[^A-Za-z가-힣])(fatal|error|warn(?:ing)?|info|log|http|verbose|debug|trace|silly)(?![A-Za-z가-힣])/i;
+  const lvOf = (v) => (/^(fatal|error)$/i.test(v) ? 'error' : /^warn/i.test(v) ? 'warn' : /^(debug|trace|silly|verbose)$/i.test(v) ? 'debug' : 'info');
+  const line = (raw) => {
+    const m = raw.replace(ANSI, '').trimEnd();
+    if (!m || m.startsWith('[watching]')) return;
+    if (m[0] === '{' && m.endsWith('}')) {
+      try {
+        const o = JSON.parse(m), n = o.level, text = o.msg !== undefined ? o.msg : o.message;
+        if (text !== undefined && n !== undefined) {
+          const e = o.err || o.error;
+          return tracer.log(typeof n === 'number' ? (n >= 50 ? 'error' : n >= 40 ? 'warn' : n >= 30 ? 'info' : 'debug') : lvOf(String(n)), String(text) + (e && e.stack ? '\n' + e.stack : ''));
+        }
+      } catch { /* JSON 이 아니면 그대로 */ }
+    }
+    if (MORE.test(m)) return tracer.log('info', m, true);
+    const lv = LEVEL.exec(m.slice(0, 200));
+    tracer.log(lv ? lvOf(lv[1]) : 'info', m);
+  };
+  const rest = new Map(); // 아직 줄이 끝나지 않은 조각
+  const look = (key, data) => {
+    try {
+      const text = (rest.get(key) || '') + (typeof data === 'string' ? data : Buffer.isBuffer(data) ? data.toString('utf8') : '');
+      const lines = text.split('\n');
+      rest.set(key, lines.pop().slice(-4000));
+      for (const l of lines) line(l);
+    } catch { /* 로그 수집 때문에 애플리케이션이 죽으면 안 된다 */ }
+  };
+  for (const name of ['stdout', 'stderr']) {
+    try {
+      const st = process[name], write = st.write;
+      st.write = function (data) { if (!direct) look(name, data); return write.apply(this, arguments); };
+    } catch { /* 화면이 없는 프로세스 */ }
+  }
+  // pino 는 파일 번호(1 · 2)에 바로 쓴다: 쓰는 도구(sonic-boom)가 만들어질 때 끼어든다
+  const make = (T, args, nt) => {
+    const o = Reflect.construct(T, args, nt);
+    try { if (o.fd === 1 || o.fd === 2) { const w = o.write, k = 'fd' + o.fd; o.write = function (data) { look(k, data); return w.apply(this, arguments); }; } } catch { /* 모양이 다르면 그대로 둔다 */ }
+    return o;
+  };
+  const wrapped = new WeakMap();
+  onSonic = (Boom) => wrapped.get(Boom) || (wrapped.set(Boom, new Proxy(Boom, { construct: make, apply: (T, self, args) => make(T, args, T) })), wrapped.get(Boom));
 }
 
 console.log(`[watching] 자동 부착 에이전트 시작: ${APP} → ${COLLECTOR}`);

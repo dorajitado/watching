@@ -43,8 +43,7 @@
       if (p.waiting > 0) bad.push(`DB 커넥션 풀 <b>${esc(p.name)}</b> 이 가득 차서 요청 <b>${p.waiting}건</b>이 연결을 기다리고 있습니다 (${use}/${p.max} 사용 중).`);
       else if ((p.acqMax || 0) >= 200) bad.push(`DB 커넥션 풀 <b>${esc(p.name)}</b> 에서 연결을 받는 데 최대 <b>${Math.round(p.acqMax)} ms</b> 걸렸습니다. 풀이 모자라거나 DB 접속이 느립니다.`);
     }
-    if (bad.length) return `<span class="st warning">! 확인 필요</span> ${bad.join('<br>')}`;
-    return `<span class="st ok">✓ 정상</span> 메모리 · ${isJava() || isPy() ? '스레드' : '이벤트 루프'} · GC · 커넥션 풀 모두 눈에 띄는 문제가 없습니다.`;
+    return bad.length ? `<span class="st warning">! 확인 필요</span> ${bad.join('<br>')}` : ''; // 문제가 없으면 맨 위 한 줄 요약으로 충분하다
   }
 
   function poolRows(pools) {
@@ -85,6 +84,7 @@
     const pools = (R.last && R.last.pools) || [];
     const java = isJava();
     if (!rt) {
+      $('rtLead').style.display = '';
       $('rtLead').className = 'verdict';
       $('rtLead').innerHTML = '런타임 지표가 아직 들어오지 않았습니다. 에이전트를 최신 버전으로 바꾸면 5초마다 들어옵니다.';
       $('rtKpis').innerHTML = '';
@@ -92,6 +92,7 @@
       const stale = Date.now() - R.last.t > 20000;
       $('rtLead').className = 'verdict';
       $('rtLead').innerHTML = stale ? `<span class="st critical">✕ 멈춤</span> 마지막 런타임 지표가 ${fmtTime(R.last.t)} 에 들어온 뒤로 끊겼습니다. 아래 숫자는 그때 값입니다.` : verdict(rt, pools);
+      $('rtLead').style.display = $('rtLead').innerHTML ? '' : 'none';
       const heapPct = rt.heapMax ? (rt.heap / rt.heapMax) * 100 : 0;
       if (isPy()) $('rtKpis').innerHTML = kpiTiles([
         ['메모리 (RSS)', mb(rt.rss).split(' ')[0], mb(rt.rss).split(' ')[1], '운영체제가 본 이 프로세스의 메모리'],
@@ -152,7 +153,7 @@
       return `<div class="verdict" style="margin:8px 0">스레드 <b>${th.length}개</b> — ${Object.entries(by).map(([s, n]) => `${esc(NAME[s] || s)} ${Number(n) || 0}`).join(' · ')}.` +
         (x.deadlocked && x.deadlocked.length ? `<br><span class="st critical">✕ 교착 상태</span> 스레드 ${x.deadlocked.map((n) => `<b class="mono">${esc(n)}</b>`).join(', ')} 가 서로의 락을 기다리며 영원히 멈춰 있습니다.` : blocked.length ? `<br><span class="st warning">! 락 대기</span> ${blocked.length}개 스레드가 다른 스레드가 쥔 락을 기다리고 있습니다.` : '') + '</div>' +
         [...th].sort((a, b) => (b.state === 'BLOCKED') - (a.state === 'BLOCKED') || (b.state === 'RUNNABLE') - (a.state === 'RUNNABLE')).map((t) =>
-          `<details class="log" style="padding:4px 0"><summary style="display:grid;grid-template-columns:120px minmax(140px,240px) minmax(0,1fr);gap:10px;align-items:baseline;cursor:pointer"><span class="st ${t.state === 'BLOCKED' ? 'critical' : t.state === 'RUNNABLE' ? 'ok' : ''}">${esc(NAME[t.state] || t.state)}</span><b class="mono" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(t.name)}</b><span class="note" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${t.lock ? `기다리는 락: ${esc(t.lock)}${t.owner ? ` (쥐고 있는 스레드: ${esc(t.owner)})` : ''} · ` : ''}${esc((t.stack || [])[0] || '')}</span></summary><pre class="sqlfull">${esc((t.stack || []).join('\n'))}</pre></details>`).join('');
+          `<details class="log" style="padding:4px 0"><summary style="display:grid;grid-template-columns:var(--tcol,120px minmax(140px,240px) minmax(0,1fr));gap:10px;align-items:baseline;cursor:pointer"><span class="st ${t.state === 'BLOCKED' ? 'critical' : t.state === 'RUNNABLE' ? 'ok' : ''}">${esc(NAME[t.state] || t.state)}</span><b class="mono" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(t.name)}</b><span class="note" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${t.lock ? `기다리는 락: ${esc(t.lock)}${t.owner ? ` (쥐고 있는 스레드: ${esc(t.owner)})` : ''} · ` : ''}${esc((t.stack || [])[0] || '')}</span></summary><pre class="sqlfull">${esc((t.stack || []).join('\n'))}</pre></details>`).join('');
     }
     if (d.kind === 'histo') {
       const rows = x.classes || [];

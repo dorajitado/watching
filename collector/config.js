@@ -44,11 +44,14 @@ if (TLS_WANT) {
 const SCHEME = tlsFiles ? 'https' : 'http';
 // 자체 서명 인증서인지와, 설치할 때 인증서가 바뀌지 않았는지 확인할 값 (인증서 파일의 SHA-256)
 let tlsInfo = {};
+let caPem = null; // 에이전트에게 믿으라고 줄 인증서. 예비 서버의 인증서는 주 서버가 발급한 것이라, 그 주 서버의 인증서(ca.crt)를 준다
 if (tlsFiles) {
+  try { if (!process.env.WATCHING_TLS_CERT) caPem = fs.readFileSync(path.join(TLS_DIR, 'ca.crt')); } catch { /* 스스로 만든 인증서면 그 자체를 준다 */ }
   try {
     const x = new (require('node:crypto').X509Certificate)(tlsFiles.cert);
-    tlsInfo = { notAfter: Date.parse(x.validTo) || 0, selfSigned: x.issuer === x.subject, caSha256: require('node:crypto').createHash('sha256').update(tlsFiles.cert).digest('hex') };
+    tlsInfo = { notAfter: Date.parse(x.validTo) || 0, selfSigned: !!caPem || x.issuer === x.subject, caSha256: require('node:crypto').createHash('sha256').update(caPem || tlsFiles.cert).digest('hex') };
   } catch {}
+  caPem = caPem || tlsFiles.cert;
 }
 const RETENTION_MS = 10 * 60 * 1000; // 최근 10분 보관
 const WEB_DIR = path.join(__dirname, '..', 'web');
@@ -65,4 +68,4 @@ const RETRY_MS = String(process.env.WATCHING_RETRY_MS || '10000,60000,300000').s
 // 수집 서버 앞에 프록시 · 로드밸런서가 있으면 WATCHING_TRUST_PROXY=1 로 X-Forwarded-For 를 믿게 한다 (접속 지역 판단에 쓴다)
 const TRUST_PROXY = process.env.WATCHING_TRUST_PROXY === '1' || project.trustProxy === true;
 
-module.exports = { PORT, HOST, project, KEY_FILE, tlsFiles, SCHEME, tlsInfo, DATA_DIR, WEB_DIR, AGENT_DIR, RETENTION_MS, DASH_URL, RETRY_MS, TRUST_PROXY, lanIps };
+module.exports = { PORT, HOST, project, KEY_FILE, TLS_DIR, caPem, tlsFiles, SCHEME, tlsInfo, DATA_DIR, WEB_DIR, AGENT_DIR, RETENTION_MS, DASH_URL, RETRY_MS, TRUST_PROXY, lanIps };

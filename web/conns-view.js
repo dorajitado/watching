@@ -29,10 +29,10 @@
     const places = (rows) => new Set(rows.map((r) => (r.self ? 'self' : r.ip))).size;
     const busiest = [...data.out, ...data.in].sort((a, b) => b.n - a.n)[0];
     el.innerHTML =
-      `<div class="verdict">이 서버는 지금 <b>${places(data.out)}곳</b>을 부르고 있고(연결 ${sum(data.out)}개), <b>${places(data.in)}곳</b>에서 불리고 있습니다(연결 ${sum(data.in)}개).` +
+      `<div class="verdict">` + (data.out.length ? `이 서버는 지금 <b>${places(data.out)}곳</b>을 부르고 있습니다(연결 ${sum(data.out)}개).` : '이 서버가 지금 부르는 곳은 없습니다.') + (data.in.length ? ` <b>${places(data.in)}곳</b>이 이 서버에 접속해 있습니다(연결 ${sum(data.in)}개).` : ' 이 서버로 들어와 있는 연결은 없습니다.') +
       (busiest ? ` 연결이 가장 많은 곳은 ${busiest.self ? '이 서버 안' : esc(busiest.server || busiest.ip)} 의 <span class="mono">${busiest.port}</span>${busiest.svc ? ' (' + esc(busiest.svc) + ')' : ''} 포트로 <b>${busiest.n}개</b>입니다.` : '') +
       ` <span class="note">${fmtTime(data.t)} 기준</span></div>` +
-      `<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(380px,1fr));gap:10px;margin-top:10px">
+      `<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,380px),1fr));gap:10px;margin-top:10px">
         <div class="panel"><h2>이 서버가 부르는 곳 <span class="note">나가는 연결 · DB, 다른 서버, 외부 서비스</span></h2>${table(data.out, 'out')}</div>
         <div class="panel"><h2>이 서버를 부르는 곳 <span class="note">들어온 연결 · 이 서버의 포트로 접속한 쪽</span></h2>${table(data.in, 'in')}</div>
       </div>

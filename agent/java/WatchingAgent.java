@@ -17,6 +17,7 @@
 //   WATCHING_URL      수집 서버 주소 (기본 http://127.0.0.1:7700)
 //   WATCHING_APP      대시보드에 나올 이름 (기본: 실행한 메인 클래스 또는 jar 이름)
 //   WATCHING_KEY      프로젝트 키
+//   WATCHING_CA       수집 서버가 자체 서명 인증서로 HTTPS 를 쓸 때, 그 인증서 파일(PEM) 경로
 //   WATCHING_TRACE=0  요청 · SQL 추적을 끄고 런타임 지표만 보낸다
 //   WATCHING_SQL_RAW=1  SQL 원문을 그대로 기록 (기본은 상수 값을 ? 로 가린 모양만)
 //   WATCHING_DEBUG=1  어떤 클래스를 고쳤는지 표준 에러에 적는다
@@ -32,15 +33,18 @@ import java.util.jar.JarEntry;
 import java.util.jar.JarFile;
 import java.util.regex.*;
 import javax.management.*;
+import watching.rt.Gate;
 import watching.rt.Hooks;
 
 public class WatchingAgent {
-  static String url, app, key;
+  static volatile String url;
+  static String ca = ""; // 수집 서버가 자체 서명 인증서를 쓸 때 그 인증서 파일
+  static String app, key;
   static boolean diag;
   static long gcCountPrev = -1, gcTimePrev = -1;
   static int tick = 0;
 
-  static boolean started, tracing;
+  static boolean started, tracing, logs;
   static long droppedSeen;
 
   public static void premain(String args, Instrumentation inst) { start(inst); }
@@ -57,15 +61,25 @@ public class WatchingAgent {
     if (started) return;
     started = true;
     try {
-      url = conf("WATCHING_URL", "watching.url", "http://127.0.0.1:7700").replaceAll("/$", "");
+      // 수집 서버를 두 대로 운영하면 쉼표로 여럿 적을 수 있다. 수집 서버가 짝의 주소를 알려 주기도 한다
+      for (String u : conf("WATCHING_URL", "watching.url", "http://127.0.0.1:7700").split(",")) { u = u.trim().replaceAll("/$", ""); if (!u.isEmpty()) URLS.add(u); }
+      url = URLS.get(0);
       key = conf("WATCHING_KEY", "watching.key", "");
+      ca = conf("WATCHING_CA", "watching.ca", "");
       String cmd = System.getProperty("sun.java.command", "java-app").split(" ")[0];
       cmd = cmd.replaceAll(".*[\\\\/]", "").replaceAll("\\.jar$", "");
       app = conf("WATCHING_APP", "watching.app", cmd.substring(cmd.lastIndexOf('.') + 1));
       diag = !"0".equals(conf("WATCHING_DIAG", "watching.diag", "1"));
+      jbossInit(inst);
       String why;
       try { why = traceInit(inst); } catch (Throwable e) { why = String.valueOf(e); }
       tracing = why == null;
+      // Hooks · Gate 는 traceInit 이 부트스트랩 경로에 올린 뒤에만 건드린다 (먼저 읽히면 애플리케이션 쪽과 서로 다른 클래스가 된다)
+      Gate.allow = tracing && !"0".equals(conf("WATCHING_CONTROL", "watching.control", "1"));
+      Gate.lost = confLong("WATCHING_CONTROL_LOST_MS", "watching.control.lost", 300000, 1000);
+      Hooks.clientIp = !"0".equals(conf("WATCHING_CLIENT_IP", "watching.client.ip", "1"));
+      logs = !"0".equals(conf("WATCHING_LOGS", "watching.logs", "1"));
+      if (logs) WatchingLogs.install();
       Thread t = new Thread(WatchingAgent::loop, "watching-agent");
       t.setDaemon(true);
       t.start();
@@ -75,7 +89,7 @@ public class WatchingAgent {
         p.setPriority(Thread.MIN_PRIORITY);
         p.start();
       }
-      System.err.println("[watching] JVM 에이전트 시작: " + app + " → " + url + (tracing ? " · 요청 · SQL 추적 켜짐" : ""));
+      System.err.println("[watching] JVM 에이전트 시작: " + app + " → " + url + (tracing ? " · 요청 · " + (WatchingWeaver.methods ? "함수 · " : "") + "SQL 추적 켜짐" : ""));
       if (!tracing) System.err.println("[watching] 요청 · SQL 추적은 하지 않고 런타임 지표만 보냅니다: " + why);
     } catch (Throwable e) {
       System.err.println("[watching] 에이전트를 시작하지 못했습니다(애플리케이션은 그대로 실행됩니다): " + e);
@@ -89,6 +103,7 @@ public class WatchingAgent {
       "waitForReferencePendingList", "getQueuedCompletionStatus", "connect0", "recv0", "receive0", "nioAccept", "implAccept", "timedAccept", "dequeue0"));
   static long confLong(String env, String prop, long def, long min) { try { return Math.max(min, Long.parseLong(conf(env, prop, String.valueOf(def)))); } catch (Throwable e) { return def; } }
   static void profLoop() {
+    waitLogManager();
     final long step = confLong("WATCHING_PROFILE_STEP_MS", "watching.profile.step", 200, 20);
     final long every = confLong("WATCHING_PROFILE_EVERY_MS", "watching.profile.every", 60000, 2000);
     Map<String, long[]> acc = new HashMap<String, long[]>();
@@ -133,6 +148,33 @@ public class WatchingAgent {
     }
   }
 
+  // ---------- JBoss · WildFly ----------
+  // JBoss 는 자기 로그 관리자(org.jboss.logmanager)가 가장 먼저 자리 잡아야 한다. HTTP 전송이나 JVM 지표를 먼저 쓰면 JDK 기본 로그 관리자가
+  // 그 자리를 차지해 서버가 켜지지 않는다(WFLYLOG0078). 그래서 LogManager 가 읽힌 것을 본 뒤에 보내기 시작한다. 그 사이의 요청 기록은 모아 둔다.
+  static volatile boolean logReady = true;
+  static void jbossInit(Instrumentation inst) {
+    String cmd = System.getProperty("sun.java.command", ""), pkgs = System.getProperty("jboss.modules.system.pkgs");
+    if (pkgs == null && !cmd.contains("jboss-modules") && System.getProperty("jboss.home.dir") == null) return;
+    // JBoss 의 모듈 로더는 목록에 있는 패키지만 바깥에서 찾는다. 훅(watching.rt)을 넣어 두지 않으면 고친 클래스가 훅을 못 찾는다
+    System.setProperty("jboss.modules.system.pkgs", (pkgs == null || pkgs.isEmpty() ? "" : pkgs + ",") + "watching.rt");
+    if (inst == null) return;
+    for (Class<?> c : inst.getAllLoadedClasses()) if (c.getName().equals("java.util.logging.LogManager")) return; // 켜진 뒤에 붙인 경우
+    logReady = false;
+    inst.addTransformer(new java.lang.instrument.ClassFileTransformer() {
+      @Override public byte[] transform(ClassLoader l, String name, Class<?> c, java.security.ProtectionDomain d, byte[] b) {
+        if ("java/util/logging/LogManager".equals(name)) logReady = true;
+        return null;
+      }
+    });
+  }
+  static void waitLogManager() {
+    if (logReady) return;
+    try {
+      for (int i = 0; i < 600 && !logReady; i++) Thread.sleep(200);
+      Thread.sleep(2000); // 읽힌 직후에는 아직 자리를 잡는 중이다
+    } catch (InterruptedException e) { Thread.currentThread().interrupt(); }
+  }
+
   // ---------- 요청 · SQL 추적 준비 ----------
   // 되면 null, 안 되면 그 이유를 돌려준다. 안 돼도 런타임 지표는 그대로 보낸다.
   static final String ASM = "jdk.internal.org.objectweb.asm";
@@ -161,6 +203,11 @@ public class WatchingAgent {
     // 3) 변환기 등록
     boolean debug = "1".equals(conf("WATCHING_DEBUG", "watching.debug", "0"));
     Hooks.sqlRaw = "1".equals(conf("WATCHING_SQL_RAW", "watching.sql.raw", "0"));
+    String methods = conf("WATCHING_METHODS", "watching.methods", "").trim(), skip = conf("WATCHING_METHODS_IGNORE", "watching.methods.ignore", "").trim();
+    WatchingWeaver.methods = !methods.equals("0");
+    if (!methods.isEmpty() && !methods.equals("0") && !methods.equals("1") && !methods.equals("auto")) WatchingWeaver.only = WatchingWeaver.patterns(methods);
+    if (!skip.isEmpty()) WatchingWeaver.ignore = WatchingWeaver.patterns(skip);
+    WatchingWeaver.home = WatchingWeaver.homeOf(System.getProperty("sun.java.command"));
     WatchingWeaver.install(inst, debug);
     // 이미 읽힌 클래스는 고칠 수 없다 (실행 중에 붙인 경우). 그런 대상이 있으면 알려 준다.
     StringBuilder late = new StringBuilder();
@@ -174,6 +221,7 @@ public class WatchingAgent {
 
   // 추적 중이면 1초마다(끝난 요청 + 처리 중 목록), 아니면 5초마다 보낸다. 런타임 지표는 어느 쪽이든 5초마다.
   static void loop() {
+    waitLogManager();
     for (long n = 0; ; n++) {
       try {
         send(!tracing || n % 5 == 0);
@@ -205,6 +253,17 @@ public class WatchingAgent {
     while (heldChars > MAX_HELD_CHARS && HELD.size() > 0) { heldChars -= HELD.pollFirst().length(); Hooks.lost(HELD_N.pollFirst()); } // 오래된 것부터 버린다
   }
 
+  // 수집 서버 주소 목록과 지금 쓰는 곳. 닿지 않거나 대기 서버(503)면 다음 주소로 넘어간다
+  static final List<String> URLS = new java.util.concurrent.CopyOnWriteArrayList<String>();
+  static int urlAt = 0, urlMissed = 0;
+  static synchronized boolean nextUrl(String from) { // from: 실패한 주소. 다른 스레드가 이미 옮겼으면 움직이지 않는다
+    if (!from.equals(url)) return false;
+    // 한 바퀴를 다 돌아도 받는 곳이 없으면 true
+    urlAt = (urlAt + 1) % URLS.size();
+    url = URLS.get(urlAt);
+    return ++urlMissed >= URLS.size();
+  }
+
   // 한 번에 요청 2000건까지 싣고, 밀려 있으면 몇 번 더 보낸다
   static void send(boolean withRuntime) throws IOException {
     // 밀린 기록부터 보낸다 (실패하면 그대로 둔 채 다음 차례에 다시)
@@ -223,19 +282,31 @@ public class WatchingAgent {
       s.append("],\"active\":[");
       if (tracing) Hooks.active(s);
       s.append("]");
+      boolean more = logs && WatchingLogs.drain(s) >= WatchingLogs.PER_POST;
       if (withRuntime && round == 0) runtime(s);
+      s.append(",\"ctl\":").append(Gate.version()); // 지금 따르는 "몰림 막기" 설정의 번호 (-1 = 받지 않는다)
+      Map<String, Long> stopped = Gate.take();
+      if (!stopped.isEmpty()) {
+        s.append(",\"blocked\":{");
+        boolean first = true;
+        for (Map.Entry<String, Long> e : stopped.entrySet()) { if (!first) s.append(','); first = false; s.append(q(e.getKey())).append(':').append(e.getValue()); }
+        s.append('}');
+      }
       s.append("}");
       String back;
       try {
         back = post(s.toString());
       } catch (IOException | RuntimeException e) {
         if (n > 0) hold(txs.toString(), n); // 닿지 않음: 모아 두었다가 다시 보낸다
+        Gate.giveBack(stopped);
         throw e;
       }
       if (n > 0 && lastCode >= 500) hold(txs.toString(), n);
       else if (n > 0 && (lastCode < 200 || lastCode >= 300)) Hooks.lost(n);
+      if (lastCode >= 500) Gate.giveBack(stopped);
+      if (back != null) for (String p : Gate.learn(back)) if (p.matches("https?://[^\\s,]+") && !URLS.contains(p) && URLS.size() < 6) URLS.add(p);
       if (diag && back != null) handle(back);
-      if (!tracing || Hooks.pending() == 0) return;
+      if (!more && (!tracing || Hooks.pending() == 0)) return;
     }
   }
 
@@ -395,8 +466,28 @@ public class WatchingAgent {
       : code == 0 ? "수집 서버에 닿지 않습니다: " + url + " (계속 다시 시도합니다. 애플리케이션에는 영향이 없습니다)"
       : "수집 서버가 기록을 받지 않았습니다 (응답 " + code + "): " + url));
   }
+  // 수집 서버가 자체 서명 인증서로 HTTPS 를 쓰면 그 인증서 파일(PEM)을 WATCHING_CA 로 알려 준다.
+  // 에이전트가 수집 서버에 접속할 때만 쓴다: 애플리케이션이 믿는 인증서 목록은 건드리지 않는다.
+  static volatile javax.net.ssl.SSLSocketFactory caFactory;
+  static javax.net.ssl.SSLSocketFactory caFactory(String file) throws IOException {
+    if (caFactory != null) return caFactory;
+    try (InputStream in = new FileInputStream(file)) {
+      java.security.KeyStore ks = java.security.KeyStore.getInstance(java.security.KeyStore.getDefaultType());
+      ks.load(null, null);
+      int n = 0;
+      for (java.security.cert.Certificate x : java.security.cert.CertificateFactory.getInstance("X.509").generateCertificates(in)) ks.setCertificateEntry("ca" + n++, x);
+      javax.net.ssl.TrustManagerFactory tm = javax.net.ssl.TrustManagerFactory.getInstance(javax.net.ssl.TrustManagerFactory.getDefaultAlgorithm());
+      tm.init(ks);
+      javax.net.ssl.SSLContext s = javax.net.ssl.SSLContext.getInstance("TLS");
+      s.init(null, tm.getTrustManagers(), null);
+      return caFactory = s.getSocketFactory();
+    } catch (java.security.GeneralSecurityException e) { throw new IOException("인증서 파일을 읽을 수 없습니다: " + file + " (" + e.getMessage() + ")", e); }
+  }
+  static boolean tlsTold;
   static String post(String json) throws IOException {
-    HttpURLConnection c = (HttpURLConnection) URI.create(url + "/ingest").toURL().openConnection();
+    String to = url;
+    HttpURLConnection c = (HttpURLConnection) URI.create(to + "/ingest").toURL().openConnection();
+    if (!ca.isEmpty() && c instanceof javax.net.ssl.HttpsURLConnection) ((javax.net.ssl.HttpsURLConnection) c).setSSLSocketFactory(caFactory(ca));
     c.setConnectTimeout(5000);
     c.setReadTimeout(10000);
     c.setRequestMethod("POST");
@@ -407,9 +498,14 @@ public class WatchingAgent {
     try {
       try (OutputStream o = c.getOutputStream()) { o.write(json.getBytes(StandardCharsets.UTF_8)); }
       code = c.getResponseCode();
-    } catch (IOException e) { tell(0); throw e; }
+    } catch (IOException e) {
+      if (nextUrl(to)) tell(0);
+      if (e instanceof javax.net.ssl.SSLException && !tlsTold) { tlsTold = true; System.err.println("[watching] 수집 서버의 인증서를 믿을 수 없습니다: " + to + " — 자체 서명 인증서면 그 파일을 WATCHING_CA 로 알려 주세요 (" + e.getMessage() + ")"); }
+      throw e;
+    }
     lastCode = code;
-    tell(code);
+    if (code >= 500) { if (nextUrl(to)) tell(code); }
+    else { urlMissed = 0; tell(code); if (code == 200 || code == 204) Gate.ok(); }
     if (code != 200) { c.disconnect(); return null; }
     try (InputStream in = c.getInputStream()) { return new String(in.readAllBytes(), StandardCharsets.UTF_8); }
   }

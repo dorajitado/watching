@@ -52,8 +52,14 @@ npm run test:quick  # 서버를 띄우지 않는 단위 테스트만 (1초)
 | `collector-storage.test.js` | 재시작 뒤 유지, 저장 파일 잠금, 꺼져 있던 사이의 알림 |
 | `collector-smoke.test.js` | 모든 주소를 한 번씩 불러 서버 오류가 없는지 |
 | `agent.test.js` | SQL 값 가리기, 에이전트가 붙은 앱의 예외 전달, ESM 앱, 서버 에이전트 |
-| `java-agent.test.js` | Java 에이전트의 외부 호출 추적 (send · sendAsync · OkHttp). JDK 가 없으면 건너뜀 |
+| `flow.test.js` | 함수 흐름(부른 순서 · 깊이 · 예외 · 동시에 도는 요청 · 횟수 제한)과 로그 자동 수집: Node.js · Python · Java |
+| `java-agent.test.js` | Java 에이전트의 외부 호출 추적 (send · sendAsync · OkHttp), JBoss 처럼 켜지는 프로그램. JDK 가 없으면 건너뜀 |
 | `collector-upkeep.test.js` | 알림 재전송, 알림 잠시 끄기, 다시 켠 뒤의 "해소", 상태 확인 주소, 살아 있다는 신호, 백업, 알림 기록 조회, 시계 차이 · 늦은 기록, URL 내용 · 느림 확인 |
+| `stats.test.js` | 외부 호출별 · 부른 쪽별 · 접속 IP별 통계와 추이 비교, IP 가리기 |
+| `control.test.js` | 몰리는 요청 막기: 정한 수까지만 들여보내기, 끊기면 풀림, 수집 서버 주소가 둘일 때 (Node.js · Java · Python) |
+| `dbsnap.test.js` | 지난 시점의 DB 세션 |
+| `ha.test.js` | 이중화: 연결 · 따라 적기 · 이어받기 · 자리 바꾸기 · 끄기 |
+| `failover.test.js` | 에이전트가 예비 서버로 옮겨 가는지, 자체 서명 인증서를 쓰는 HTTPS 수집 서버에 붙는지 |
 | `profile.test.js` | 상시 프로파일링: 수집 서버의 합치기 · 권한, 실제 Node.js · JVM 프로세스에서 CPU 를 쓰는 함수 찾기 |
 | `python-agent.test.js` | Python 에이전트: 요청 · SQL · 외부 호출 · 프로파일. Python 이 없으면 건너뜀. Flask · FastAPI 는 아래 준비를 한 경우만 |
 | `java-real-libs.test.js` | 실제 OkHttp · Apache HttpClient 로 외부 호출 추적. 아래 준비를 한 경우만 |
@@ -66,7 +72,7 @@ npm run test:quick  # 서버를 띄우지 않는 단위 테스트만 (1초)
 OkHttp · Apache HttpClient · Flask · FastAPI 로 확인하는 테스트는 라이브러리가 있을 때만 돌고, 없으면 건너뜁니다. 저장소에는 라이브러리를 넣지 않습니다.
 
 - **Java**: `test/lib-java/` 폴더에 Maven Central 의 jar 를 둡니다 — `okhttp-4.12.0`, `okio-jvm-3.6.0`, `kotlin-stdlib-1.9.10`, `okhttp-3.14.9`, `okio-1.17.2`, `httpclient-4.5.14`, `httpcore-4.4.16`, `commons-logging-1.2`, `commons-codec-1.11`, `httpclient5-5.3.1`, `httpcore5-5.2.4`, `httpcore5-h2-5.2.4`, `slf4j-api-1.7.36`
-- **Python**: `python -m venv test/lib-python` 으로 가상 환경을 만들고 그 안에 `pip install flask requests fastapi uvicorn`
+- **Python**: `python -m venv test/lib-python` 으로 가상 환경을 만들고 그 안에 `pip install flask requests fastapi uvicorn httpx aiohttp`
 
 ## 애플리케이션 붙이기 (Java · Node.js · Python)
 
@@ -83,9 +89,43 @@ OkHttp · Apache HttpClient · Flask · FastAPI 로 확인하는 테스트는 �
 
 코드는 고치지 않습니다. 그만두려면 앞에 붙인 것을 빼고 `watching` 폴더를 지웁니다. `watching/watching.env`(윈도우는 `env.cmd`)에는 프로젝트 키가 들어 있습니다. git 에는 저절로 제외되지만, 다른 방법으로 폴더를 나눠 줄 때는 빼고 주세요.
 
-- **Java**: 11 이상에서 기록합니다. 그보다 낮은 버전에서는 안내 한 줄만 남기고 애플리케이션은 평소처럼 뜹니다. Tomcat 은 `bin/setenv.sh` 로 붙입니다(화면에 나옵니다).
-- **로그**: Node.js 의 `console` 출력만 저절로 모읍니다. Java · Python 의 로그는 파일로 남기고 서버 에이전트가 읽게 합니다.
-- **실제로 돌려 확인한 것**: Express(npm start), Flask(gunicorn), FastAPI, Tomcat 10.1(JSP · 서블릿), JDK 내장 서버. Django · PyMySQL · psycopg 는 코드만 있고 실행해 보지 못했습니다.
+- **Java**: 11 이상에서 기록합니다. 그보다 낮은 버전에서는 안내 한 줄만 남기고 애플리케이션은 평소처럼 뜹니다. Tomcat 은 `bin/setenv.sh`, JBoss(WildFly)는 `bin/standalone.conf` 로 붙입니다(화면에 나옵니다).
+- **로그**: 콘솔에 찍는 로그를 저절로 모으고, 그 줄을 남긴 요청과 이어 줍니다 (Java 의 Logback · Log4j2 · java.util.logging, Node.js 의 console · pino · winston · morgan, Python 의 logging · print). 파일에만 남기는 로그는 서버 에이전트가 읽게 합니다. 끄기: `WATCHING_LOGS=0`
+- **실제로 돌려 확인한 것**: Spring Boot 3.3(JDK 21) · 2.7(JDK 11, systemd 서비스), Tomcat 10.1(JSP · 서블릿), WildFly 42(서블릿 · JAX-RS · EJB), Express(CommonJS · ESM), Flask · Django(gunicorn), FastAPI(uvicorn). DB 드라이버: PostgreSQL JDBC, pg, mysql2, psycopg(비동기 포함), asyncpg(SQLAlchemy 포함), PyMySQL, aiomysql
+
+### 함수 흐름: API → 함수 → SQL
+
+요청 상세에서 요청 하나가 부른 함수를 **부른 순서와 깊이 그대로** 봅니다. 줄마다 걸린 시간과 소스 위치(파일:줄)가 나오고, 다른 서비스로 넘어간 호출은 그 서비스의 함수와 SQL 까지 이어집니다. 실패한 요청은 예외가 시작된 함수를 짚어 줍니다.
+
+- **내 코드만** 기록합니다. 라이브러리와 프레임워크 안쪽은 뺍니다. 값을 돌려주기만 하는 아주 짧은 함수도 뺍니다.
+- 같은 함수를 되풀이해 부르면 한 줄에 횟수로 묶습니다. 요청 하나에 300줄, 시간을 재는 호출 5,000번까지만 적습니다.
+- 방식: Java 는 클래스를 읽을 때 바이트코드에, Node.js 는 파일을 읽을 때 소스에 시간 재는 코드를 넣고, Python 은 `sys.monitoring`(3.12 이상)을 씁니다.
+
+| 환경 변수 | 뜻 |
+|---|---|
+| `WATCHING_METHODS=0` | 함수 흐름을 끕니다 (요청 · SQL · 외부 호출은 그대로) |
+| `WATCHING_METHODS=com.shop.*` | 적어 준 것만 기록합니다 (Java 는 패키지 · 클래스, Node.js · Python 은 파일이나 함수 이름). 쉼표로 여러 개 |
+| `WATCHING_METHODS_IGNORE=...` | 적어 준 것은 뺍니다 |
+
+한계: Python 3.11 이하와 JDK 24 이상에서는 함수 흐름이 나오지 않습니다. Node.js 의 ESM(`import`) 앱은 22.15 이상이 필요합니다. Java 에서 다른 스레드로 넘긴 일(@Async, CompletableFuture)은 그 요청에 이어지지 않습니다.
+
+## DB · 네트워크 장비
+
+화면의 명령 한 줄이 서비스로 설치하므로 재부팅해도 저절로 다시 켜집니다 (`install.sh --db` · `--snmp`, 윈도우는 `install.ps1 -Db` · `-Snmp`). 같은 PC 에서 다른 DB 나 장비로 한 번 더 실행하면 목록에 더해지고, `--remove <이름>` 으로 하나만 뺍니다.
+
+## 수집 서버 두 대로 운영하기 (이중화)
+
+한 대가 죽어도 모니터링이 이어지게 하려면 컴퓨터를 한 대 더 준비합니다.
+
+1. 대시보드의 **관리 → 수집 서버 → 이중화** 에서 **예비 서버 연결하기** 를 누릅니다.
+2. 두 번째 컴퓨터에 이 폴더를 복사하고, 화면에 나온 명령을 실행합니다. (`node collector/join.js <주 서버 주소> <한 번 쓰는 코드>`)
+3. 화면이 "따라오는 중"으로 바뀌면 끝입니다. 두 번째 컴퓨터에서도 다음부터는 평소처럼 `node collector/server.js` 로 켭니다.
+
+- 주 서버가 죽으면 10~15초 뒤 예비 서버가 이어받습니다. 에이전트는 예비 서버의 주소를 저절로 배우므로 고칠 것이 없습니다.
+- 주 서버가 죽기 직전 1~2초의 기록은 빠질 수 있습니다. 화면에서 직접 넘길 때는 빠지지 않습니다.
+- 주 서버가 자체 서명 인증서로 HTTPS 를 쓰면, 예비 서버의 인증서는 주 서버가 발급해 줍니다.
+- 브라우저 스크립트까지 이어지게 하려면 앞에 로드밸런서를 두고 `/health?active=1` 이 200 인 쪽으로 보냅니다.
+- 여러 대가 양을 나눠 받는 구조는 아닙니다. 한 대가 모두 받고, 다른 한 대는 따라 적습니다.
 
 ## 수집 서버의 구성
 
@@ -102,5 +142,7 @@ OkHttp · Apache HttpClient · Flask · FastAPI 로 확인하는 테스트는 �
 | `http-access.js` | 로그인과 권한 검사 (한 곳에서만 한다) |
 | `http-agent.js`, `http-read.js`, `http-admin.js` | 에이전트용 주소, 조회 API, 설정을 바꾸는 API |
 | `upkeep.js`, `backup-worker.js` | 수집 서버 자신을 돌보는 일: 상태 확인 주소(`/health`), 살아 있다는 신호, 백업, 인증서 만료 확인 |
+| `ha.js`, `standby.js`, `join.js`, `ha-log.js`, `ha-net.js` | 이중화: 주 서버 쪽 / 예비 서버로 돌 때 / 연결 명령 / 저장 내용 따라 적기 / 두 서버 사이의 암호화 통신 |
+| `stats.js`, `control.js` | 외부 호출 · 부른 쪽 · 접속 IP 통계 / 몰리는 요청 막기 |
 | `clean.js` | 밖에서 온 값을 다듬는 함수 |
 | `storage.js`, `auth.js`, `rum.js`, `dbmon.js` … | 저장, 로그인, 브라우저, DB 등 기능별 모듈 |

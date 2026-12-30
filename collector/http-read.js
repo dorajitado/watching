@@ -43,8 +43,15 @@ module.exports = function createReadRoutes(S) {
     // 지금 켜져 있는 문제와 누가 확인했는지 (볼 수 있는 대상의 것만)
     if (url.pathname === '/api/firing' && req.method === 'GET') return sendJson(res, 200, { firing: S.firingList().filter((f) => (f.target ? can(me, f.target.kind, f.target.name) : !scoped(me))) });
     if (url.pathname === '/api/mute' && req.method === 'GET') return sendJson(res, 200, { mute: S.muteState() });
+    if (url.pathname === '/api/ha' && req.method === 'GET') return me.role === 'admin' && !me.api ? sendJson(res, 200, S.ha.view()) : sendJson(res, 403, { error: '관리자만 볼 수 있습니다' });
     if (url.pathname === '/api/upkeep' && req.method === 'GET') return me.role === 'admin' && !me.api ? sendJson(res, 200, S.upkeep.view()) : sendJson(res, 403, { error: '관리자만 볼 수 있습니다' });
     if (url.pathname === '/api/custom-rules' && req.method === 'GET') return sendJson(res, 200, { rules: customState() });
+    const past = req.method === 'GET' && /^\/api\/db\/([^/]+)\/snap$/.exec(url.pathname);
+    if (past) {
+      const n = (k) => Number(url.searchParams.get(k)) || 0;
+      if (!n('at') && !(n('from') && n('to'))) return sendJson(res, 400, { error: '언제를 볼지 적어 주세요 (at 또는 from · to)' });
+      return sendJson(res, 200, dbmon.snap(dec(past[1]), { at: n('at'), from: n('from'), to: n('to') }));
+    }
     if (url.pathname.startsWith('/api/db/') && req.method === 'GET') {
       const to = Number(url.searchParams.get('to')) || Date.now();
       return sendJson(res, 200, dbmon.view(dec(url.pathname.slice(8)), Number(url.searchParams.get('from')) || to - 600000, to));
@@ -182,11 +189,29 @@ module.exports = function createReadRoutes(S) {
     const relm = /^\/api\/app\/([^/]+)\/releases$/.exec(url.pathname);
     if (relm) return sendJson(res, 200, releases.view(dec(relm[1]), url.searchParams.get('rel') || ''));
     // /api/app/<이름>/stats | tx | services
-    const m = /^\/api\/app\/([^/]+)\/(stats|tx|services|range)$/.exec(url.pathname);
+    const m = /^\/api\/app\/([^/]+)\/(stats|trend|control|tx|services|range)$/.exec(url.pathname);
     if (m) {
       const name = dec(m[1]);
       storage.flush(); // 방금 들어온 것까지 포함해서 읽는다
-      if (m[2] === 'stats') return sendJson(res, 200, storage.appStats(name, from, to));
+      if (m[2] === 'stats') {
+        const d = storage.appStats(name, from, to), more = S.stats.view(name, from, to);
+        // 요청 한 건 한 건은 몇 시간만 남는다. 그보다 앞의 기간까지 고르면 1분 합계로 만든 표를 쓴다 (건수가 더 많은 쪽이 온전한 기록이다)
+        if (from < Date.now() - storage.keepTxMs) {
+          const long = S.stats.services(name, from, to), n = long.reduce((a, x) => a + x.count, 0);
+          if (n > d.total) { d.services = long; d.total = n; d.long = true; }
+          d.txFrom = Math.max(from, Date.now() - storage.keepTxMs); // 에러 목록은 이때부터만 있다
+        }
+        for (const x of d.services) x.k = S.stats.hashOf('svc', x);
+        for (const x of d.sqls) x.k = S.stats.hashOf('sql', x);
+        // 일부 대상만 보는 계정에게는 볼 수 없는 애플리케이션의 이름을 알리지 않는다
+        for (const c of more.callers) if (c.kind === 'app' && !can(me, 'app', c.caller)) { c.caller = ''; c.kind = 'hidden'; }
+        return sendJson(res, 200, { ...d, ...more, admin: me.role === 'admin' });
+      }
+      if (m[2] === 'control') return sendJson(res, 200, { ...S.control.view(name, from, to), admin: me.role === 'admin' });
+      if (m[2] === 'trend') {
+        const t = S.stats.trend(name, q.get('dim') || 'svc', String(q.get('k') || '').split(',').filter(Boolean), from, to);
+        return t ? sendJson(res, 200, t) : sendJson(res, 400, { error: '모르는 통계 종류입니다' });
+      }
       if (m[2] === 'services') return sendJson(res, 200, storage.services(name, from, to));
       if (m[2] === 'range') return sendJson(res, 200, storage.appRange(name, from, to, Math.max(50, Math.min(10000, Number(q.get('apdex')) || 500))));
       return sendJson(res, 200, storage.searchTx(name, from, to, {

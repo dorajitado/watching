@@ -171,5 +171,5 @@ module.exports = function createGeo({ dataDir }) {
   const status = () => ({ ...info, busy, source: 'DB-IP (IP to Country Lite, CC BY 4.0)', sourceUrl: 'https://db-ip.com' });
 
   load();
-  return { lookup, status, download, load };
+  return { lookup, isPrivate, status, download, load };
 };

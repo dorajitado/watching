@@ -23,7 +23,7 @@ function strict(v, soft, okStr, depth = 0) {
   return out;
 }
 // 요청 기록에서 숫자여야 하는 값들
-const NUM_KEYS = ['rows', 'status', 'count', 'n', 'size', 'bytes', 'port', 'pid', 'line', 'col', 'ms', 'cpu', 'depth', 'calls', 'affected', 'retries', 'elapsed', 'start', 'end', 'el', 'off', 'sqlTime', 'sqlCount', 'apiTime'];
+const NUM_KEYS = ['rows', 'status', 'count', 'n', 'size', 'bytes', 'port', 'pid', 'line', 'col', 'ms', 'cpu', 'depth', 'calls', 'affected', 'retries', 'elapsed', 'start', 'end', 'el', 'off', 'p', 'sqlTime', 'sqlCount', 'apiTime'];
 function numKeys(o) { if (o && typeof o === 'object') for (const k of NUM_KEYS) if (o[k] != null && typeof o[k] !== 'number') { const n = Number(o[k]); if (typeof o[k] !== 'object' && Number.isFinite(n)) o[k] = n; else delete o[k]; } return o; }
 
 const oneLine = (v, max) => String(v == null ? '' : v).replace(/[\r\n]/g, '').trim().slice(0, max);
@@ -46,7 +46,12 @@ function cleanTx(x) {
     ...st, t: String(st.t || 'method').slice(0, 20), name: String(st.name == null ? '' : st.name).slice(0, 20000), target: st.target == null ? undefined : String(st.target).slice(0, 200),
     off: Math.max(0, num(st.off)), el: Math.max(0, num(st.el)), err: st.err == null || st.err === false ? null : String(st.err).slice(0, 2000),
   }));
-  for (const st of steps) numKeys(st);
+  steps.forEach((st, i) => {
+    numKeys(st);
+    if (st.p !== undefined && !(Number.isInteger(st.p) && st.p >= 0 && st.p < i)) delete st.p; // 이 구간을 부른 함수의 번호: 반드시 앞에 있다 (서로를 가리켜 화면이 끝없이 돌지 않게)
+    if (st.src !== undefined) st.src = String(st.src).slice(0, 300);
+  });
+  for (const k of ['ip', 'fwd', 'from', 'parent']) if (x[k] != null) x[k] = typeof x[k] === 'string' ? x[k].slice(0, k === 'fwd' ? 500 : 64) : undefined;
   return { ...numKeys({ ...x }), id, service: String(x.service == null ? '(이름 없음)' : x.service).slice(0, 300), start: num(x.start, end - elapsed), end, elapsed,
     error: x.error == null || x.error === false ? null : String(x.error).slice(0, 2000), sqlTime: Math.max(0, num(x.sqlTime)), sqlCount: Math.max(0, num(x.sqlCount)), apiTime: Math.max(0, num(x.apiTime)), steps };
 }

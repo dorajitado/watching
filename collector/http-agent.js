@@ -9,7 +9,9 @@ module.exports = function createAgentRoutes(S) {
   // 처리했으면 그 결과를, 이 파일이 맡는 주소가 아니면 PASS 를 돌려준다
   function agentRoutes(req, res, url) {
     // 상태 확인: 로그인 없이 열린다 (바깥의 감시 도구 · 로드밸런서용). 살아 있는지만 알려 주고 다른 정보는 주지 않는다.
-    if (url.pathname === '/health' && (req.method === 'GET' || req.method === 'HEAD')) { const h = S.health(); return sendJson(res, h.ok ? 200 : 503, h); }
+    if (url.pathname === '/health' && (req.method === 'GET' || req.method === 'HEAD')) { const h = { ...S.health(), role: 'active' }; return sendJson(res, h.ok ? 200 : 503, h); }
+    // 예비 서버로 넘기는 몇 초 동안은 받지 않는다 (에이전트가 들고 있다가 넘어간 쪽에 보낸다)
+    if (req.method === 'POST' && S.ha.busy()) { req.resume(); return sendJson(res, 503, { error: 'moving' }); }
     // OpenTelemetry 표준 형식(OTLP/HTTP JSON)의 추적 데이터
     const otlp = req.method === 'POST' && /^\/v1\/(traces|logs|metrics)$/.exec(url.pathname);
     if (otlp) {
@@ -70,7 +72,10 @@ module.exports = function createAgentRoutes(S) {
           S.ingestProject = proj;
           try { ingest(msg); } finally { S.ingestProject = null; }
           if (msg && USAGE_KIND[msg.type] && msg.agent) ops.usage(USAGE_KIND[msg.type], String(msg.agent), size);
-          const back = msg && msg.type === 'app' ? takeDiag(String(msg.agent || '').slice(0, 80)) : msg && msg.type === 'db' ? dbmon.take(String(msg.agent || '').slice(0, 80)) : null;
+          let back = msg && msg.type === 'app' ? takeDiag(String(msg.agent || '').slice(0, 80)) : msg && msg.type === 'db' ? dbmon.take(String(msg.agent || '').slice(0, 80)) : null;
+          if (msg && msg.type === 'app' && typeof msg.agent === 'string' && targets.has('app:' + msg.agent.slice(0, 80))) { const ctl = S.control.exchange({ ...msg, agent: msg.agent.slice(0, 80) }); if (ctl) back = { ...back, ctl }; } // 몰림 막기 설정이 바뀌었으면 실어 보낸다
+          const peers = S.ha.peers();
+          if (peers.length) back = { ...back, peers }; // 예비 서버의 주소. 이 서버가 답하지 않으면 에이전트가 그쪽으로 보낸다
           if (back) sendJson(res, 200, back);
           else res.writeHead(204).end();
         } catch {
@@ -121,7 +126,7 @@ module.exports = function createAgentRoutes(S) {
     if (url.pathname === '/install/ca.crt') {
       if (!tlsFiles) return res.writeHead(404).end();
       res.writeHead(200, { 'content-type': 'application/x-pem-file', 'cache-control': 'no-store' });
-      return res.end(tlsFiles.cert);
+      return res.end(S.caPem);
     }
     if (['/install.sh', '/install.ps1', '/attach.sh', '/attach.ps1'].includes(url.pathname) || url.pathname.startsWith('/install/')) {
       if (!isLocal(req) && !keyOk(req)) return sendJson(res, 401, { error: 'invalid project key' });
@@ -136,11 +141,11 @@ module.exports = function createAgentRoutes(S) {
       }
       // Python 에이전트: 파일 세 개 (sitecustomize.py 는 받는 쪽에서 auto/ 폴더에 둔다)
       const PY = { 'python/watching_agent.py': 'python/watching_agent.py', 'python/watching_run.py': 'python/watching_run.py', 'python/sitecustomize.py': 'python/auto/sitecustomize.py' };
-      if (!PY[name] && !['install.sh', 'install.ps1', 'attach.sh', 'attach.ps1', 'server-agent.js', 'tracer.js', 'auto.js', 'db-agent.js', 'snmp-agent.js'].includes(name)) return res.writeHead(404).end();
+      if (!PY[name] && !['install.sh', 'install.ps1', 'attach.sh', 'attach.ps1', 'server-agent.js', 'tracer.js', 'auto.js', 'methods.js', 'vendor/acorn.js', 'db-agent.js', 'snmp-agent.js'].includes(name)) return res.writeHead(404).end();
       fs.readFile(path.join(__dirname, '..', 'agent', PY[name] || name), 'utf8', (err, text) => {
         if (err) return res.writeHead(404).end();
         // 설치 스크립트에는 "이 파일을 받은 주소"를 수집 서버 주소로 채워 준다
-        const body = text.replace(/\r\n/g, '\n').replace('__URL__', () => `${SCHEME}://${req.headers.host}`)
+        const body = text.replace(/\r\n/g, '\n').replace('__URL__', () => `${SCHEME}://${req.headers.host}`).replace('__PEERS__', () => S.ha.peers().join(','))
           .replace('__KEY__', (m) => (keyOk(req) ? String(req.headers['x-watching-key']) : m)); // 맞는 키로 받아 간 경우에만 그 키를 채워 준다
         res.writeHead(200, { 'content-type': 'text/plain; charset=utf-8', 'cache-control': 'no-store' });
         res.end(body);

@@ -13,7 +13,9 @@ const norm = (m) =>
 
 function errKey(x) {
   if (!x || !x.error) return null;
-  const st = (x.steps || []).find((s) => s && s.stack);
+  // 중간에 잡혀서 처리된 예외도 구간에 남는다. 요청을 실패하게 한 메시지와 같은 것을 먼저 고른다
+  const withStack = (x.steps || []).filter((s) => s && s.stack);
+  const st = withStack.find((s) => s.err && String(x.error).includes(String(s.err).split('\n')[0].slice(0, 200))) || withStack[0];
   const lines = String((st && st.stack) || x.stack || '').split('\n');
   const tm = /^([A-Za-z_$][\w$.]*)\s*:/.exec(lines[0] || '');
   const type = tm ? tm[1] : '';

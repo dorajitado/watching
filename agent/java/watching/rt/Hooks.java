@@ -28,6 +28,7 @@ public final class Hooks {
   public static final int SQL = 1, SERVLET = 2, EXCHANGE = 3, URLCONN = 4, HTTPCLIENT = 5, POOL = 6, HTTPASYNC = 7, OKHTTP = 8, OKENQ = 9, OKCHAIN = 10, APACHE4 = 11, APACHE5 = 12;
 
   public static volatile boolean on = false; // 에이전트가 준비를 마치면 켠다
+  public static volatile boolean clientIp = true; // WATCHING_CLIENT_IP=0: 접속한 쪽의 주소를 보내지 않는다
   public static volatile boolean sqlRaw = false; // WATCHING_SQL_RAW=1: SQL 원문도 함께 기록
 
   static final int MAX_STEPS = 500; // 요청 하나에 남기는 구간 수 (수집 서버도 500개까지만 받는다)
@@ -37,6 +38,9 @@ public final class Hooks {
   static final AtomicLong DROPPED = new AtomicLong();
   static final Object NESTED_SQL = new Object(), NESTED_API = new Object();
 
+  // 이 스레드가 처리 중인 요청의 번호 (없으면 null). 로그 줄을 요청과 잇는 데 쓴다
+  public static String txId() { Tx tx = TL.get().tx; return tx == null ? null : tx.id; }
+
   static final class State {
     Tx tx; // 이 스레드가 처리 중인 요청
     int sqlDepth, apiDepth; // 드라이버가 안에서 자기 메서드를 다시 부를 때 두 번 세지 않으려고
@@ -44,7 +48,8 @@ public final class Hooks {
   }
 
   static final class Tx {
-    String id, service, trace, parent, rum, error;
+    String id, service, trace, parent, rum, error, ip, fwd;
+    Gate.Pass pass; // 몰림 막기: 나갈 때 돌려줄 자리
     long start, t0, end;
     long elapsed, sqlNs, apiNs;
     final AtomicLong apiAsync = new AtomicLong(); // 기다리지 않는 호출이 다른 스레드에서 끝나며 더하는 시간
@@ -53,12 +58,22 @@ public final class Hooks {
     volatile Step current;
     Object resp; // 끝날 때 상태 코드를 읽을 객체
     int kind;
+    // 함수 흐름: 지금 들어와 있는 함수들
+    int md, mcalls;
+    Step[] ms; // 깊이별로 지금 재고 있는 함수 (기록하지 않는 함수면 null)
+    Step mcur, mlast; // 가장 안쪽의 기록 중인 함수 · 맨 바깥에서 마지막으로 부른 함수
+    Throwable lastErr; // 마지막으로 적은 예외. 바깥 함수를 지나가며 같은 예외를 여러 번 적지 않게 한다
+    int errs;
   }
 
   static final class Step {
     String t, name, target, err, stack, raw;
     long off, el, t0, rows = -1;
     int status;
+    int i = -1, p = -1; // 이 구간의 번호 · 이 구간을 부른 함수의 번호 (-1: 요청에서 바로)
+    int mid = -1, n, kids; // 함수: 함수 번호 · 이어서 부른 횟수 · 이 함수가 부른 것의 수
+    long ns; // 함수: 걸린 시간의 합
+    Step up, last; // 함수: 부른 함수 · 마지막으로 부른 것
     int via; // 0 보통, 1 OkHttp, 2 기다리지 않는 호출(끝나는 시각을 나중에 적는다), 3 OkHttp enqueue, 4 Apache HttpClient 4, 5 Apache HttpClient 5
     Pending pending; // via 3: 다른 스레드에서 응답이 올 때 마무리할 것
     Step outer;
@@ -84,8 +99,8 @@ public final class Hooks {
       try {
         switch (kind) {
           case SQL: return sqlEnter(s, self, a0);
-          case SERVLET: return s.tx != null ? null : txEnter(s, kind, servletInfo(a0), a1);
-          case EXCHANGE: return s.tx != null ? null : txEnter(s, kind, exchangeInfo(a0), a0);
+          case SERVLET: return s.tx != null ? null : arrive(s, kind, servletInfo(a0), a1);
+          case EXCHANGE: return s.tx != null ? null : arrive(s, kind, exchangeInfo(a0), a0);
           case URLCONN: return urlEnter(s, self);
           case HTTPCLIENT: return clientEnter(s, a0);
           case HTTPASYNC: { Object c = clientEnter(s, a0); if (c instanceof Step) ((Step) c).via = 2; return c; }
@@ -102,6 +117,24 @@ public final class Hooks {
       return null;
     }
   }
+
+  // 요청이 들어왔다: 몰림 막기로 막아야 하면 안내 화면으로 답하고 BLOCKED 를 돌려준다
+  static Object arrive(State s, int kind, String[] info, Object resp) throws Exception {
+    if (info == null) return null;
+    Object g = Gate.enter(info[0], info[1]);
+    if (g == Gate.BLOCKED) {
+      String[] r = Gate.reply(info[0], info[6]);
+      boolean head = "HEAD".equals(info[0]);
+      if (kind == SERVLET) Gate.answerServlet(resp, r, head); else Gate.answerExchange(resp, r, head);
+      return Gate.BLOCKED;
+    }
+    Tx tx = (Tx) txEnter(s, kind, info, resp);
+    if (g instanceof Gate.Pass) tx.pass = (Gate.Pass) g;
+    return tx;
+  }
+
+  // 계측한 입구 메서드가 부른다: 막은 요청이면 원래 메서드를 부르지 않고 바로 돌아간다
+  public static boolean stopped(Object ctx) { return ctx == Gate.BLOCKED; }
 
   // 메서드에서 나올 때. result: 돌려준 객체(없으면 null), t: 던져진 예외(없으면 null), n: 정수 결과(없으면 -1)
   public static void exit(Object ctx, Object result, Throwable t, long n) {
@@ -207,7 +240,7 @@ public final class Hooks {
   // 요청 (트랜잭션)
   // =====================================================================
 
-  // info: { 메서드, 경로, traceparent 헤더, x-watching-rum 헤더 }
+  // info: { 메서드, 경로, traceparent 헤더, x-watching-rum 헤더, 접속한 쪽의 주소, x-forwarded-for 헤더, accept 헤더 }
   static Object txEnter(State s, int kind, String[] info, Object resp) {
     if (info == null) return null;
     Tx tx = new Tx();
@@ -225,6 +258,7 @@ public final class Hooks {
       }
     }
     if (info[3] != null && !info[3].isEmpty()) tx.rum = cut(info[3], 32);
+    if (clientIp) { tx.ip = info[4]; String f = info[5]; tx.fwd = f != null && f.length() > 300 ? f.substring(f.length() - 300) : f; }
     tx.start = System.currentTimeMillis();
     tx.t0 = System.nanoTime();
     s.sqlDepth = 0;
@@ -240,6 +274,7 @@ public final class Hooks {
     s.sqlDepth = 0;
     s.apiDepth = 0;
     ACTIVE.remove(tx);
+    if (tx.pass != null) { tx.pass.leave(); tx.pass = null; }
     tx.apiNs += tx.apiAsync.get();
     tx.elapsed = Math.round(ns / 1e6);
     tx.end = tx.start + tx.elapsed;
@@ -254,8 +289,15 @@ public final class Hooks {
       tx.error = message(t);
     } else if (status >= 500) {
       // 응답이 5xx 이면 에러로 적고, 원인이 된 구간의 메시지를 함께 남긴다 (Node.js 에이전트와 같은 모양)
-      String cause = null;
-      for (int i = tx.steps.size() - 1; i >= 0 && cause == null; i--) cause = tx.steps.get(i).err;
+      // 'HTTP 500' 뿐이면 어느 호출이 그렇게 답했는지 적는다
+      String cause = null, bare = null;
+      for (int i = tx.steps.size() - 1; i >= 0 && cause == null; i--) {
+        Step b = tx.steps.get(i);
+        if (b.err == null) continue;
+        if (b.mid >= 0 || !b.err.startsWith("HTTP ") || b.err.length() > 8) cause = b.err;
+        else if (bare == null) bare = (b.target == null ? "" : b.target + " ") + b.name + " 호출이 " + b.err + " 으로 답함";
+      }
+      if (cause == null) cause = bare;
       tx.error = "HTTP " + status + (cause == null ? "" : " · " + cause);
     }
     if (!DONE.offer(tx)) DROPPED.incrementAndGet(); // 큐가 가득 차면 기다리지 않고 버린다
@@ -267,12 +309,96 @@ public final class Hooks {
     st.name = name;
     st.target = target;
     st.outer = tx.current;
-    if (tx.steps.size() < MAX_STEPS) tx.steps.add(st); else tx.more++;
+    place(tx, st);
     tx.current = st;
     long now = System.nanoTime();
     st.off = Math.round((now - tx.t0) / 1e6);
     st.t0 = now;
     return st;
+  }
+
+  // 구간을 순서대로 넣고, 어느 함수가 불렀는지 적는다
+  static void place(Tx tx, Step st) {
+    Step up = tx.mcur;
+    if (up != null) { st.p = up.i; up.kids++; up.last = st; } else tx.mlast = st;
+    if (tx.steps.size() < MAX_STEPS) { st.i = tx.steps.size(); tx.steps.add(st); } else tx.more++;
+  }
+
+  // =====================================================================
+  // 함수 흐름: 애플리케이션 자신의 함수가 어떤 순서로 불렸고 얼마나 걸렸는가
+  // 상용 APM 과 같은 방식이다: 클래스가 읽힐 때 함수의 앞뒤에 아래 세 가지를 부르는 명령을 넣어 둔다(WatchingWeaver).
+  // 요청을 처리하는 스레드에서만 재고, 요청 하나에 남기는 수와 깊이를 제한한다.
+  // =====================================================================
+  static final int MAX_M_STEPS = 300, MAX_M_DEPTH = 64, MAX_M_CALLS = 5000;
+  static final class M { String name, cls, src; }
+  static volatile M[] METHODS = new M[256];
+  static int methodCount;
+
+  // 함수 하나를 등록하고 번호를 돌려준다
+  public static synchronized int method(String cls, String name, String file, int line) {
+    M m = new M();
+    int dot = cls.lastIndexOf('.');
+    m.cls = cls;
+    m.name = cls.substring(dot + 1).replace('$', '.') + "." + name;
+    m.src = file == null ? null : line > 0 ? file + ":" + line : file;
+    if (methodCount == METHODS.length) METHODS = java.util.Arrays.copyOf(METHODS, methodCount * 2);
+    METHODS[methodCount] = m;
+    return methodCount++;
+  }
+
+  public static void mEnter(int id) {
+    State s = TL.get();
+    Tx tx = s.tx;
+    if (tx == null || s.busy) return; // 요청을 처리하는 중이 아니면 아무것도 하지 않는다
+    int d = tx.md++;
+    if (d >= MAX_M_DEPTH) return;
+    if (tx.ms == null) tx.ms = new Step[MAX_M_DEPTH];
+    tx.ms[d] = null;
+    if (++tx.mcalls > MAX_M_CALLS) return;
+    Step up = tx.mcur, last = up != null ? up.last : tx.mlast, st;
+    if (last != null && last.mid == id && last.kids == 0 && last.err == null) { // 같은 함수를 이어서 또 부르면 한 줄에 횟수로 모은다
+      st = last;
+      st.n++;
+    } else {
+      if (tx.steps.size() >= MAX_M_STEPS) return; // 남은 자리는 SQL · 외부 호출의 몫으로 둔다
+      st = new Step();
+      st.t = "method";
+      st.mid = id;
+      st.n = 1;
+      st.up = up;
+      st.off = Math.round((System.nanoTime() - tx.t0) / 1e6);
+      place(tx, st);
+    }
+    tx.ms[d] = st;
+    tx.mcur = st;
+    st.t0 = System.nanoTime();
+  }
+
+  public static void mExit() { mEnd(null); }
+
+  public static Throwable mThrow(Throwable t) {
+    mEnd(t);
+    return t;
+  }
+
+  static void mEnd(Throwable t) {
+    State s = TL.get();
+    Tx tx = s.tx;
+    if (tx == null || s.busy) return;
+    int d = tx.md - 1;
+    if (d < 0) return; // 요청이 시작되기 전에 들어온 함수
+    tx.md = d;
+    if (d >= MAX_M_DEPTH || tx.ms == null) return;
+    Step st = tx.ms[d];
+    if (st == null) return;
+    tx.ms[d] = null;
+    st.ns += System.nanoTime() - st.t0;
+    tx.mcur = st.up;
+    if (t == null || tx.lastErr == t) return; // 같은 예외는 처음 난 함수에만 적는다
+    tx.lastErr = t;
+    if (tx.errs++ >= 20) return;
+    s.busy = true;
+    try { st.err = message(t); st.stack = stack(t); } catch (Throwable e) { } finally { s.busy = false; }
   }
 
   static void stepExit(State s, Step st, Object result, Throwable t, long n) {
@@ -291,6 +417,7 @@ public final class Hooks {
     if (t != null) {
       st.err = message(t);
       st.stack = stack(t);
+      if (tx != null) tx.lastErr = t;
       return;
     }
     if (st.via == 3) { // OkHttp enqueue: 응답은 다른 스레드에서 온다. 이미 왔으면 그때 적은 시간을 둔다
@@ -452,7 +579,7 @@ public final class Hooks {
     @Override protected Method[] computeValue(Class<?> c) {
       try {
         Class<?> i = iface(c, ".servlet.http.HttpServletRequest");
-        return i == null ? new Method[0] : new Method[] { i.getMethod("getMethod"), i.getMethod("getRequestURI"), i.getMethod("getHeader", String.class) };
+        return i == null ? new Method[0] : new Method[] { i.getMethod("getMethod"), i.getMethod("getRequestURI"), i.getMethod("getHeader", String.class), i.getMethod("getRemoteAddr") };
       } catch (Throwable e) { return new Method[0]; }
     }
   };
@@ -482,7 +609,8 @@ public final class Hooks {
     if (req == null) return null;
     Method[] m = SERVLET_REQ.get(req.getClass());
     if (m.length == 0) return null;
-    return new String[] { (String) m[0].invoke(req), (String) m[1].invoke(req), (String) m[2].invoke(req, "traceparent"), (String) m[2].invoke(req, "x-watching-rum") };
+    return new String[] { (String) m[0].invoke(req), (String) m[1].invoke(req), (String) m[2].invoke(req, "traceparent"), (String) m[2].invoke(req, "x-watching-rum"),
+      clientIp ? (String) m[3].invoke(req) : null, clientIp ? (String) m[2].invoke(req, "x-forwarded-for") : null, (String) m[2].invoke(req, "accept") };
   }
 
   static int servletStatus(Object resp) throws Exception {
@@ -491,7 +619,7 @@ public final class Hooks {
     return m.length == 0 ? 0 : ((Number) m[0].invoke(resp)).intValue();
   }
 
-  static volatile Method[] mExchange; // com.sun.net.httpserver.HttpExchange 의 { getRequestMethod, getRequestURI, getRequestHeaders, getResponseCode }
+  static volatile Method[] mExchange; // com.sun.net.httpserver.HttpExchange 의 { getRequestMethod, getRequestURI, getRequestHeaders, getResponseCode, getRemoteAddress }
 
   static Method[] exchangeMethods(Object ex) throws Exception {
     Method[] m = mExchange;
@@ -499,7 +627,7 @@ public final class Hooks {
     Class<?> c = ex.getClass();
     while (c != null && !c.getName().equals("com.sun.net.httpserver.HttpExchange")) c = c.getSuperclass();
     if (c == null) return null;
-    m = new Method[] { c.getMethod("getRequestMethod"), c.getMethod("getRequestURI"), c.getMethod("getRequestHeaders"), c.getMethod("getResponseCode") };
+    m = new Method[] { c.getMethod("getRequestMethod"), c.getMethod("getRequestURI"), c.getMethod("getRequestHeaders"), c.getMethod("getResponseCode"), c.getMethod("getRemoteAddress") };
     mExchange = m;
     return m;
   }
@@ -510,7 +638,13 @@ public final class Hooks {
     if (m == null) return null;
     java.net.URI uri = (java.net.URI) m[1].invoke(ex);
     Object h = m[2].invoke(ex);
-    return new String[] { (String) m[0].invoke(ex), uri == null ? "/" : uri.getRawPath(), header(h, "Traceparent"), header(h, "X-watching-rum") };
+    return new String[] { (String) m[0].invoke(ex), uri == null ? "/" : uri.getRawPath(), header(h, "Traceparent"), header(h, "X-watching-rum"),
+      clientIp ? peer(m[4].invoke(ex)) : null, clientIp ? header(h, "X-forwarded-for") : null, header(h, "Accept") };
+  }
+
+  static String peer(Object at) {
+    java.net.InetAddress a = at instanceof java.net.InetSocketAddress ? ((java.net.InetSocketAddress) at).getAddress() : null;
+    return a == null ? null : a.getHostAddress();
   }
 
   static String header(Object headers, String name) {
@@ -735,10 +869,10 @@ public final class Hooks {
     int n = 0;
     for (Tx tx : ACTIVE.keySet()) {
       if (n >= 500) break;
-      Step cur = tx.current;
+      Step cur = tx.current != null ? tx.current : tx.mcur;
       if (n++ > 0) out.append(',');
       out.append("{\"id\":").append(q(tx.id)).append(",\"service\":").append(q(tx.service)).append(",\"elapsed\":").append(Math.max(0, Math.round((now - tx.t0) / 1e6)))
-        .append(",\"step\":").append(q(cur == null ? "" : cur.t + ": " + cut(cur.name, 200))).append('}');
+        .append(",\"step\":").append(q(cur == null ? "" : cur.t + ": " + cut(cur.mid >= 0 ? METHODS[cur.mid].name : cur.name, 200))).append('}');
     }
   }
 
@@ -746,6 +880,8 @@ public final class Hooks {
     o.append("{\"id\":").append(q(tx.id));
     if (tx.parent != null) o.append(",\"trace\":").append(q(tx.trace)).append(",\"parent\":").append(q(tx.parent));
     if (tx.rum != null) o.append(",\"rum\":").append(q(tx.rum));
+    if (tx.ip != null) o.append(",\"ip\":").append(q(cut(tx.ip, 64)));
+    if (tx.fwd != null) o.append(",\"fwd\":").append(q(tx.fwd));
     o.append(",\"service\":").append(q(tx.service)).append(",\"start\":").append(tx.start).append(",\"end\":").append(tx.end).append(",\"elapsed\":").append(tx.elapsed)
       .append(",\"error\":").append(tx.error == null ? "null" : q(cut(tx.error, 2000)))
       .append(",\"sqlTime\":").append(Math.round(tx.sqlNs / 1e6)).append(",\"sqlCount\":").append(tx.sqlCount).append(",\"apiTime\":").append(Math.round(tx.apiNs / 1e6));
@@ -754,7 +890,19 @@ public final class Hooks {
     for (int i = 0; i < tx.steps.size(); i++) {
       Step s = tx.steps.get(i);
       if (i > 0) o.append(',');
+      if (s.mid >= 0) { // 함수: 1ms 가 안 되는 것도 많아 소수로 보낸다
+        M m = METHODS[s.mid];
+        o.append("{\"t\":\"method\",\"name\":").append(q(m.name)).append(",\"target\":").append(q(m.cls)).append(",\"off\":").append(s.off).append(",\"el\":").append(Math.round(s.ns / 1e4) / 100.0);
+        if (m.src != null) o.append(",\"src\":").append(q(m.src));
+        if (s.n > 1) o.append(",\"n\":").append(s.n);
+        if (s.p >= 0) o.append(",\"p\":").append(s.p);
+        o.append(",\"err\":").append(s.err == null ? "null" : q(cut(s.err, 2000)));
+        if (s.stack != null) o.append(",\"stack\":").append(q(s.stack));
+        o.append('}');
+        continue;
+      }
       o.append("{\"t\":").append(q(s.t)).append(",\"name\":").append(q(s.name));
+      if (s.p >= 0) o.append(",\"p\":").append(s.p);
       if (s.target != null) o.append(",\"target\":").append(q(s.target));
       o.append(",\"off\":").append(s.off).append(",\"el\":").append(s.el).append(",\"err\":").append(s.err == null ? "null" : q(cut(s.err, 2000)));
       if (s.stack != null) o.append(",\"stack\":").append(q(s.stack));

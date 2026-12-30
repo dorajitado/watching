@@ -24,14 +24,35 @@
 //   등록된 장비 주소에서 온, 커뮤니티가 맞는 트랩만 받는다. 포트 내려감/올라옴 트랩이 오면 그 장비를 바로 다시 읽는다.
 const dgram = require('dgram');
 const crypto = require('crypto');
-const URL_ = (process.env.WATCHING_URL || 'http://localhost:7700').replace(/\/$/, '');
-const KEY = process.env.WATCHING_KEY || '';
-const EVERY = Math.max(5, Number(process.env.WATCHING_SNMP_EVERY) || 10) * 1000;
+// 설치 스크립트로 설치하면 환경변수 대신 같은 폴더의 watching.conf 를 읽는다:
+//   { "collector": "...", "key": "...", "snmp": ["core-sw=192.168.0.1@public"], "snmpV3": ["core-sw=사용자:sha256:…"], "snmpDevices": [{…}], "snmpTrapPort": 162 }
+let conf = {};
+try { conf = JSON.parse(require('fs').readFileSync(process.env.WATCHING_CONF || require('path').join(__dirname, 'watching.conf'), 'utf8').replace(/^\uFEFF/, '')) || {}; } catch { /* 설정 파일 없이 환경변수만 쓰는 경우 */ }
+const listOf = (env, v) => (env ? String(env).split(',') : Array.isArray(v) ? v.map(String) : String(v || '').split(',')).map((s) => s.trim()).filter(Boolean);
+// 수집 서버를 두 대로 운영하면 주소를 쉼표로 여럿 적는다. 지금 주소가 받지 못하면(연결 실패 · 5xx) 다음 주소로 넘어간다.
+// 수집 서버가 짝의 주소(peers)를 알려 주면 목록에 더하므로, 보통은 하나만 적어도 된다.
+const URLS = String(process.env.WATCHING_URL || conf.collector || 'http://127.0.0.1:7700').split(',').map((u) => u.trim().replace(/\/$/, '')).filter(Boolean);
+let urlAt = 0;
+async function toCollector(path, opt) {
+  const at = urlAt;
+  const turn = () => { if (urlAt === at) urlAt = (at + 1) % URLS.length; }; // 여러 건이 함께 실패해도 한 칸만 넘어간다
+  try {
+    const r = await callCollector(URLS[at] + path, opt);
+    const text = await r.text();
+    if (r.status >= 500) turn();
+    else if (path === '/ingest' && text.includes('"peers"')) {
+      try { for (const u of (JSON.parse(text).peers || []).slice(0, 4)) if (/^https?:\/\/[^\s,]+$/.test(u) && !URLS.includes(u) && URLS.length < 6) URLS.push(u); } catch { /* 주소가 아닌 답은 넘어간다 */ }
+    }
+    return { ok: r.ok, status: r.status, text: async () => text, json: async () => JSON.parse(text) };
+  } catch (e) { turn(); throw e; }
+}
+const KEY = process.env.WATCHING_KEY || conf.key || '';
+const EVERY = Math.max(5, Number(process.env.WATCHING_SNMP_EVERY || conf.snmpEvery) || 10) * 1000;
 // 수집 서버 호출. 수집 서버가 자체 서명 인증서를 쓰면 그 인증서 파일을 WATCHING_CA 로 알려 준다 (서버 에이전트와 같은 설정).
 // (공인 인증서면 아무 설정 없이 https:// 주소만 적으면 된다)
 let CA = null;
 try {
-  const caFile = process.env.WATCHING_CA || '';
+  const caFile = process.env.WATCHING_CA || conf.ca || '';
   if (caFile) CA = require('node:fs').readFileSync(caFile);
 } catch (e) {
   console.error(`[watching] 인증서 파일을 읽을 수 없습니다: ${e.message}`);
@@ -50,8 +71,8 @@ function callCollector(url, { method = 'GET', headers = {}, body, timeout = 1000
     req.end(body);
   });
 }
-const TRAP_PORT = Number(process.env.WATCHING_SNMP_TRAP_PORT) || 0;
-const TRAP_COMM = process.env.WATCHING_SNMP_TRAP_COMMUNITY || '';
+const TRAP_PORT = Number(process.env.WATCHING_SNMP_TRAP_PORT || conf.snmpTrapPort) || 0;
+const TRAP_COMM = process.env.WATCHING_SNMP_TRAP_COMMUNITY || conf.snmpTrapCommunity || '';
 
 // ---------- 장비 설정 읽기 ----------
 // 인증방식 이름 → [해시, 서명 길이(바이트)]  (RFC 3414 · RFC 7860)
@@ -76,14 +97,14 @@ function v3of(c) {
   }
   return v;
 }
-const devices = String(process.env.WATCHING_SNMP || '').split(',').map((s) => s.trim()).filter(Boolean).map((s) => {
+const devices = listOf(process.env.WATCHING_SNMP, conf.snmp).map((s) => {
   const m = s.match(/^([^=]+)=([^:@]+)(?::(\d+))?(?:@(.+))?$/);
   if (!m) { console.error(`[watching] 형식이 잘못된 장비 설정: ${s.split('@')[0]}  (이름=주소[:포트][@커뮤니티])`); return null; }
   return { name: m[1].trim(), host: m[2], port: Number(m[3]) || 161, community: m[4] || 'public', prev: null };
 }).filter(Boolean);
-if (process.env.WATCHING_SNMP_FILE) {
+if (process.env.WATCHING_SNMP_FILE || Array.isArray(conf.snmpDevices)) {
   try {
-    const list = JSON.parse(require('fs').readFileSync(process.env.WATCHING_SNMP_FILE, 'utf8'));
+    const list = process.env.WATCHING_SNMP_FILE ? JSON.parse(require('fs').readFileSync(process.env.WATCHING_SNMP_FILE, 'utf8')) : conf.snmpDevices;
     for (const c of Array.isArray(list) ? list : []) {
       if (!c || !c.name || !c.host) { console.error('[watching] 장비 파일에 name · host 가 없는 항목이 있어 건너뜁니다'); continue; }
       const d = { name: String(c.name).trim(), host: String(c.host), port: Number(c.port) || 161, community: c.community ? String(c.community) : c.user ? '' : 'public', prev: null, trapFrom: c.trapFrom };
@@ -93,7 +114,7 @@ if (process.env.WATCHING_SNMP_FILE) {
     }
   } catch (e) { console.error(`[watching] 장비 파일(WATCHING_SNMP_FILE)을 읽지 못했습니다: ${e.code || 'JSON 형식 오류'}`); }
 }
-for (const s of String(process.env.WATCHING_SNMP_V3 || '').split(',').map((x) => x.trim()).filter(Boolean)) {
+for (const s of listOf(process.env.WATCHING_SNMP_V3, conf.snmpV3)) {
   const eq = s.indexOf('='), name = eq > 0 ? s.slice(0, eq).trim() : '', p = eq > 0 ? s.slice(eq + 1).split(':').map(dec) : [];
   const at = devices.findIndex((d) => d.name === name);
   if (at < 0) { console.error(`[watching] WATCHING_SNMP_V3 의 "${name || '?'}" 은(는) WATCHING_SNMP 에 없는 이름입니다`); continue; }
@@ -348,7 +369,7 @@ async function poll(dev) {
 }
 async function send(body) {
   try {
-    const r = await callCollector(URL_ + '/ingest', { method: 'POST', headers: { 'content-type': 'application/json', ...(KEY ? { 'x-watching-key': KEY } : {}) }, body: JSON.stringify(body), timeout: 5000 });
+    const r = await toCollector('/ingest', { method: 'POST', headers: { 'content-type': 'application/json', ...(KEY ? { 'x-watching-key': KEY } : {}) }, body: JSON.stringify(body), timeout: 5000 });
     if (r.status === 401) console.error('[watching] 수집 서버가 키를 거부했습니다 (WATCHING_KEY 확인)');
   } catch (e) { if (!send.warned) { send.warned = true; console.error('[watching] 수집 서버에 보내지 못했습니다: ' + e.message); } }
 }

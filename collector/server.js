@@ -19,6 +19,11 @@
 //   mwmon.js        미들웨어 모니터링                    templates.js · templates/  제품별 템플릿
 //   http-access.js  로그인 · 권한 검사                    http-agent.js  에이전트가 쓰는 주소
 //   http-read.js    조회 API                              http-admin.js  설정을 바꾸는 API
+//   ha.js · standby.js · ha-log.js · ha-net.js · join.js   수집 서버 이중화 (주 서버 · 예비 서버)
+// 예비 서버로 켜야 하면 여기서 멈추고 주 서버를 따라간다. 이어받을 때 이 파일을 처음부터 다시 읽는다 (standby.js)
+if (process.env.WATCHING_PARENT && !globalThis.watchingParent) globalThis.watchingParent = setInterval(() => { try { process.kill(Number(process.env.WATCHING_PARENT), 0); } catch { process.exit(0); } }, 1000);
+if (!globalThis.watchingActive && require('./standby')(require('./config'), () => { globalThis.watchingActive = true; delete require.cache[__filename]; require(__filename); })) return;
+
 const http = require('node:http');
 const https = require('node:https');
 const fs = require('node:fs');
@@ -94,11 +99,13 @@ for (const a of storage.rumApps()) if (!targets.has(`web:${a.name}`)) targets.se
 S.retag();
 setInterval(() => rum.tick(), 5000);
 
+S.stats = require('./stats')({ storage, txById, txOfSpan: S.otel.txOf, geo });
 require('./ingest')(S);
 require('./urlmon')(S);
 require('./upkeep')(S);
 S.checkup = require('./checkup')(S);
 require('./mwmon')(S);
+require('./control')(S);
 
 // 대상 지우기: 목록에서 빼고 그 대상의 기록을 모두 지운다. 에이전트가 아직 데이터를 보내고 있으면 다음 데이터가 올 때 새 대상으로 다시 생긴다.
 const DROP_KINDS = ['server', 'app', 'web', 'db', 'net', 'game', 'url', 'mw'];
@@ -111,6 +118,7 @@ S.removeTarget = function removeTarget(kind, name) {
   targets.delete(key);
   if (kind === 'server') servers.delete(name);
   if (kind === 'app') { apps.delete(name); for (const [id, x] of txById) if (x && x.agent === name) txById.delete(id); rtInfo.delete(name); diagQueue.delete(name); autoDiagAt.delete(name); }
+  if (kind === 'app') S.control.drop(name);
   if (kind === 'game') games.delete(name);
   if (kind === 'web') { rum.drop(name); if (S.webFunnels && S.webFunnels[name]) { delete S.webFunnels[name]; storage.setSetting('webFunnels', S.webFunnels); } }
   if (kind === 'db') dbmon.drop(name);
@@ -125,6 +133,7 @@ S.removeTarget = function removeTarget(kind, name) {
 const { rtInfo, diagQueue, autoDiagAt, removeUrl, topology } = S;
 
 require('./http-access')(S);
+require('./ha')(S);
 require('./http-agent')(S);
 require('./http-read')(S);
 require('./http-admin')(S);
@@ -146,7 +155,7 @@ setInterval(() => {
 storage.purge();
 setInterval(() => storage.purge(), 10 * 60 * 1000);
 // 종료할 때 아직 쓰지 못한 것을 마저 기록한다
-process.on('exit', () => storage.flush());
+process.on('exit', () => { for (const f of storage.onExit) f(); storage.flush(); });
 for (const sig of ['SIGINT', 'SIGTERM']) process.on(sig, () => process.exit(0));
 
 setInterval(() => {
@@ -161,6 +170,8 @@ const MIME = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; cha
 
 const handler = (req, res) => {
   const url = new URL(req.url, 'http://localhost');
+  // 0) 짝이 되는 수집 서버 (서로 나눈 비밀 값으로 확인한다)
+  if (S.ha.routes(req, res, url) !== S.PASS) return;
   // 1) 에이전트 · 브라우저 스크립트 · 설치 파일 (프로젝트 키로 확인한다)
   if (S.agentRoutes(req, res, url) !== S.PASS) return;
   // 2) 여기부터는 로그인이 필요하다. 권한 검사는 http-access.js 한 곳에서 한다.
@@ -189,7 +200,7 @@ const safeHandler = (req, res) => {
     try { if (!res.headersSent) res.writeHead(badReq ? 400 : 500, { 'content-type': 'application/json; charset=utf-8' }); res.end(JSON.stringify({ error: badReq ? '주소 형식이 잘못되었습니다' : '서버 오류' })); } catch {}
   }
 };
-const server = tlsFiles ? https.createServer(tlsFiles, safeHandler) : http.createServer(safeHandler);
+const server = S.server = tlsFiles ? https.createServer(tlsFiles, safeHandler) : http.createServer(safeHandler);
 // 수집 서버를 실수로 두 번 켠 경우: 두 번째 것이 살아남아 같은 저장 파일을 잠그거나 거짓 알림을 보내지 않게 바로 끝낸다.
 server.on('error', (e) => {
   console.error(e && e.code === 'EADDRINUSE' ? `수집 서버를 시작할 수 없습니다: ${PORT}번 포트를 다른 프로그램이 쓰고 있습니다 (수집 서버가 이미 켜져 있는지 확인하세요).` : `수집 서버를 시작할 수 없습니다: ${(e && e.message) || e}`);

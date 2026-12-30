@@ -49,7 +49,7 @@ function launch(dir, port, env) {
 
 function kill(child) {
   return new Promise((ok) => {
-    if (!child || child.exitCode != null) return ok();
+    if (!child || child.exitCode != null || child.signalCode != null) return ok(); // 신호로 끝난 것은 exitCode 가 null 이다
     child.once('exit', () => ok());
     child.kill();
   });

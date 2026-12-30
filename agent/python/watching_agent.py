@@ -7,8 +7,9 @@
 
 기록하는 것
   - 들어오는 요청: WSGI(Flask · Django · wsgiref), ASGI(FastAPI · Starlette), http.server
-  - SQL: sqlite3, PyMySQL, psycopg2, psycopg(3)   (문장의 값은 ? 로 가린다)
+  - SQL: sqlite3, PyMySQL, psycopg2, psycopg(3 · 비동기 포함), asyncpg, aiomysql   (문장의 값은 ? 로 가린다)
   - 밖으로 나가는 호출: http.client 위에서 도는 것 모두 (urllib · requests · urllib3)
+  - 함수 흐름: 내 코드의 함수가 어떤 순서로 불렸고 얼마나 걸렸는지 (Python 3.12 이상)
   - 처리 중 예외, 런타임 지표(메모리 · CPU · 스레드), 상시 프로파일(스레드가 머문 코드)
 
 설정 (환경 변수)
@@ -18,8 +19,13 @@
   WATCHING_CA    수집 서버가 자체 서명 인증서를 쓸 때 그 인증서 파일
   WATCHING_RELEASE  배포 버전
   WATCHING_PROFILE=0  상시 프로파일 끄기
+  WATCHING_LOGS=0     로그(logging · print) 보내지 않기
+  WATCHING_METHODS    함수 흐름을 잴 범위. 비워 두면 내 코드 전부, shop.*,shop.cart.build 처럼 직접 정할 수도 있다. 0 이면 끔
+  WATCHING_METHODS_IGNORE  함수 흐름에서 뺄 것 (같은 모양)
 """
+import collections
 import contextvars
+import functools
 import gc
 import json
 import os
@@ -53,9 +59,10 @@ def _now():
 
 # ---------------------------------------------------------------- 요청 · 구간
 class Tx(object):
-    __slots__ = ('id', 'trace', 'parent', 'out', 'rum', 'service', 'start', 't0', 'steps', 'current', 'sql_ns', 'sql_count', 'api_ns', 'more', 'sql_depth', 'api_depth', 'status', 'thread', 'exc')
+    __slots__ = ('id', 'trace', 'parent', 'out', 'rum', 'service', 'start', 't0', 'steps', 'current', 'sql_ns', 'sql_count', 'api_ns', 'more', 'sql_depth', 'api_depth', 'status', 'thread', 'exc', 'calls', 'top', 'last_err', 'errs', 'fn', 'ip', 'fwd', 'leave')
 
     def __init__(self, service, traceparent=None, rum=None):
+        self.ip = self.fwd = self.leave = None
         m = re.match(r'^00-([0-9a-f]{32})-([0-9a-f]{16})-', str(traceparent or '').strip().lower())
         self.id = _hex(6)
         self.trace = m.group(1) if m else _hex(16)
@@ -75,7 +82,184 @@ class Tx(object):
         self.api_depth = 0
         self.status = 0
         self.thread = threading.get_ident()
+        self.calls = 0
+        self.top = _Fn(self, None, None, None, -1)
+        self.last_err = None
+        self.errs = 0
+        self.fn = None  # 지금 실행 중인 함수의 기록 (처리 중 요청 화면에 쓴다)
         self.exc = None  # 프레임워크가 삼킨 예외 (Flask · Django 는 500 화면으로 바꾸고 예외를 밖으로 던지지 않는다)
+
+
+# ---------------------------------------------------------------- 함수 흐름
+# 내 코드(site-packages 와 표준 라이브러리가 아닌 파일)의 함수가 어떤 순서로 불렸는지 기록한다.
+# Python 3.12 에 들어온 공식 연결 지점(sys.monitoring, PEP 669)을 쓴다: 디버거와 프로파일러가 쓰는 것과 같은 길이고,
+# 관심 있는 함수에만 걸 수 있어 라이브러리 코드는 느려지지 않는다.
+FN_STEPS = 300    # 요청 하나에 줄로 남기는 함수 수 (남은 자리는 SQL · 외부 호출의 몫)
+FN_CALLS = 5000  # 요청 하나에서 재는 횟수의 한도
+_fn_var = contextvars.ContextVar('watching_fn', default=None)  # 지금 실행 중인 함수. 비동기 작업마다 따로 이어진다
+_own = {}  # id(코드 객체) → (이름, 모듈, 파일:줄, 코드 객체)
+
+
+class _Fn(object):
+    """지금 들어와 있는 함수 하나."""
+    __slots__ = ('tx', 'code', 'up', 'rec', 'i', 't0', 'kids', 'last')
+
+    def __init__(self, tx, code, up, rec, i):
+        self.tx, self.code, self.up, self.rec, self.i = tx, code, up, rec, i
+        self.t0 = 0.0
+        self.kids = 0
+        self.last = None  # 마지막으로 부른 함수: (코드, 기록, 그 함수가 부른 것의 수를 세는 _Fn)
+
+
+def _fn_top(tx):
+    f = _fn_var.get()
+    return f if f is not None and f.tx is tx else tx.top
+
+
+def _fn_start(code, offset):
+    info = _own.get(id(code))
+    if info is None:
+        return _fn_seen(code)
+    tx = _tx_var.get()
+    if tx is None:
+        return None
+    up = _fn_top(tx)
+    tx.calls += 1
+    f = _Fn(tx, code, up, None, up.i)
+    if tx.calls <= FN_CALLS:
+        last = up.last
+        if last is not None and last.code is code and not last.kids and last.t0 == 0.0 and last.rec['err'] is None:
+            f.rec, f.i = last.rec, last.i  # 같은 함수를 이어서 또 부르면 한 줄에 횟수로 모은다
+            f.rec['n'] = f.rec.get('n', 1) + 1
+            up.last = f
+        elif len(tx.steps) < FN_STEPS:
+            f.i = len(tx.steps)
+            f.rec = {'t': 'method', 'name': info[0], 'target': info[1], 'src': info[2], 'off': int((time.perf_counter() - tx.t0) * 1000), 'el': 0, 'err': None}
+            if up.i >= 0:
+                f.rec['p'] = up.i
+            tx.steps.append(f.rec)
+            up.kids += 1
+            up.last = f
+    _fn_var.set(f)
+    tx.fn = f.rec
+    f.t0 = time.perf_counter()
+    return None
+
+
+def _fn_end(code, error):
+    f = _fn_var.get()
+    if f is None or f.code is not code:
+        return
+    if f.rec is not None:
+        f.rec['el'] = round(f.rec['el'] + (time.perf_counter() - f.t0) * 1000, 2)
+        tx = f.tx
+        if error is not None and tx.last_err is not error and tx.errs < 20 and not isinstance(error, (StopIteration, GeneratorExit)):
+            tx.last_err = error  # 같은 예외는 처음 난 함수(가장 안쪽)에만 적는다
+            tx.errs += 1
+            f.rec['err'] = _err_text(error)
+            f.rec['stack'] = _stack_text(error)
+    f.t0 = 0.0
+    f.tx.fn = f.up.rec
+    _fn_var.set(f.up if f.up.code is not None else None)
+
+
+def _fn_return(code, offset, value):
+    _fn_end(code, None)
+
+
+def _fn_unwind(code, offset, error):
+    if id(code) in _own:
+        _fn_end(code, error)
+
+
+def _fn_seen(code):
+    """처음 보는 코드. 내 모듈의 몸통이면 그 안의 함수들에 미리 걸어 두고, 이 코드는 다시 알리지 않게 한다."""
+    try:
+        if code.co_name == '<module>' and _mine(code.co_filename):
+            mod = _module_of(code.co_filename)
+            _fn_hook(code, mod)
+    except Exception:
+        pass
+    return sys.monitoring.DISABLE
+
+
+def _fn_hook(code, mod):
+    ev = sys.monitoring.events
+    for c in code.co_consts:
+        if not hasattr(c, 'co_code'):
+            continue
+        _fn_hook(c, mod)
+        # 이름 없는 함수 · 목록 만들기 · 값만 꺼내는 함수 · 값을 하나씩 내주는 함수(generator)는 재지 않는다
+        if c.co_name.startswith('<') or (c.co_name.startswith('__') and c.co_name != '__call__') or c.co_flags & 0x220 or not _works(c):
+            continue
+        name = c.co_qualname.replace('.<locals>', '')
+        if _fn_only and not any(p.match(mod + '.' + name) for p in _fn_only):
+            continue
+        if any(p.match(mod + '.' + name) for p in _fn_skip):
+            continue
+        _own[id(c)] = (name, mod, '%s:%d' % (_rel(c.co_filename), c.co_firstlineno), c)
+        sys.monitoring.set_local_events(_TOOL, c, ev.PY_START | ev.PY_RETURN)
+
+
+def _works(code):
+    """무언가를 부르거나 되풀이하는 함수인가 (값만 꺼내거나 넣는 함수는 빼려고)."""
+    import dis
+    names = {i.opname for i in dis.get_instructions(code)}
+    return any(n.startswith('CALL') for n in names) or 'FOR_ITER' in names or any(n.startswith('JUMP_BACKWARD') for n in names)
+
+
+_TOOL = 4  # sys.monitoring 의 도구 번호 (0~2, 5 는 디버거 · 커버리지 · 프로파일러 · 최적화의 자리)
+_fn_only = []
+_fn_skip = []
+_roots = []
+
+
+def _mine(filename):
+    f = filename.replace('\\', '/')
+    if f.startswith('<') or '/site-packages/' in f or '/dist-packages/' in f:
+        return False
+    low = f.lower()
+    return not any(low.startswith(r) for r in _roots)
+
+
+def _rel(filename):
+    try:
+        r = os.path.relpath(filename)
+        return filename.replace('\\', '/') if r.startswith('..') else r.replace('\\', '/')
+    except ValueError:
+        return filename.replace('\\', '/')
+
+
+def _module_of(filename):
+    r = re.sub(r'\.py$', '', _rel(filename))
+    r = r.rsplit('/', 1)[-1] if r.startswith('/') or ':' in r else r
+    return re.sub(r'(^|/)__init__$', '', r).replace('/', '.') or 'app'
+
+
+def _fn_install(only, skip):
+    """켜졌으면 None, 아니면 이유."""
+    global _TOOL
+    mon = getattr(sys, 'monitoring', None)
+    if mon is None:
+        return 'Python 3.12 이상에서 됩니다 (지금 %d.%d)' % sys.version_info[:2]
+    import sysconfig
+    glob = lambda v: [re.compile(re.escape(p).replace(r'\*', '.*') + ('$' if '*' in p else r'(\..*)?$')) for p in re.split(r'[,;\s]+', v) if p]
+    _fn_only[:], _fn_skip[:] = glob(only), glob(skip)
+    # 에이전트는 폴더가 아니라 파일로 뺀다. 앱과 같은 폴더에 두어도 앱의 함수는 나와야 한다
+    _roots[:] = [os.path.realpath(p).replace('\\', '/').lower().rstrip('/') + '/' for p in {sysconfig.get_path('stdlib'), sysconfig.get_path('platstdlib')} if p] + list(_OWN)
+    for tool in (4, 3):
+        if mon.get_tool(tool) is None:
+            _TOOL = tool
+            break
+    else:
+        return '다른 도구가 sys.monitoring 을 쓰고 있습니다'
+    mon.use_tool_id(_TOOL, 'watching')
+    ev = mon.events
+    mon.register_callback(_TOOL, ev.PY_START, _fn_start)
+    mon.register_callback(_TOOL, ev.PY_RETURN, _fn_return)
+    mon.register_callback(_TOOL, ev.PY_UNWIND, _fn_unwind)
+    mon.set_events(_TOOL, ev.PY_START | ev.PY_UNWIND)
+    return None
 
 
 _ID = re.compile(r'^(\d+|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F-]{22,}|[0-9a-fA-F]{16,})$')
@@ -87,15 +271,95 @@ def route(path):
     return '/'.join(':id' if _ID.match(s) else s for s in p.split('/'))[:200] or '/'
 
 
-def begin_tx(service, traceparent=None, rum=None):
+def begin_tx(service, traceparent=None, rum=None, ip=None, fwd=None, leave=None):
     tx = Tx(service, traceparent, rum)
+    if CFG.get('client_ip', True):  # 어느 것이 진짜 주소인지는 수집 서버가 가리고, 공인 IP 는 끝자리를 가려 저장한다
+        tx.ip = str(ip)[:64] if ip else None
+        tx.fwd = str(fwd)[-300:] if fwd else None
+    tx.leave = leave  # 몰림 막기: 끝날 때 자리를 돌려주는 함수
     with _lock:
         _active[tx.id] = tx
     return tx, _tx_var.set(tx)
 
 
+# ---------------------------------------------------------------- 몰리는 요청 막기
+# 화면("몰림 막기")에서 정한 수보다 많은 요청이 한꺼번에 들어오면, 넘친 요청은 애플리케이션에 넘기지 않고 안내 화면으로 바로 답한다.
+# 수집 서버와 5분 넘게 끊기면 스스로 푼다 (끄고 싶을 때 끌 수 없는 상태로 남지 않게). WATCHING_CONTROL=0 이면 받지 않는다.
+class _Control(object):
+    def __init__(self, c):
+        self.v = c.get('v') or 0
+        self.on = bool(c.get('on'))
+        self.max = int(c.get('max') or 0)
+        self.retry = max(1, int(c.get('retry') or 5))
+        self.skip = [str(s) for s in c.get('skip') or []]
+        self.rules = [(str(r['path']), int(r['max'])) for r in c.get('rules') or [] if r.get('path') and int(r.get('max') or 0) > 0]
+        self.page, self.stay, self.json = c.get('page') or '', c.get('stay') or '', c.get('json') or ''
+        self.all = 0
+        self.by = [0] * len(self.rules)
+        self.lock = threading.Lock()
+
+
+_ctl = [None]
+_ctl_ok = [time.time()]  # 수집 서버가 마지막으로 받아 준 때
+_blocked = {}
+
+
+def _hit(pat, path):
+    return path.startswith(pat[:-1]) if pat.endswith('*') else pat == path
+
+
+def gate(method, path):
+    """들여보내면 나갈 때 부를 함수를, 막아야 하면 False 를, 제한이 없으면 None 을 돌려준다."""
+    c = _ctl[0]
+    if c is None or not c.on or time.time() - _ctl_ok[0] > CFG.get('control_lost', 300):
+        return None
+    path = (path or '/').split('?')[0]
+    if any(_hit(s, path) for s in c.skip):
+        return None
+    name = route(path)
+    i = next((k for k, r in enumerate(c.rules) if _hit(r[0], path) or _hit(r[0], name)), -1)
+    with c.lock:
+        if (c.max and c.all >= c.max) or (i >= 0 and c.by[i] >= c.rules[i][1]):
+            key = '%s %s' % (method, name)
+            if key in _blocked or len(_blocked) < 200:
+                _blocked[key] = _blocked.get(key, 0) + 1
+            return False
+        c.all += 1
+        if i >= 0:
+            c.by[i] += 1
+
+    def leave():
+        with c.lock:
+            c.all -= 1
+            if i >= 0:
+                c.by[i] -= 1
+    return leave
+
+
+def busy_reply(method, accept):
+    """막은 요청에 줄 답: (머리글 목록, 본문)"""
+    c = _ctl[0]
+    wait = str(c.retry + int.from_bytes(os.urandom(2), 'big') % c.retry)  # 모두가 같은 순간에 다시 오지 않게 흩어 놓는다
+    html = 'text/html' in str(accept or '')
+    body = ((c.page if method in ('GET', 'HEAD') else c.stay) if html else c.json).replace('{{s}}', wait).encode('utf-8')
+    return [('Content-Type', 'text/html; charset=utf-8' if html else 'application/json; charset=utf-8'), ('Retry-After', wait), ('Cache-Control', 'no-store'),
+            ('X-Watching-Busy', '1'), ('Content-Length', str(len(body)))], (b'' if method == 'HEAD' else body)
+
+
+def _cause(steps):
+    """실패한 까닭: 마지막으로 난 예외의 말. 그것이 'HTTP 500' 뿐이면 어느 호출이 그렇게 답했는지 적는다."""
+    bad = [s for s in steps if s.get('err')]
+    told = next((s for s in reversed(bad) if not re.match(r'^HTTP \d+$', s['err'])), None)
+    if told:
+        return told['err']
+    return '%s %s 호출이 %s 으로 답함' % (bad[-1].get('target') or '', bad[-1]['name'], bad[-1]['err']) if bad else None
+
+
 def end_tx(tx, token, error=None):
     global _lost
+    if tx.leave:
+        tx.leave()
+        tx.leave = None
     try:
         _tx_var.reset(token)
     except Exception:
@@ -104,8 +368,8 @@ def end_tx(tx, token, error=None):
     if error is None and tx.status >= 500:
         error = tx.exc
     if error is None and tx.status >= 500:
-        cause = next((s for s in reversed(tx.steps) if s.get('err')), None)
-        error = 'HTTP %d%s' % (tx.status, ' · ' + cause['err'] if cause else '')
+        cause = _cause(tx.steps)
+        error = 'HTTP %d%s' % (tx.status, ' · ' + cause if cause else '')
     rec = {
         'id': tx.id, 'service': tx.service, 'start': tx.start, 'end': end, 'elapsed': max(0, end - tx.start), 'error': error,
         'sqlTime': round(tx.sql_ns), 'sqlCount': tx.sql_count, 'apiTime': round(tx.api_ns), 'steps': tx.steps,
@@ -116,6 +380,10 @@ def end_tx(tx, token, error=None):
         rec['parent'] = tx.parent
     if tx.rum:
         rec['rum'] = tx.rum
+    if tx.ip:
+        rec['ip'] = tx.ip
+    if tx.fwd:
+        rec['fwd'] = tx.fwd
     with _lock:
         _active.pop(tx.id, None)
         _finished.append(rec)
@@ -146,6 +414,8 @@ def note_exception(e):
         if tx is None or e is None or tx.exc is not None:
             return
         tx.exc = _err_text(e)
+        if tx.last_err is e:
+            return  # 예외가 난 함수 · 구간에 이미 적었다
         tb = traceback.extract_tb(e.__traceback__)
         own = next((f for f in reversed(tb) if 'site-packages' not in f.filename and not f.filename.replace('\\', '/').lower().startswith(_STDLIB)), tb[-1] if tb else None)
         if len(tx.steps) < MAX_STEPS:
@@ -175,6 +445,11 @@ class Step(object):
         if depth > 0:
             return None
         self.rec = {'t': self.kind, 'name': self.name, 'target': self.target, 'off': int((time.perf_counter() - tx.t0) * 1000), 'el': 0, 'err': None}
+        up = _fn_top(tx)  # 어느 함수가 불렀는가
+        if up.i >= 0:
+            self.rec['p'] = up.i
+        up.kids += 1
+        up.last = None
         if len(tx.steps) < MAX_STEPS:
             tx.steps.append(self.rec)
         else:
@@ -206,6 +481,7 @@ class Step(object):
         tx.current = self._outer
         if exc is not None:
             rec['err'] = _err_text(exc)
+            tx.last_err = exc
             rec['stack'] = ''.join(traceback.format_exception(type(exc), exc, exc.__traceback__))[-3000:]
 
     def __enter__(self):
@@ -278,6 +554,65 @@ def _sql_call(target, sql, fn, cursor=None, dq=True):
     if rec is not None:
         try:
             n = getattr(cursor if cursor is not None else r, 'rowcount', -1)
+            if isinstance(n, int) and n >= 0:
+                rec['rows'] = n
+        except Exception:
+            pass
+    st.stop()
+    return r
+
+
+class AStep(Step):
+    """기다리는(async) 호출용. 한 요청 안에서 여러 개가 동시에 돌 수 있으므로(asyncio.gather),
+    겹쳤는지를 요청 전체가 아니라 그 실행 흐름(contextvar) 안에서만 본다."""
+
+    def _flat(self, tx, fn):  # 요청 전체의 겹침 셈을 건드리지 않고 부른다
+        if tx is None:
+            return fn()
+        keep = tx.sql_depth, tx.api_depth
+        tx.sql_depth = tx.api_depth = 0
+        try:
+            return fn()
+        finally:
+            tx.sql_depth, tx.api_depth = keep
+
+    def start(self):
+        if _astep_var.get():
+            return None
+        rec = self._flat(_tx_var.get(), lambda: Step.start(self))
+        self._tok = _astep_var.set(True) if rec is not None else None
+        return rec
+
+    def stop(self, exc=None):
+        if getattr(self, '_tok', None) is not None:
+            _astep_var.reset(self._tok)
+            self._tok = None
+        self._flat(self.tx, lambda: Step.stop(self, exc))
+
+
+_astep_var = contextvars.ContextVar('watching_astep', default=False)
+
+
+def _status_rows(r):
+    """돌려받은 것에서 행 수 짐작하기: 목록이면 길이, 'UPDATE 3' 같은 글이면 끝의 숫자"""
+    if isinstance(r, (list, tuple)) and type(r).__name__ != 'Record':
+        return len(r)
+    if isinstance(r, str) and r[-1:].isdigit():
+        return int(r.rsplit(' ', 1)[-1])
+    return -1
+
+
+async def _sql_acall(target, sql, fn, cursor=None, dq=True):
+    st = AStep('sql', shape(sql, dq), target)
+    rec = st.start()
+    try:
+        r = await fn()
+    except BaseException as e:
+        st.stop(e)
+        raise
+    if rec is not None:
+        try:
+            n = getattr(cursor, 'rowcount', -1) if cursor is not None else _status_rows(r)
             if isinstance(n, int) and n >= 0:
                 rec['rows'] = n
         except Exception:
@@ -410,6 +745,150 @@ def _patch_psycopg3(mod):
             C.execute = lambda self, query, *a, **k: _sql_call(_pg_target(self.connection), _sql_text(query), lambda: ex(self, query, *a, **k), self, False)
             C.executemany = lambda self, query, *a, **k: _sql_call(_pg_target(self.connection), _sql_text(query), lambda: exm(self, query, *a, **k), self, False)
         wrap()
+    for name in ('AsyncCursor', 'AsyncClientCursor'):
+        C = getattr(mod, name, None)
+        if C is None or '_watching' in C.__dict__:
+            continue
+        C._watching = True
+        for m in ('execute', 'executemany'):
+            if m in C.__dict__:
+                _wrap_method(C, m, _async_sql(lambda self: _pg_target(self.connection), None, True, False))
+
+
+def _async_sql(target, text, use_cursor, dq):
+    """async 로 된 SQL 실행 메서드를 감싼다. text 가 없으면 첫 인자가 문장이다."""
+    def make(orig):
+        async def call(self, *a, **k):
+            try:
+                q = text(self) if text else (a[0] if a else k.get('query', ''))
+                t = target(self)
+            except Exception:
+                return await orig(self, *a, **k)
+            return await _sql_acall(t, _sql_text(q), lambda: orig(self, *a, **k), self if use_cursor else None, dq)
+        return call
+    return make
+
+
+def _patch_asyncpg(mod):
+    from asyncpg.connection import Connection
+    from asyncpg.prepared_stmt import PreparedStatement
+    if '_watching' in Connection.__dict__:
+        return
+    Connection._watching = True
+
+    def target(c):
+        addr = getattr(c, '_addr', None)
+        return '%s@%s' % (getattr(getattr(c, '_params', None), 'database', None) or 'postgres', addr[0] if isinstance(addr, tuple) else 'localhost')
+
+    for m in ('execute', 'executemany', 'fetch', 'fetchrow', 'fetchval', 'fetchmany'):
+        if m in Connection.__dict__:
+            _wrap_method(Connection, m, _async_sql(target, None, False, False))
+        if m in PreparedStatement.__dict__:  # SQLAlchemy 는 준비해 둔 문장으로 실행한다
+            _wrap_method(PreparedStatement, m, _async_sql(lambda st: target(st._connection), lambda st: st._query, False, False))
+
+    def make_prepare(orig):  # 틀린 문장은 준비하다 실패한다. 그때만 구간으로 남긴다
+        async def prepare(self, query, *a, **k):
+            try:
+                return await orig(self, query, *a, **k)
+            except Exception as e:
+                st = AStep('sql', shape(_sql_text(query), False), target(self))
+                st.start()
+                st.stop(e)
+                raise
+        return prepare
+    _wrap_method(Connection, 'prepare', make_prepare)
+
+
+def _patch_aiomysql_cursors(mod):
+    C = mod.Cursor
+    if '_watching' in C.__dict__:
+        return
+    C._watching = True
+
+    def target(cur):
+        c = getattr(cur, 'connection', None)
+        return '%s@%s' % (getattr(c, 'db', None) or 'mysql', getattr(c, 'host', None) or 'localhost')
+    for m in ('execute', 'executemany'):
+        _wrap_method(C, m, _async_sql(target, None, True, True))
+
+
+# ---------------------------------------------------------------- 밖으로 나가는 호출 (httpx · aiohttp)
+def _trace_header(st, rec):
+    tx = st.tx
+    tx.out = True
+    return '00-%s-%s%04x-01' % (tx.trace, tx.id, max(0, tx.steps.index(rec)) if rec in tx.steps else 0)
+
+
+def _api_done(rec, status):
+    if rec is not None and status:
+        rec['status'] = int(status)
+        if status >= 500:
+            rec['err'] = 'HTTP %d' % status
+
+
+def _patch_httpx(mod):
+    def step(cls, request):
+        st = cls('api', '%s %s' % (request.method, route(request.url.path or '/')), request.url.netloc.decode('ascii', 'replace'))
+        rec = st.start()
+        if rec is not None:
+            request.headers['traceparent'] = _trace_header(st, rec)
+        return st, rec
+
+    def make(orig):
+        def send(self, request, *a, **k):
+            st, rec = step(Step, request)
+            try:
+                r = orig(self, request, *a, **k)
+            except BaseException as e:
+                st.stop(e)
+                raise
+            _api_done(rec, r.status_code)
+            st.stop()
+            return r
+        return send
+
+    def amake(orig):
+        async def send(self, request, *a, **k):
+            st, rec = step(AStep, request)
+            try:
+                r = await orig(self, request, *a, **k)
+            except BaseException as e:
+                st.stop(e)
+                raise
+            _api_done(rec, r.status_code)
+            st.stop()
+            return r
+        return send
+    if '_watching' not in mod.Client.__dict__:
+        mod.Client._watching = True
+        _wrap_method(mod.Client, 'send', make)
+        _wrap_method(mod.AsyncClient, 'send', amake)
+
+
+def _patch_aiohttp(mod):
+    from multidict import CIMultiDict
+    C = mod.ClientSession
+
+    def make(orig):
+        async def _request(self, method, url, **k):
+            path = str(url)
+            host, _, rest = path.partition('://')[2].partition('/')
+            st = AStep('api', '%s %s' % (str(method).upper(), route('/' + rest if host else path or '/')), host or str(getattr(self, '_base_url', '') or '?').partition('://')[2].strip('/') or '?')
+            rec = st.start()
+            if rec is not None:
+                h = CIMultiDict(k.get('headers') or {})
+                h['traceparent'] = _trace_header(st, rec)
+                k['headers'] = h
+            try:
+                r = await orig(self, method, url, **k)
+            except BaseException as e:
+                st.stop(e)
+                raise
+            _api_done(rec, r.status)
+            st.stop()
+            return r
+        return _request
+    _wrap_method(C, '_request', make)
 
 
 # ---------------------------------------------------------------- 밖으로 나가는 호출 (http.client)
@@ -567,7 +1046,13 @@ def wrap_wsgi(app):
     def traced(environ, start_response):
         if _tx_var.get() is not None:
             return app(environ, start_response)
-        tx, token = begin_tx('%s %s' % (environ.get('REQUEST_METHOD', 'GET'), route((environ.get('SCRIPT_NAME') or '') + (environ.get('PATH_INFO') or '/'))), environ.get('HTTP_TRACEPARENT'), environ.get('HTTP_X_WATCHING_RUM'))
+        method, path = environ.get('REQUEST_METHOD', 'GET'), (environ.get('SCRIPT_NAME') or '') + (environ.get('PATH_INFO') or '/')
+        leave = gate(method, path)
+        if leave is False:
+            headers, body = busy_reply(method, environ.get('HTTP_ACCEPT'))
+            start_response('503 Service Unavailable', headers)
+            return [body]
+        tx, token = begin_tx('%s %s' % (method, route(path)), environ.get('HTTP_TRACEPARENT'), environ.get('HTTP_X_WATCHING_RUM'), environ.get('REMOTE_ADDR'), environ.get('HTTP_X_FORWARDED_FOR'), leave)
 
         def sr(status, headers, exc_info=None):
             try:
@@ -627,7 +1112,14 @@ def _patch_starlette(mod):
             if scope.get('type') != 'http' or _tx_var.get() is not None:
                 return await orig(self, scope, receive, send)
             headers = {k.decode('latin-1').lower(): v.decode('latin-1') for k, v in scope.get('headers') or []}
-            tx, token = begin_tx('%s %s' % (scope.get('method', 'GET'), route((scope.get('root_path') or '') + (scope.get('path') or '/'))), headers.get('traceparent'), headers.get('x-watching-rum'))
+            method, path = scope.get('method', 'GET'), (scope.get('root_path') or '') + (scope.get('path') or '/')
+            leave = gate(method, path)
+            if leave is False:
+                hs, body = busy_reply(method, headers.get('accept'))
+                await send({'type': 'http.response.start', 'status': 503, 'headers': [(k.lower().encode('latin-1'), v.encode('latin-1')) for k, v in hs]})
+                await send({'type': 'http.response.body', 'body': body})
+                return None
+            tx, token = begin_tx('%s %s' % (method, route(path)), headers.get('traceparent'), headers.get('x-watching-rum'), (scope.get('client') or [None])[0], headers.get('x-forwarded-for'), leave)
 
             async def tsend(message):
                 if message.get('type') == 'http.response.start':
@@ -654,7 +1146,18 @@ def _patch_http_server(mod):
             # handle_one_request 로 처리하는 서버만 여기서 시작한다 (wsgiref 는 WSGI 쪽에서 시작한다)
             if ok and self.__dict__.get('_watching_h1') and _tx_var.get() is None:
                 try:
-                    self._watching = begin_tx('%s %s' % (self.command, route(self.path)), self.headers.get('traceparent'), self.headers.get('x-watching-rum'))
+                    leave = gate(self.command, self.path)
+                    if leave is False:
+                        headers, body = busy_reply(self.command, self.headers.get('accept'))
+                        self.send_response(503)
+                        for k, v in headers:
+                            self.send_header(k, v)
+                        self.send_header('Connection', 'close')  # 읽지 않은 본문이 다음 요청으로 읽히지 않게 연결을 닫는다
+                        self.end_headers()
+                        self.wfile.write(body)
+                        self.close_connection = True
+                        return False  # 이미 답했다: 처리 함수(do_GET 등)를 부르지 않는다
+                    self._watching = begin_tx('%s %s' % (self.command, route(self.path)), self.headers.get('traceparent'), self.headers.get('x-watching-rum'), self.client_address[0], self.headers.get('x-forwarded-for'), leave)
                 except Exception:
                     pass
             return ok
@@ -704,6 +1207,10 @@ PATCHES = {
     'pymysql.cursors': _patch_pymysql_cursors,
     'psycopg2': _patch_psycopg2,
     'psycopg': _patch_psycopg3,
+    'asyncpg': _patch_asyncpg,
+    'aiomysql.cursors': _patch_aiomysql_cursors,
+    'httpx': _patch_httpx,
+    'aiohttp': _patch_aiohttp,
 }
 
 
@@ -797,7 +1304,8 @@ def _runtime_info():
 
 
 _STDLIB = os.path.dirname(os.__file__).replace('\\', '/').lower()
-_HERE = os.path.dirname(os.path.abspath(__file__)).replace('\\', '/').lower()
+_OWN = tuple({os.path.join(d, f).replace('\\', '/').lower() for d in (os.path.dirname(os.path.abspath(__file__)), os.path.dirname(os.path.realpath(__file__)))
+              for f in ('watching_agent.py', 'watching_run.py', 'sitecustomize.py', 'auto/sitecustomize.py')})  # 에이전트 자신의 파일
 # 맨 안쪽이 이 함수면 그 스레드는 일하는 것이 아니라 기다리는 중이다 (표준 라이브러리 안에서)
 _IDLE = {'wait', 'select', '_select', '_poll', 'epoll_wait', 'kqueue_wait', 'accept', 'serve_forever', 'get', 'poll', '_worker', 'recv', 'recv_into', 'readinto', 'readline', 'sleep', 'join', '_recv_bytes', 'run_forever', '_run_once', 'acquire', 'handle_request', '_wait_for_tstate_lock'}
 # 웹서버가 다음 요청을 기다리는 자리. 이것을 일로 세면 한가한 서버가 바빠 보인다
@@ -843,7 +1351,7 @@ def _profile_loop(step, every):
                 names = []
                 f = frame
                 while f is not None and len(names) < 60:
-                    if not f.f_code.co_filename.replace('\\', '/').lower().startswith(_HERE):
+                    if not f.f_code.co_filename.replace('\\', '/').lower().startswith(_OWN):
                         names.append(_label(f.f_code))
                     f = f.f_back
                 if not names:
@@ -865,6 +1373,133 @@ def _profile_loop(step, every):
 
 # ---------------------------------------------------------------- 수집 서버로 보내기
 _agent_threads = set()
+# ---------- 로그 ----------
+# logging 과 print 로 찍는 줄을 그대로 두면서 수집 서버로도 보낸다. 요청을 처리하다 찍은 줄에는 그 요청 번호가 붙는다.
+_logs = collections.deque()
+_ANSI = re.compile(r'\x1b\[[0-9;?]*[a-zA-Z]')
+_MORE = re.compile(r'^(\s+\S|Caused by:|During handling of|The above exception|Traceback \(most recent|[\w.]+(Error|Exception)(:|$)|[}\])])')
+_LEVEL = re.compile(r'(?<![A-Za-z가-힣])(CRITICAL|ERROR|FATAL|WARNING|WARN|INFO|DEBUG|TRACE)(?![A-Za-z가-힣])')
+
+
+def _log_add(lv, msg, joinable=False):
+    msg = _ANSI.sub('', msg).rstrip()
+    if not msg or msg.startswith('[watching]'):
+        return
+    now = _now()
+    last = _logs[-1] if _logs else None
+    if joinable and last is not None and last.get('_j') == threading.get_ident() and now - last['t'] < 1000 and (last.get('_tb') or _MORE.match(msg)):
+        if 'Traceback (most recent' in msg:  # 여러 줄 스택: 예외 이름이 나오는 줄까지 한 묶음
+            last['_tb'], last['lv'] = True, 'error'
+        elif last.get('_tb') and not msg.startswith(' '):
+            last['_tb'] = False
+        if len(last['msg']) < 4000:
+            last['msg'] += '\n' + msg[:4000]
+        return
+    if len(_logs) >= 2000:
+        return  # 쏟아질 때는 버린다 (애플리케이션 메모리를 지킨다)
+    if joinable:
+        m = _LEVEL.search(msg[:200])
+        if m:
+            v = m.group(1)
+            lv = 'error' if v in ('CRITICAL', 'ERROR', 'FATAL') else 'warn' if v.startswith('WARN') else 'debug' if v in ('DEBUG', 'TRACE') else 'info'
+    line = {'t': now, 'lv': lv, 'msg': msg[:4000]}
+    if joinable:
+        line['_j'] = threading.get_ident()
+        if msg.startswith('Traceback (most recent'):
+            line['_tb'], line['lv'] = True, 'error'
+    tx = _tx_var.get()
+    if tx:
+        line['tx'] = tx.id
+    _logs.append(line)
+
+
+def _take_logs():
+    """보낼 줄. 방금 들어온 줄은 스택이 이어질 수 있어 다음 차례로 미룬다."""
+    out, until = [], _now() - 200
+    while _logs and len(out) < 500 and _logs[0]['t'] <= until:
+        line = _logs.popleft()
+        out.append({k: v for k, v in line.items() if not k.startswith('_')})
+    return out
+
+
+class _Out(object):
+    """sys.stdout · sys.stderr 를 감싼다: 쓰는 것은 원래대로 하고, 끝난 줄만 따로 본다."""
+
+    def __init__(self, to):
+        self.__dict__.update(_to=to, _buf={})
+
+    def write(self, s):
+        n = self._to.write(s)
+        try:
+            if isinstance(s, str) and not getattr(_local, 'logging', 0) and not getattr(_local, 'internal', False):
+                me = threading.get_ident()
+                text = self._buf.pop(me, '') + s
+                lines = text.split('\n')
+                if lines[-1]:
+                    self._buf[me] = lines[-1][-4000:]
+                for one in lines[:-1]:
+                    _log_add('info', one, True)
+        except Exception:
+            pass
+        return n
+
+    def writelines(self, lines):
+        for s in lines:
+            self.write(s)
+
+    def __getattr__(self, name):
+        return getattr(self._to, name)
+
+    def __setattr__(self, name, value):
+        setattr(self._to, name, value)
+
+    def __iter__(self):
+        return iter(self._to)
+
+    def __enter__(self):
+        self._to.__enter__()
+        return self
+
+    def __exit__(self, *a):
+        return self._to.__exit__(*a)
+
+
+def _log_install():
+    import logging
+
+    def quiet(orig):  # logging 이 화면에 쓰는 줄을 한 번 더 세지 않게
+        @functools.wraps(orig)
+        def run(self, *a, **k):
+            _local.logging = getattr(_local, 'logging', 0) + 1
+            try:
+                return orig(self, *a, **k)
+            finally:
+                _local.logging -= 1
+        return run
+
+    call = quiet(logging.Logger.callHandlers)
+
+    @functools.wraps(logging.Logger.callHandlers)
+    def call_handlers(self, record):
+        try:
+            if not getattr(_local, 'internal', False):
+                msg = record.getMessage()
+                if record.exc_info and record.exc_info[1] is not None:
+                    msg += '\n' + ''.join(traceback.format_exception(*record.exc_info)).rstrip()
+                n = record.levelno
+                _log_add('error' if n >= 40 else 'warn' if n >= 30 else 'info' if n >= 20 else 'debug', msg if record.name == 'root' else '[%s] %s' % (record.name, msg))
+        except Exception:
+            pass
+        return call(self, record)
+
+    logging.Logger.callHandlers = call_handlers
+    logging.StreamHandler.emit = quiet(logging.StreamHandler.emit)  # QueueListener 처럼 다른 스레드에서 쓰는 경우
+    if sys.stdout is not None:
+        sys.stdout = _Out(sys.stdout)
+    if sys.stderr is not None:
+        sys.stderr = _Out(sys.stderr)
+
+
 _role = {'forked': False, 'child': False}  # forked: 이 프로세스가 일꾼을 갈라냈다 · child: 갈라져 나온 일꾼이다
 _plan = []  # 켜 둘 스레드 [(함수, 인자)]
 
@@ -887,8 +1522,14 @@ def _after_fork_child():
     global _lock
     _lock = threading.Lock()  # 갈라지는 순간 부모가 잠그고 있었을 수 있다
     del _finished[:]          # 부모가 보낼 것은 부모가 보낸다
+    _logs.clear()
     _active.clear()
     _agent_threads.clear()
+    _blocked.clear()
+    if _ctl[0]:  # 부모가 세던 자리는 부모의 것이다
+        _ctl[0].all = 0
+        _ctl[0].by = [0] * len(_ctl[0].rules)
+        _ctl[0].lock = threading.Lock()
     _served[0] = 0
     _role['forked'], _role['child'] = False, True
     CFG['inst'] = '%s:%d' % (socket.gethostname(), os.getpid())
@@ -896,7 +1537,25 @@ def _after_fork_child():
         _start_thread(fn, a)
 
 
-def _post(obj):
+def _next_url():
+    """수집 서버를 두 대로 운영할 때: 닿지 않거나 대기 서버(503)면 다음 주소로 넘어간다. 한 바퀴를 다 돌아도 받는 곳이 없으면 True."""
+    urls = CFG['urls']
+    CFG['url'] = urls[(urls.index(CFG['url']) + 1) % len(urls)] if CFG['url'] in urls else urls[0]
+    CFG['missed'] = CFG.get('missed', 0) + 1
+    return CFG['missed'] >= len(urls)
+
+
+def _learn(text):
+    """수집 서버의 응답: 몰림 막기 설정과 짝 수집 서버의 주소."""
+    back = json.loads(text)
+    if isinstance(back.get('ctl'), dict) and CFG.get('control', True):
+        _ctl[0] = _Control(back['ctl'])
+    for u in (back.get('peers') or [])[:4]:
+        if re.match(r'^https?://[^\s,]+$', str(u)) and u not in CFG['urls'] and len(CFG['urls']) < 6:
+            CFG['urls'].append(u)
+
+
+def _post(obj, learn=False):
     import http.client
     import urllib.parse
     u = urllib.parse.urlsplit(CFG['url'])
@@ -912,7 +1571,12 @@ def _post(obj):
             conn = http.client.HTTPConnection(u.hostname, u.port or 80, timeout=5)
         conn.request('POST', (u.path.rstrip('/') or '') + '/ingest', body, {'content-type': 'application/json', 'x-watching-key': CFG.get('key', '')})
         r = conn.getresponse()
-        r.read()
+        text = r.read()
+        if learn and r.status == 200:
+            try:
+                _learn(text.decode('utf-8'))
+            except Exception:
+                pass
         return r.status
     finally:
         _local.internal = False
@@ -935,24 +1599,42 @@ def _send_loop():
                 batch = _finished[:2000]
                 del _finished[:len(batch)]
                 now = _now()
-                active = [{'id': t.id, 'service': t.service, 'elapsed': now - t.start, 'step': ('%s: %s' % (t.current['t'], t.current['name'])) if t.current else ''} for t in _active.values()]
+                active = [{'id': t.id, 'service': t.service, 'elapsed': now - t.start, 'step': '%s: %s' % (s['t'], s['name']) if s else ''} for t in _active.values() for s in (t.current or t.fn,)]
             msg = {'type': 'app', 'agent': CFG['app'], 'now': now, 'inst': CFG['inst'], 'host': socket.gethostname(), 'tx': batch, 'active': active}
             if CFG.get('release'):
                 msg['rel'] = CFG['release']
+            lines = _take_logs()
+            if lines:
+                msg['logs'] = lines
             if tick % 5 == 0 and not _quiet():
                 msg['rt'] = _runtime()
                 if tick % 300 == 0 or not info_sent:
                     msg['rtInfo'] = _runtime_info()
                     info_sent = True
             tick += 1
+            msg['ctl'] = (_ctl[0].v if _ctl[0] else 0) if CFG.get('control', True) else -1  # 지금 따르는 "몰림 막기" 설정의 번호
+            stopped = {}
+            for k in list(_blocked):
+                stopped[k] = _blocked.pop(k, 0)
+            if stopped:
+                msg['blocked'] = stopped
             ok = False
             try:
-                code = _post(msg)
+                code = _post(msg, True)
                 ok = code in (200, 204)
-                _tell('ok' if ok else code)
+                if ok:
+                    CFG['missed'] = 0
+                    _ctl_ok[0] = time.time()
+                    _tell('ok')
+                elif code < 500 or _next_url():
+                    _tell(code)
             except Exception:
                 ok = False
-                _tell('down')
+                if _next_url():
+                    _tell('down')
+            if not ok:
+                for k, n in stopped.items():
+                    _blocked[k] = _blocked.get(k, 0) + n
             if not ok and batch:  # 수집 서버에 닿지 않으면 모아 두었다가 다음에 다시 보낸다
                 with _lock:
                     _finished[:0] = batch
@@ -1017,7 +1699,10 @@ def install(entry=None):
     env = os.environ
     entry = entry or (sys.argv[0] if sys.argv and sys.argv[0] not in ('', '-c', '-m') else 'python-app')
     CFG.update({
-        'url': (env.get('WATCHING_URL') or 'http://127.0.0.1:7700').rstrip('/'),
+        'urls': [u.strip().rstrip('/') for u in (env.get('WATCHING_URL') or 'http://127.0.0.1:7700').split(',') if u.strip()] or ['http://127.0.0.1:7700'],
+        'client_ip': env.get('WATCHING_CLIENT_IP') != '0',
+        'control': env.get('WATCHING_CONTROL') != '0',
+        'control_lost': max(1.0, float(env.get('WATCHING_CONTROL_LOST_MS') or 300000) / 1000),
         'key': env.get('WATCHING_KEY', ''),
         'app': env.get('WATCHING_APP') or os.path.splitext(os.path.basename(entry))[0] or 'python-app',
         'ca': env.get('WATCHING_CA', ''),
@@ -1026,6 +1711,7 @@ def install(entry=None):
         'inst': '%s:%d' % (socket.gethostname(), os.getpid()),
         'entry': entry,
     })
+    CFG['url'] = CFG['urls'][0]
     for name in list(PATCHES):
         if name in sys.modules:
             _apply(name, sys.modules[name])
@@ -1037,5 +1723,18 @@ def install(entry=None):
         step = min(1.0, max(0.01, float(env.get('WATCHING_PROFILE_STEP_MS') or 100) / 1000))
         every = max(2.0, float(env.get('WATCHING_PROFILE_EVERY_MS') or 60000) / 1000)
         _thread(_profile_loop, step, every)
+    if env.get('WATCHING_LOGS') != '0':
+        try:
+            _log_install()
+        except Exception:
+            pass
+    methods = env.get('WATCHING_METHODS', '')
+    if methods != '0':
+        try:
+            why = _fn_install('' if methods in ('1', 'auto') else methods, env.get('WATCHING_METHODS_IGNORE', ''))
+        except Exception as e:
+            why = str(e)
+        if why and CFG['debug']:
+            sys.stderr.write('[watching] 함수 흐름 추적은 하지 않습니다: %s\n' % why)
     if CFG['debug']:
         sys.stderr.write('[watching] Python 에이전트 시작: %s → %s\n' % (CFG['app'], CFG['url']))

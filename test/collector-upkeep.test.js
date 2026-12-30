@@ -109,7 +109,7 @@ test('상태 확인 주소(/health): 로그인 없이 열리고, 살아 있는�
   assert.equal(r.status, 200);
   const j = await r.json();
   assert.equal(j.ok, true);
-  assert.deepEqual(Object.keys(j).sort(), ['ok', 'storage', 'uptime']);
+  assert.deepEqual(Object.keys(j).sort(), ['ok', 'role', 'storage', 'uptime']);
 });
 
 test('살아 있다는 신호: 정해 둔 주소를 부른다', async () => {

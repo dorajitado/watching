@@ -12,6 +12,7 @@ node_modules/
 web/mail-preview.html
 # 테스트용 가짜 DB 드라이버는 올린다
 !test/fixtures/esm-app/node_modules/
+!test/fixtures/flow/node_modules/
 test/lib-java/
 test/lib-python/
 

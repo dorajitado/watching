@@ -144,7 +144,9 @@
   const PERIODS = [['y', '어제'], ['d', '최근 24시간'], ['w', '최근 7일'], ['m', '최근 30일']];
   let rp = 'd';
   const rpRange = () => { const now = Date.now(), mid = new Date(new Date().setHours(0, 0, 0, 0)).getTime(); return rp === 'y' ? [mid - 86400000, mid] : [now - (rp === 'w' ? 7 : rp === 'm' ? 30 : 1) * 86400000, now]; };
-  const tbl = (heads, rows) => `<table class="rules"><thead><tr>${heads.map((h) => `<th>${h}</th>`).join('')}</tr></thead><tbody>${rows.map((r) => `<tr>${r.map((c) => `<td>${c}</td>`).join('')}</tr>`).join('')}</tbody></table>`;
+  // 숫자뿐인 열은 자릿수를 견주기 쉽게 오른쪽으로 맞춘다
+  const isNum = (c) => /^[!\s]*(1초에 )?[\d.,]+\s*[a-zA-Z%가-힣]*( \/ [\d.,]+\s*%?)?( 한도 \d+| · 최장 .*)?$/.test(String(c).replace(/<[^>]*>/g, '').trim());
+  const tbl = (heads, rows) => { const r = heads.map((_, i) => (i > 0 && rows.every((x) => isNum(x[i])) ? ' class="r"' : '')); return `<table class="rules"><thead><tr>${heads.map((h, i) => `<th${r[i]}>${h}</th>`).join('')}</tr></thead><tbody>${rows.map((x) => `<tr>${x.map((c, i) => `<td${r[i]}>${c}</td>`).join('')}</tr>`).join('')}</tbody></table>`; };
   const sec = (title, note, body) => (body ? `<div class="panel" style="margin-top:10px"><h2>${title} <span class="note">${note}</span></h2>${body}</div>` : '');
   const st = (t) => { const d = new Date(t); return `${d.getMonth() + 1}월 ${d.getDate()}일 ${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`; };
   const bad = (on, text) => (on ? `<span class="st warning">! ${text}</span>` : text);

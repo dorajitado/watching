@@ -47,6 +47,7 @@ module.exports = function createAdminRoutes(S) {
         return sendJson(res, 200, { ok: true, ack: S.ackAlert(key, me.name, body.owner, body.note) });
       }
       if (me.role !== 'admin') return sendJson(res, 403, { error: '보기 전용 계정은 설정을 바꿀 수 없습니다' });
+      if (url.pathname === '/api/control' && body.preview) return sendJson(res, 200, { html: S.control.preview(body) }); // 안내 화면 미리 보기: 아무것도 바꾸지 않는다
       ops.request(me, req.method, url.pathname, body, req.socket.remoteAddress);
       if (url.pathname === '/api/projects' && req.method === 'POST') {
         const name = String(body.name || '').replace(/[\u0000-\u001f]/g, '').trim().slice(0, 40);
@@ -91,6 +92,13 @@ module.exports = function createAdminRoutes(S) {
         const r = await sendReport('보고서', Number(body.from) || to - 86400000, to);
         return sendJson(res, r.ok ? 200 : 400, r.ok ? {} : { error: r.error });
       }
+      if (url.pathname === '/api/control') {
+        const app = String(body.app || '').slice(0, 80);
+        if (!targets.has('app:' + app)) return sendJson(res, 404, { error: '없는 애플리케이션입니다' });
+        const r = S.control.set(app, body, me.name);
+        return sendJson(res, r.error ? 400 : 200, r);
+      }
+      if (url.pathname === '/api/ip-mode') return sendJson(res, 200, { ipMode: S.stats.setIpMode(String(body.mode || '')) });
       if (url.pathname === '/api/billing') return sendJson(res, 200, { price: ops.setPrice(body.price) });
       if (url.pathname === '/api/diag') {
         const app = String(body.app || '').slice(0, 80);
@@ -124,6 +132,7 @@ module.exports = function createAdminRoutes(S) {
       }
       if (url.pathname === '/api/mute' && req.method === 'DELETE') { S.endMute(); return sendJson(res, 200, { mute: null }); }
       // 수집 서버 관리: 살아 있다는 신호, 백업, 인증서
+      if (url.pathname === '/api/ha' && req.method === 'POST') { const r = await S.ha.act(String(body.do || '')); return sendJson(res, r.error ? 409 : 200, r); }
       if (url.pathname === '/api/upkeep' && req.method === 'POST') return sendJson(res, 200, S.upkeep.set(body));
       if (url.pathname === '/api/backup' && req.method === 'POST') return sendJson(res, 200, { result: await S.upkeep.backup(), ...S.upkeep.view() });
       if (url.pathname === '/api/heartbeat-test' && req.method === 'POST') {

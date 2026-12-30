@@ -70,13 +70,22 @@
     if (!words.length) return esc(msg);
     return String(msg).split(new RegExp('(' + words.join('|') + ')', 'gi')).map((p, i) => (i % 2 ? `<mark style="background:rgba(255,196,0,.35);color:inherit;border-radius:2px">${esc(p)}</mark>` : esc(p))).join('');
   };
+  // 접힌 줄에서는 왼쪽 칸에 이미 있는 시각 · 등급을 빼고 할 말부터 보인다 (펼치면 원래 줄 그대로).
+  // Spring Boot 기본 모양이면 스레드 이름도 빼고, 남긴 클래스는 짧은 이름만 흐리게 남긴다
+  const brief = (line) => {
+    const m = /^\[?(?:\d{4}-\d\d-\d\d[T ])?\d\d:\d\d:\d\d(?:[.,]\d+)?(?:Z|[+-]\d\d:?\d\d)?\]?\s*(?:\[?(?:TRACE|DEBUG|INFO|NOTICE|WARN(?:ING)?|ERROR|FATAL|CRITICAL)\]?[\s:]+)?/i.exec(line);
+    const rest = m ? line.slice(m[0].length) : line;
+    if (!rest.trim()) return hl(line);
+    const boot = /^\d+ --- (?:\[[^\]]*\] )*([\w.$\[\]\/]+)\s+: (.*)$/.exec(rest);
+    return boot ? `<span class="note">${esc(boot[1].split('.').pop())}</span> ${hl(boot[2])}` : hl(rest);
+  };
   const rowHtml = (r, withTx) => {
     const open = st.open.has(r.id);
     const [cls, label] = LV[r.lv] || LV.info;
-    return `<div class="lgRow" data-id="${r.id}" style="display:grid;grid-template-columns:150px 54px minmax(0,1fr) auto;gap:10px;align-items:baseline;padding:4px 0;border-top:1px solid var(--border);cursor:pointer">` +
+    return `<div class="lgRow" data-id="${r.id}" style="display:grid;grid-template-columns:var(--lcol,150px 54px minmax(0,1fr) auto);gap:10px;align-items:baseline;padding:4px 0;border-top:1px solid var(--border);cursor:pointer">` +
       `<span class="note mono">${fmtStamp(r.t)}</span>` +
       `<span class="st ${cls}">${label}</span>` +
-      `<span class="mono" style="${open ? 'white-space:pre-wrap;word-break:break-all' : 'overflow:hidden;text-overflow:ellipsis;white-space:nowrap'}">${hl(open ? r.msg : r.msg.split("\n")[0])}${!open && r.msg.includes("\n") ? ` <span class="note">+${r.msg.split("\n").length - 1}줄</span>` : ""}${open && r.src ? `<div class="note" style="margin-top:4px">파일: ${esc(r.src)}</div>` : ''}</span>` +
+      `<span class="mono" style="${open ? 'white-space:pre-wrap;word-break:break-all' : 'overflow:hidden;text-overflow:ellipsis;white-space:nowrap'}">${open ? hl(r.msg) : brief(r.msg.split("\n")[0])}${!open && r.msg.includes("\n") ? ` <span class="note">+${r.msg.split("\n").length - 1}줄</span>` : ""}${open && r.src ? `<div class="note" style="margin-top:4px">파일: ${esc(r.src)}</div>` : ''}</span>` +
       `<span>${withTx && r.tx ? `<button class="chip" data-tx="${r.tx}" title="이 줄을 남긴 요청의 처리 과정을 엽니다">이 줄을 남긴 요청 →</button>` : ''}</span></div>`;
   };
 
@@ -91,7 +100,7 @@
     const lead = el.querySelector('.lgLead');
     if (!d.total && !filtered) {
       lead.innerHTML = cur.kind === 'app'
-        ? `<b>${span} 동안 들어온 로그가 없습니다.</b> Node.js 는 <span class="mono">console</span> 로 찍는 줄이 저절로 들어옵니다. <b>Java · Python 은 아직 자동으로 모으지 않습니다.</b> 로그를 파일로 남기고, 그 서버에 설치한 서버 에이전트가 읽게 하세요 — <span class="mono">watching.conf</span> 에 <span class="mono">"logs": ["/app/logs/*.log"]</span> 를 넣으면 서버의 "로그" 메뉴에 나옵니다.`
+        ? `<b>${span} 동안 들어온 로그가 없습니다.</b> 애플리케이션이 화면(콘솔)에 찍는 줄은 Java · Node.js · Python 모두 저절로 들어옵니다. <b>파일에만 남기는 로그</b>는 그 서버에 설치한 서버 에이전트가 읽게 하세요 — <span class="mono">watching.conf</span> 에 <span class="mono">"logs": ["/app/logs/*.log"]</span> 를 넣으면 서버의 "로그" 메뉴에 나옵니다.`
         : `<b>${span} 동안 들어온 로그가 없습니다.</b> 이 서버에서 어떤 파일을 읽을지 정해 주세요 — 에이전트 폴더의 <span class="mono">watching.conf</span> 에 <span class="mono">"logs": ["/var/log/nginx/error.log", "/app/logs/*.log"]</span> 를 넣고 에이전트를 다시 시작하면, 그때부터 새로 붙는 줄이 들어옵니다.`;
     } else {
       lead.innerHTML = `${count.error ? '<span class="st critical">✕ 에러 있음</span>' : count.warn ? '<span class="st warning">! 경고 있음</span>' : '<span class="st ok">✓ 에러 없음</span>'} ` +
@@ -163,10 +172,11 @@
     const txb = e.target.closest('button[data-tx]');
     if (txb && e.target.closest('.logsBox')) {
       const id = txb.dataset.tx;
-      let app = cur.name;
-      // 서버 로그의 줄이면 그 요청이 어느 애플리케이션 것인지 먼저 알아낸다
-      if (cur.kind !== 'app') { const x = await fetch('/api/tx/' + encodeURIComponent(id)).then((r) => (r.ok ? r.json() : null)).catch(() => null); if (!x || !x.agent) return tell('이 요청의 기록이 보관 기간이 지나 지워졌습니다.'); app = x.agent; }
-      go('app', app, 'tx'); loadTx(id); return;
+      // 서버 로그의 줄이어도 그 요청을 처리한 애플리케이션으로 간다
+      const x = await fetch('/api/tx/' + encodeURIComponent(id)).then((r) => (r.ok ? r.json() : null)).catch(() => null);
+      if (!x || !x.agent) return tell('이 요청의 기록이 보관 기간이 지나 지워졌습니다.');
+      go('app', x.agent, 'tx');
+      return openDrawer([[x.id, x.end, x.elapsed, x.error ? 1 : 0, x.service, x.sqlTime, x.apiTime]], '이 로그를 남긴 요청');
     }
     if (!here() || !e.target.closest('.logsBox')) return;
     const lv = e.target.closest('button[data-lv]');

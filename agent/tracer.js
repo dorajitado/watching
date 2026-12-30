@@ -30,6 +30,21 @@ function callCollector(url, { method = 'GET', headers = {}, body } = {}) {
   });
 }
 
+// 수집 서버의 주소. 두 대로 운영하면 쉼표로 여럿 적을 수 있다. 수집 서버가 짝(대기 서버)의 주소를 알려 주면 그것도 더한다.
+// 지금 쓰는 곳에 닿지 않거나 "나는 대기 서버"라고 답하면 다음 주소로 보낸다.
+function collectorList(value) {
+  const urls = String(value).split(',').map((u) => u.trim().replace(/\/$/, '')).filter(Boolean);
+  let at = 0, missed = 0;
+  return {
+    now: () => urls[at],
+    // 다음 주소로 넘어간다. 모든 주소를 한 바퀴 돌았는데도 받는 곳이 없으면 true
+    // (from: 실패한 주소. 겹쳐 보낸 것들이 뒤늦게 실패해도, 이미 옮겨 간 뒤라면 움직이지 않는다)
+    next(from) { if (urls[at] !== from) return false; at = (at + 1) % urls.length; return ++missed >= urls.length; },
+    ok() { missed = 0; },
+    learn(list) { for (const u of (Array.isArray(list) ? list : []).slice(0, 4)) if (/^https?:\/\/[^\s,]+$/.test(u) && !urls.includes(u) && urls.length < 6) urls.push(u); },
+  };
+}
+
 // ---------- 런타임 지표 (힙 · GC · 이벤트 루프) ----------
 // Node.js 는 스레드 하나(이벤트 루프)가 모든 요청을 돌아가며 처리한다. 그래서 JVM 의 "스레드 수" 대신
 // "이벤트 루프 지연"(한 작업이 오래 붙잡고 있어 다른 요청이 기다린 시간)을 본다.
@@ -182,8 +197,91 @@ async function profileStacks(sec) {
   }
 }
 
+// ---------- 함수 흐름 ----------
+// methods.js 가 내 코드의 함수마다 붙여 둔 코드가 아래 객체를 부른다. 요청을 처리하는 중이 아니면 아무 일도 하지 않는 NOOP 을 준다.
+const FN_STEPS = 300, FN_CALLS = 5000; // 요청 하나에 줄로 남기는 함수 수 · 재는 횟수의 한도
+const NOOP = { s: (v) => v, r: (v) => v, v: (v) => v, c() {}, e() {} };
+const FUNCS = []; // 번호 → { name, src, file }
+// 지금 실행 중인 함수. 비동기 작업을 따라 이어지므로, DB 풀이 나중에 실행한 쿼리나 타이머 안에서 부른 함수도 부른 함수 아래에 붙는다.
+const fnAls = new AsyncLocalStorage();
+class Frame {
+  constructor(tx, node, up, prev) { this.tx = tx; this.node = node; this.up = up; this.prev = prev; this.sync = true; this.ok = false; this.t0 = performance.now(); }
+  s(v) { if (this.sync) fnAls.enterWith(this.prev); return v; } // 첫 await 직전: 부른 쪽으로 돌아가므로 그 함수로 돌려놓는다
+  back() { this.sync = false; if (fnAls.getStore() !== this) fnAls.enterWith(this); }
+  r(v) { this.back(); return v; } // await 뒤: 다시 이 함수다
+  v(x) { this.ok = true; if (x instanceof Promise) this.node.tail = true; return x; } // 정상으로 끝났다 (예외면 여기를 지나지 않는다)
+  c(e) { if (fnAls.getStore() !== this) this.back(); if (e !== undefined) noteError(this.tx, e); } // catch · finally 안
+  e() {
+    if (this.sync) fnAls.enterWith(this.prev);
+    const tx = this.tx, n = this.node;
+    if (tx.closed) return; // 응답이 나간 뒤에도 도는 함수
+    n.ms += performance.now() - this.t0;
+    n.open--;
+    tx.fn = this.up;
+    if (!n.rec) return;
+    n.rec.el = Math.round(n.ms * 100) / 100;
+    if (this.ok) return;
+    // 예외로 끝났다: 무슨 예외인지는 잡힌 곳에서 적는다. 바깥으로 이어지는 예외가 아니면 새 예외다.
+    const f = tx.failed;
+    if (f.length && f[f.length - 1].p !== n.i) f.length = 0;
+    f.push(n.rec);
+  }
+}
+// 예외는 처음 난 함수(가장 안쪽)에만 적는다. SQL · 외부 호출이 이미 적은 예외면 또 적지 않는다.
+function noteError(tx, e) {
+  if (!tx.failed) return;
+  const rec = tx.failed[0];
+  if (!rec) return;
+  tx.failed.length = 0;
+  if (e === tx.lastErr || rec.err) return;
+  tx.lastErr = e;
+  rec.err = String((e && e.message) || e).slice(0, 2000);
+  if (e && e.stack) rec.stack = String(e.stack).slice(0, 3000);
+}
+let txOpen = 0; // 처리 중인 요청 수. 하나도 없으면 곧바로 돌려보낸다
+function enterFunction(id) {
+  if (!txOpen) return NOOP;
+  const tx = als.getStore();
+  if (!tx || tx.closed || ++tx.calls > FN_CALLS) return NOOP;
+  const prev = fnAls.getStore();
+  const up = prev && prev.tx === tx ? prev : null;
+  const box = up ? up.node : tx.top;
+  let node = box.last;
+  if (node && node.id === id && !node.kids && !node.open && node.rec && !node.rec.err) { node.rec.n = (node.rec.n || 1) + 1; node.open++; } // 같은 함수를 이어서 또 부르면 한 줄에 횟수로 모은다
+  else {
+    node = { id, rec: null, i: box.i, kids: 0, open: 1, ms: 0, last: null, tail: false };
+    if (tx.steps.length < FN_STEPS) {
+      const f = FUNCS[id];
+      node.rec = { t: 'method', name: f.name, target: f.file, src: f.src, off: Math.max(0, Date.now() - tx.start), el: 0, err: null, p: box.i >= 0 ? box.i : undefined };
+      node.i = tx.steps.length;
+      tx.steps.push(node.rec);
+      tx.nodes.push(node);
+      box.kids++;
+      box.last = node;
+    }
+  }
+  const f = new Frame(tx, node, up, prev);
+  tx.fn = f; // 처리 중 요청 화면에 보일 이름
+  fnAls.enterWith(f);
+  return f;
+}
+// 요청이 끝날 때: 약속(Promise)만 돌려주고 먼저 끝난 함수는, 그 함수가 부른 일이 끝난 때까지를 걸린 시간으로 본다
+function closeFunctions(tx, error) {
+  tx.closed = true;
+  if (error) noteError(tx, error);
+  const total = Date.now() - tx.start;
+  for (let i = tx.nodes.length - 1; i >= 0; i--) {
+    const n = tx.nodes[i];
+    if (n.open > 0) n.rec.el = Math.max(n.rec.el, total - n.rec.off);
+    if (n.tail) { let end = n.rec.off + n.rec.el; for (let k = n.i + 1; k < tx.steps.length; k++) if (tx.steps[k].p === n.i) end = Math.max(end, tx.steps[k].off + tx.steps[k].el); n.rec.el = Math.round((end - n.rec.off) * 100) / 100; }
+  }
+  tx.nodes = tx.failed = tx.fn = null;
+}
+
 // key: 수집 서버의 프로젝트 키. 수집 서버와 다른 서버에서 보낼 때 필요하다.
-function createTracer({ agent, collector = 'http://127.0.0.1:7700', key = '' }) {
+function createTracer({ agent, collector: where = 'http://127.0.0.1:7700', key = '' }) {
+  const urls = collectorList(where);
+  const send = (body) => callCollector(`${urls.now()}/ingest`, { method: 'POST', headers: { 'content-type': 'application/json', 'x-watching-key': key }, body });
   const active = new Map(); // 진행 중인 트랜잭션
   const pools = new Map(); // DB 커넥션 풀: 이름 → { stat(), n, sum, max } (획득 대기 시간 누적)
   let tick = 0;
@@ -204,7 +302,7 @@ function createTracer({ agent, collector = 'http://127.0.0.1:7700', key = '' }) 
     running.add('auto');
     const why = `${AUTO_MS / 1000}초를 넘긴 요청이 1분 안에 ${slowAt.length}건 (마지막: ${service})`;
     runDiag({ kind: 'cpu', sec: 10 }, activeList)
-      .then((result) => callCollector(`${collector}/ingest`, { method: 'POST', headers: { 'content-type': 'application/json', 'x-watching-key': key }, body: JSON.stringify({ type: 'diag', agent, auto: true, kind: 'cpu', ok: true, why, result }) }))
+      .then((result) => send(JSON.stringify({ type: 'diag', agent, auto: true, kind: 'cpu', ok: true, why, result })))
       .catch(() => {})
       .finally(() => running.delete('auto'));
   }
@@ -217,25 +315,28 @@ function createTracer({ agent, collector = 'http://127.0.0.1:7700', key = '' }) 
       if (running.size) return; // 다른 진단(직접 뜨는 CPU 프로파일 등)이 도는 동안은 건너뛴다
       running.add('profile');
       profileStacks(Math.min(PROF_SEC, PROF_EVERY / 1000 / 2))
-        .then((r) => callCollector(`${collector}/ingest`, { method: 'POST', headers: { 'content-type': 'application/json', 'x-watching-key': key }, body: JSON.stringify({ type: 'profile', agent, inst: INST, lang: 'node', ...r }) }))
+        .then((r) => send(JSON.stringify({ type: 'profile', agent, inst: INST, lang: 'node', ...r })))
         .catch(() => {})
         .finally(() => running.delete('profile'));
     }, PROF_EVERY);
     if (timer.unref) timer.unref();
   }
-  const activeList = (now = Date.now()) => [...active.values()].map((t) => ({ id: t.id, service: t.service, elapsed: now - t.start, step: t.current ? `${t.current.t}: ${t.current.name}` : '' }));
+  const activeList = (now = Date.now()) => [...active.values()].map((t) => ({ id: t.id, service: t.service, elapsed: now - t.start, step: t.current ? `${t.current.t}: ${t.current.name}` : t.fn && t.fn.node.rec ? `method: ${t.fn.node.rec.name}` : '' }));
   let finished = []; // 아직 보내지 않은 종료 트랜잭션
 
   // HTTP 요청 하나를 트랜잭션으로 감싼다.
   // rum: 브라우저 에이전트가 요청에 실어 보낸 번호(x-watching-rum 헤더). 있으면 브라우저 화면과 이어 볼 수 있다.
   // parent: 호출한 쪽 서비스가 요청에 실어 보낸 traceparent 헤더(W3C 표준). 있으면 같은 추적 번호를 이어받는다.
-  async function transaction(service, handler, rum, parent) {
+  // who: { ip, fwd } 접속한 쪽의 주소와 X-Forwarded-For 머리글. 어느 것이 진짜 주소인지는 수집 서버가 가린다. WATCHING_CLIENT_IP=0 이면 보내지 않는다.
+  async function transaction(service, handler, rum, parent, who) {
     const up = /^00-([0-9a-f]{32})-([0-9a-f]{16})-/.exec(String(parent || '').trim().toLowerCase());
     const tx = {
       trace: up ? up[1] : crypto.randomBytes(16).toString('hex'), // 여러 서비스를 거치는 요청 전체에 붙는 번호
       parent: up ? up[2] : undefined, // 호출한 쪽의 (요청 ID 12자리 + 구간 번호 4자리)
       out: false, // 다른 서비스를 부르며 번호를 넘겼는가
       rum: rum ? String(rum).slice(0, 32) : undefined,
+      ip: who && who.ip ? String(who.ip).slice(0, 64) : undefined,
+      fwd: who && who.fwd ? String(who.fwd).slice(-300) : undefined,
       id: crypto.randomBytes(6).toString('hex'),
       service,
       start: Date.now(),
@@ -244,16 +345,21 @@ function createTracer({ agent, collector = 'http://127.0.0.1:7700', key = '' }) 
       sqlTime: 0,
       sqlCount: 0,
       apiTime: 0,
+      fn: null, calls: 0, closed: false, failed: [], nodes: [], lastErr: null, top: { i: -1, kids: 0, last: null },
     };
+    txOpen++;
     active.set(tx.id, tx);
-    let error = null;
+    let error = null, thrown = null;
     try {
       return await als.run(tx, handler);
     } catch (e) {
+      thrown = e;
       error = e.message || String(e);
       throw e;
     } finally {
+      txOpen--;
       active.delete(tx.id);
+      closeFunctions(tx, thrown);
       const end = Date.now();
       autoProfile(end - tx.start, tx.service);
       finished.push({
@@ -261,6 +367,8 @@ function createTracer({ agent, collector = 'http://127.0.0.1:7700', key = '' }) 
         trace: tx.parent || tx.out ? tx.trace : undefined,
         parent: tx.parent,
         rum: tx.rum,
+        ip: tx.ip,
+        fwd: tx.fwd,
         service: tx.service,
         start: tx.start,
         end,
@@ -274,11 +382,54 @@ function createTracer({ agent, collector = 'http://127.0.0.1:7700', key = '' }) 
     }
   }
 
+  // ---------- 몰리는 요청 막기 ----------
+  // 화면("몰림 막기")에서 정한 수보다 많은 요청이 한꺼번에 들어오면, 넘친 요청은 애플리케이션에 넘기지 않고 안내 화면으로 바로 답한다.
+  // 수집 서버와 5분 넘게 끊기면 스스로 푼다 (끄고 싶을 때 끌 수 없는 상태로 남지 않게). WATCHING_CONTROL=0 이면 이 기능을 받지 않는다.
+  const CONTROL_ON = process.env.WATCHING_CONTROL !== '0';
+  const CONTROL_LOST = Number(process.env.WATCHING_CONTROL_LOST_MS) || 300000;
+  let ctl = null, lastOk = Date.now();
+  let blocked = new Map(); // 막은 기능 → 건수
+  const hit = (pat, path) => (pat.endsWith('*') ? path.startsWith(pat.slice(0, -1)) : path === pat);
+  // 들여보내면 "나갈 때 부를 함수"를, 막아야 하면 false 를, 제한이 없으면 null 을 돌려준다
+  function gate(method, route, url) {
+    const c = ctl;
+    if (!c || !c.on || Date.now() - lastOk > CONTROL_LOST) return null;
+    const path = String(url || '/').split('?')[0];
+    if (c.skip.some((s) => hit(s, path))) return null;
+    const i = c.rules.findIndex((r) => hit(r.path, path) || hit(r.path, route));
+    if ((c.max && c.all >= c.max) || (i >= 0 && c.by[i] >= c.rules[i].max)) {
+      const name = `${method} ${route}`;
+      if (blocked.has(name) || blocked.size < 200) blocked.set(name, (blocked.get(name) || 0) + 1);
+      return false;
+    }
+    c.all++;
+    if (i >= 0) c.by[i]++;
+    let out = false;
+    return () => { if (out) return; out = true; c.all--; if (i >= 0) c.by[i]--; };
+  }
+  // 막은 요청에 줄 답. 브라우저에는 안내 화면(잠시 뒤 스스로 다시 연다), 그 밖에는 JSON.
+  function busyReply(method, accept) {
+    const c = ctl || {};
+    const wait = (c.retry || 5) + Math.floor(Math.random() * (c.retry || 5)); // 모두가 같은 순간에 다시 오지 않게 흩어 놓는다
+    const html = String(accept || '').includes('text/html');
+    const body = String((html ? (method === 'GET' || method === 'HEAD' ? c.page : c.stay) : c.json) || '').split('{{s}}').join(String(wait));
+    return { status: 503, headers: { 'content-type': html ? 'text/html; charset=utf-8' : 'application/json; charset=utf-8', 'retry-after': String(wait), 'cache-control': 'no-store', 'x-watching-busy': '1' }, body };
+  }
+  function setControl(c) {
+    const list = (v) => (Array.isArray(v) ? v : []);
+    ctl = { ...c, rules: list(c.rules).filter((r) => r && r.path && r.max > 0), skip: list(c.skip).map(String), all: 0 };
+    ctl.by = ctl.rules.map(() => 0);
+  }
+
   // 트랜잭션 안의 한 구간. type: 'method' | 'sql' | 'api'
   async function step(type, name, target, fn) {
     const tx = als.getStore();
     if (!tx) return fn();
     const rec = { t: type, name, target, off: Date.now() - tx.start, el: 0, err: null };
+    const by = fnAls.getStore(), box = by && by.tx === tx ? by.node : tx.top; // 어느 함수가 불렀는가
+    if (box.i >= 0) rec.p = box.i;
+    box.kids++;
+    box.last = null;
     tx.steps.push(rec);
     const outer = tx.current;
     tx.current = rec;
@@ -287,6 +438,7 @@ function createTracer({ agent, collector = 'http://127.0.0.1:7700', key = '' }) 
       return await fn(rec); // 구간 기록을 넘겨 행 수 같은 부가 정보를 적을 수 있게 한다
     } catch (e) {
       rec.err = e.message || String(e);
+      tx.lastErr = e;
       if (e && e.stack) rec.stack = String(e.stack).slice(0, 3000); // 어디서 난 예외인지
       throw e;
     } finally {
@@ -321,13 +473,19 @@ function createTracer({ agent, collector = 'http://127.0.0.1:7700', key = '' }) 
   const tell = (state) => {
     if (told === state) return;
     told = state;
-    if (state === 'ok') console.log(`[watching] 수집 서버에 연결됨: ${agent} → ${collector}`);
-    else if (state === 401) console.error(`[watching] 수집 서버가 프로젝트 키를 거부했습니다. WATCHING_KEY 를 확인하세요 (${collector})`);
-    else if (state === 'down') console.error(`[watching] 수집 서버에 닿지 않습니다: ${collector} (계속 다시 시도합니다. 애플리케이션에는 영향이 없습니다)`);
-    else console.error(`[watching] 수집 서버가 기록을 받지 않았습니다 (응답 ${state}): ${collector}`);
+    if (state === 'ok') console.log(`[watching] 수집 서버에 연결됨: ${agent} → ${urls.now()}`);
+    else if (state === 401) console.error(`[watching] 수집 서버가 프로젝트 키를 거부했습니다. WATCHING_KEY 를 확인하세요 (${urls.now()})`);
+    else if (state === 'down') console.error(`[watching] 수집 서버에 닿지 않습니다: ${urls.now()} (계속 다시 시도합니다. 애플리케이션에는 영향이 없습니다)`);
+    else console.error(`[watching] 수집 서버가 기록을 받지 않았습니다 (응답 ${state}): ${urls.now()}`);
   };
+  // 한 번에 하나만 보낸다. 닿지 않는 수집 서버로 매초 새로 보내면 접속(주소 찾기)이 겹쳐 쌓이는데,
+  // Node 는 주소 찾기를 앱과 함께 쓰는 네 자리에서 처리하므로 앱이 다른 서비스를 부를 때까지 느려진다.
+  // 실패하면 조금씩 더 쉰다(최대 4초). 그동안의 기록은 모아 두었다가 함께 보낸다.
+  let sending = false, failed = 0, restUntil = 0;
   const flush = (round) => {
     const now = Date.now();
+    if (sending || (!round && now < restUntil)) return;
+    sending = true;
     const batch = finished.splice(0, 2000);
     const payload = {
       type: 'app',
@@ -339,7 +497,11 @@ function createTracer({ agent, collector = 'http://127.0.0.1:7700', key = '' }) 
       ...(RELEASE ? { rel: RELEASE } : {}), // 배포 버전 (바뀐 시각을 기준으로 전후를 견준다)
       tx: batch,
       active: activeList(now),
+      ctl: CONTROL_ON ? (ctl ? ctl.v : 0) : -1, // 지금 따르는 "몰림 막기" 설정의 번호 (-1 = 받지 않는다)
     };
+    const stopped = blocked;
+    if (stopped.size) { payload.blocked = Object.fromEntries(stopped); blocked = new Map(); }
+    const giveBack = () => { for (const [k, n] of stopped) blocked.set(k, (blocked.get(k) || 0) + n); if (payload.logs && logBuf.length < 1500) logBuf.unshift(...payload.logs); }; // 보내지 못했다: 다음에 함께 보낸다
     // 5초마다 런타임 지표와 커넥션 풀 상태를 함께 보낸다
     if (round === 0 && tick++ % 5 === 0) {
       payload.rt = runtimeSample();
@@ -358,35 +520,50 @@ function createTracer({ agent, collector = 'http://127.0.0.1:7700', key = '' }) 
       finished = batch.splice(Math.ceil(batch.length / 2)).concat(finished);
       body = JSON.stringify(payload);
     }
-    callCollector(`${collector}/ingest`, {
-      method: 'POST',
-      headers: { 'content-type': 'application/json', 'x-watching-key': key },
-      body,
-    })
+    const to = urls.now();
+    const miss = () => { sending = false; restUntil = Date.now() + Math.min(4000, 500 * failed++); };
+    send(body)
       .then(async (res) => {
+        if (res.status >= 500 || res.status === 429) { // 수집 서버가 잠깐 못 받는 상태이거나 대기 서버다: 다음에 다시 보낸다
+          miss();
+          if (urls.next(to)) tell(res.status);
+          giveBack();
+          return keep(batch);
+        }
+        sending = false; failed = 0;
         tell(res.ok ? 'ok' : res.status);
-        if (res.status >= 500 || res.status === 429) return keep(batch); // 수집 서버가 잠깐 못 받는 상태: 다음에 다시 보낸다
+        if (res.ok) { lastOk = Date.now(); urls.ok(); }
         if (finished.length && round < 4) flush(round + 1); // 밀린 것이 있으면 이어서 보낸다
-        if (!DIAG_ON || res.status !== 200) return;
-        const cmds = (JSON.parse(await res.text()).cmd || []).slice(0, 3);
+        if (res.status !== 200) return;
+        const back = JSON.parse(await res.text());
+        if (back.ctl && CONTROL_ON) setControl(back.ctl);
+        if (back.peers) urls.learn(back.peers);
+        if (!DIAG_ON) return;
+        const cmds = (back.cmd || []).slice(0, 3);
         for (const cmd of cmds) {
           if (running.has(cmd.id)) continue;
           running.add(cmd.id);
           const done = (body) =>
-            callCollector(`${collector}/ingest`, { method: 'POST', headers: { 'content-type': 'application/json', 'x-watching-key': key }, body: JSON.stringify({ type: 'diag', agent, id: cmd.id, ...body }) }).catch(() => {});
+            send(JSON.stringify({ type: 'diag', agent, id: cmd.id, ...body })).catch(() => {});
           runDiag(cmd, activeList).then((result) => done({ ok: true, result }), (e) => done({ ok: false, error: e.message || String(e) })).finally(() => setTimeout(() => running.delete(cmd.id), 60000));
         }
-      })
-      .catch(() => { tell('down'); keep(batch); }); // 닿지 않음: 모아 둔다
+      }, () => { miss(); if (urls.next(to)) tell('down'); giveBack(); keep(batch); }) // 닿지 않음: 모아 둔다
+      .catch(() => {}); // 답을 읽다 난 문제: 이미 받아 간 기록이므로 다시 보내지 않는다
   };
   setInterval(() => flush(0), 1000).unref();
 
   return {
     transaction,
+    gate,
+    busyReply,
+    enterFunction,
+    defineFunctions(list) { const base = FUNCS.length; for (const f of list) FUNCS.push(f); return base; },
     current: () => als.getStore(), // 지금 흐름이 속한 트랜잭션 (없으면 undefined)
     txId: () => { const t = als.getStore(); return t ? t.id : null; }, // 로그 파일에 찍어 두면 그 줄이 요청과 이어진다
     // 로그 한 줄을 수집 서버로 보낸다. 요청을 처리하는 중이면 그 요청 번호가 함께 붙는다.
-    log(lv, msg) {
+    log(lv, msg, more) {
+      const last = logBuf[logBuf.length - 1];
+      if (more && last && Date.now() - last.t < 1000) { if (last.msg.length < 4000) last.msg += '\n' + String(msg).slice(0, 2000); return; } // 앞줄에 이어지는 줄 (예외 스택)
       if (logBuf.length >= 2000) return; // 쏟아질 때는 버린다 (애플리케이션 메모리를 지킨다)
       const tx = als.getStore();
       logBuf.push({ t: Date.now(), lv, msg: String(msg).slice(0, 2000), ...(tx ? { tx: tx.id } : {}) });
