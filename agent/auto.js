@@ -46,6 +46,8 @@ function noteResult(rec, result) {
   }
 }
 const tracer = createTracer({ agent: APP, collector: COLLECTOR, key: process.env.WATCHING_KEY || '' });
+// 로그 파일에 요청 번호를 찍고 싶을 때: globalThis.watchingTxId() → 지금 처리 중인 요청의 번호 (없으면 null). 그 번호가 찍힌 로그 줄은 화면에서 요청과 이어진다.
+globalThis.watchingTxId = () => tracer.txId();
 
 // ---------- 들어오는 HTTP 요청 ----------
 // /products/17 과 /products/18 을 같은 서비스로 묶기 위해 숫자 구간은 :id 로 바꾼다.
@@ -77,6 +79,7 @@ Server.prototype.emit = function (event, req, res) {
         emit.apply(self, args);
       }),
       req.headers['x-watching-rum'], // 브라우저 에이전트가 붙인 번호
+      req.headers.traceparent, // 호출한 쪽 서비스가 붙인 추적 번호
     )
     .catch(() => {});
   return true;
@@ -141,7 +144,24 @@ function patchPg(pg) {
   // 요청한 쪽의 흐름에 묶어 두지 않으면 쿼리가 엉뚱한 트랜잭션에 기록된다.
   const connect = pg.Pool.prototype.connect;
   pg.Pool.prototype.connect = function (cb) {
-    return connect.call(this, typeof cb === 'function' ? AsyncResource.bind(cb) : cb);
+    // 커넥션 풀 상태(사용 중 · 대기)와 커넥션을 받기까지 기다린 시간을 함께 잰다
+    const o = this.options || {};
+    // 접속 주소를 connectionString 이나 PG* 환경 변수로 준 경우에도 SQL 구간과 같은 이름(DB@호스트)이 되게 한다
+    let cs = {};
+    try { if (o.connectionString) { const u = new URL(o.connectionString); cs = { database: decodeURIComponent(u.pathname.slice(1)), host: u.hostname }; } } catch { /* 소켓 경로 등은 기본 이름을 쓴다 */ }
+    const name = `${o.database || cs.database || process.env.PGDATABASE || 'postgres'}@${o.host || cs.host || process.env.PGHOST || 'localhost'}`;
+    tracer.pool(name, () => ({ max: o.max || 10, total: this.totalCount, idle: this.idleCount, waiting: this.waitingCount }));
+    const t0 = Date.now();
+    if (typeof cb === 'function') {
+      const bound = AsyncResource.bind(cb);
+      return connect.call(this, function () {
+        tracer.poolWait(name, Date.now() - t0);
+        return bound.apply(this, arguments);
+      });
+    }
+    const p = connect.call(this, cb);
+    if (p && typeof p.then === 'function') p.then(() => tracer.poolWait(name, Date.now() - t0), () => {});
+    return p;
   };
 }
 
@@ -216,7 +236,20 @@ function patchMysql(core) {
   if (Pool && typeof Pool.getConnection === 'function') {
     const getConnection = Pool.getConnection;
     Pool.getConnection = function (cb) {
-      return getConnection.call(this, typeof cb === 'function' ? AsyncResource.bind(cb) : cb);
+      const pc = this.config || {};
+      const cc = pc.connectionConfig || {};
+      const name = `${cc.database || 'mysql'}@${cc.host || 'localhost'}`;
+      tracer.pool(name, () => {
+        const total = this._allConnections ? this._allConnections.length : 0;
+        return { max: pc.connectionLimit || 10, total, idle: this._freeConnections ? this._freeConnections.length : 0, waiting: this._connectionQueue ? this._connectionQueue.length : 0 };
+      });
+      const t0 = Date.now();
+      if (typeof cb !== 'function') return getConnection.call(this, cb);
+      const bound = AsyncResource.bind(cb);
+      return getConnection.call(this, function () {
+        tracer.poolWait(name, Date.now() - t0);
+        return bound.apply(this, arguments);
+      });
     };
   }
 }
@@ -356,7 +389,16 @@ globalThis.fetch = function (input, init) {
   }
   const method = ((init && init.method) || (input && input.method) || 'GET').toUpperCase();
   return tracer.api(u.host, `${method} ${routeOf(u.pathname)}`, async (rec) => {
-    const res = await nativeFetch.apply(this, arguments);
+    // 받는 쪽 서비스가 같은 추적 번호로 이어 붙일 수 있게 표준 헤더(traceparent)를 싣는다
+    let res;
+    try {
+      const h = new Headers((init && init.headers) || (input && typeof input === 'object' && input.headers) || undefined);
+      if (!h.has('traceparent')) h.set('traceparent', tracer.traceHeader(rec));
+      res = await nativeFetch.call(this, input, { ...(init || {}), headers: h });
+    } catch (e) {
+      if (!(e instanceof TypeError) || !/header/i.test(e.message)) throw e;
+      res = await nativeFetch.apply(this, arguments);
+    }
     rec.status = res.status;
     if (res.status >= 500) rec.err = `HTTP ${res.status}`;
     return res;
@@ -397,6 +439,9 @@ for (const [mod, scheme, port] of [[http, 'http:', 80], [https, 'https:', 443]])
       .api(host, `${String(method).toUpperCase()} ${routeOf(pathName)}`, (rec) =>
         new Promise((resolve, reject) => {
           req = request.apply(this, args);
+          try {
+            if (!req.getHeader('traceparent')) req.setHeader('traceparent', tracer.traceHeader(rec));
+          } catch {}
           // 듣는 쪽을 새로 붙이면 애플리케이션의 동작이 달라질 수 있어서(응답 자동 버림, 처리 안 된 에러),
           // 이벤트가 나가는 길목만 지켜본다
           const emit = req.emit;
@@ -420,6 +465,23 @@ for (const [mod, scheme, port] of [[http, 'http:', 80], [https, 'https:', 443]])
     req.end();
     return req;
   };
+}
+
+// ---------- 로그 ----------
+// console 로 찍는 줄을 그대로 두면서 수집 서버로도 보낸다. 요청을 처리하다 찍은 줄에는 그 요청 번호가 붙어
+// 요청 상세에서 "이 요청이 남긴 로그"로 보인다. WATCHING_LOGS=0 이면 보내지 않는다.
+if (process.env.WATCHING_LOGS !== '0') {
+  const util = require('node:util');
+  for (const [fn, lv] of [['log', 'info'], ['info', 'info'], ['warn', 'warn'], ['error', 'error'], ['debug', 'debug']]) {
+    const orig = console[fn];
+    console[fn] = function (...args) {
+      try {
+        const msg = util.format(...args);
+        if (!msg.startsWith('[watching]')) tracer.log(lv, msg);
+      } catch { /* 로그 수집 때문에 애플리케이션이 죽으면 안 된다 */ }
+      return orig.apply(this, args);
+    };
+  }
 }
 
 console.log(`[watching] 자동 부착 에이전트 시작: ${APP} → ${COLLECTOR}`);

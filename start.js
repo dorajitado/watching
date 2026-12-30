@@ -6,6 +6,7 @@ const parts = [
   ['collector', 'collector/server.js'],
   ['agent', 'agent/server-agent.js'],
   ['demo-app', 'demo-app/app.js'],
+  ['demo-pay', 'demo-app/pay.js'],
 ];
 
 const children = parts.map(([name, file], i) => {

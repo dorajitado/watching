@@ -4,6 +4,9 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Watching · 실시간 모니터링</title>
+<link rel="manifest" href="/manifest.webmanifest">
+<link rel="icon" href="/icon.svg" type="image/svg+xml">
+<meta name="theme-color" content="#111315">
 <style>
   :root {
     color-scheme: dark;
@@ -242,6 +245,36 @@
   .c12 { grid-template-columns: minmax(280px, 1fr) minmax(0, 2.2fr); }
   .c21 { grid-template-columns: minmax(0, 2fr) minmax(280px, 1fr); }
   @media (max-width: 1100px) { .c2, .c3, .c12, .c21 { grid-template-columns: 1fr; } }
+  /* ----- 휴대폰 · 좁은 화면: 대상 목록은 ☰ 로 여닫는 서랍, 표는 옆으로 밀어 본다 ----- */
+  #navBtn { display: none; font-size: 18px; line-height: 1; padding: 4px 10px; border-radius: 6px; color: var(--ink); }
+  #navShade { display: none; }
+  @media (max-width: 820px) {
+    #navBtn { display: inline-block; }
+    header { flex-wrap: wrap; gap: 8px; padding: 8px 12px; }
+    header .sub, header #clock { display: none; }
+    header .right { width: 100%; margin-left: 0; gap: 8px; overflow-x: auto; white-space: nowrap; padding-bottom: 2px; scrollbar-width: none; }
+    #side { position: fixed; z-index: 60; top: 0; bottom: 0; left: 0; background: var(--page); width: min(280px, 84vw); transform: translateX(-102%); transition: transform 0.18s; box-shadow: 0 0 30px rgba(0, 0, 0, 0.5); }
+    body.nav-open #side { transform: none; }
+    body.nav-open #navShade { display: block; position: fixed; inset: 0; z-index: 55; background: rgba(0, 0, 0, 0.5); }
+    .head, #summary { padding-left: 12px; padding-right: 12px; }
+    #menu { padding: 8px 12px 0; flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; }
+    #menu button { white-space: nowrap; }
+    .page.on { padding-left: 12px; padding-right: 12px; grid-template-columns: minmax(0, 1fr); }
+    .page.on > *, .row > * { min-width: 0; }
+    .verdict { overflow-wrap: anywhere; }
+    .kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .panel { overflow-x: auto; }
+    table.rules { min-width: 560px; }
+    #drawer { width: 100vw; max-width: 100vw; }
+    .body.fit { height: auto; }
+  }
+  /* ----- 인쇄 (보고서를 PDF 로 저장) ----- */
+  @media print {
+    header, #side, #menu, #drawer, .noprint, #navShade { display: none !important; }
+    html, body, .shell, .body { height: auto !important; overflow: visible !important; display: block !important; background: #fff !important; color: #111 !important; }
+    body { --surface: #fff; --surface-2: #f3f4f7; --border: #c9cdd6; --ink: #111; --ink-2: #555; }
+    .panel, .verdict, .kpi { break-inside: avoid; background: #fff !important; }
+  }
 
   .panel {
     background: var(--surface); border: 1px solid var(--border); border-radius: 8px;
@@ -389,6 +422,7 @@
 </head>
 <body>
 <header>
+  <button id="navBtn" type="button" aria-label="대상 목록 열기">☰</button>
   <h1>Watching</h1>
   <span class="sub">실시간 모니터링 데모</span>
   <div class="right">
@@ -399,6 +433,7 @@
       <button class="chip" data-range="21600000" aria-pressed="false">6시간</button>
       <button class="chip" data-range="86400000" aria-pressed="false">24시간</button>
       <button class="chip" data-range="604800000" aria-pressed="false">7일</button>
+      <button class="chip" data-range="2592000000" aria-pressed="false" title="서버·애플리케이션 그래프를 5분 평균으로 봅니다. 통계·요청 찾기는 보관 기간(7일·6시간) 안의 것만 나옵니다.">30일</button>
       <button class="chip" id="rangeCustom" aria-pressed="false" aria-expanded="false" aria-controls="rangePop" title="보고 싶은 날짜와 시각을 직접 정합니다">직접 지정</button>
     </span>
     <span class="conn"><i class="dot off" id="connDot"></i><span id="connText">연결 중</span></span>
@@ -426,6 +461,7 @@
   </div>
 </div>
   <nav id="side" aria-label="모니터링 대상"></nav>
+  <div id="navShade"></div>
 
   <div class="body">
     <div class="head"><h2 id="title"></h2><span class="kind" id="titleKind"></span><span id="titleState"></span></div>
@@ -453,6 +489,7 @@
     <!-- ===== 애플리케이션 ===== -->
     <section class="page" data-page="app-dash">
       <div class="row kpis" id="aKpis"></div>
+      <div class="anomLine note" data-kind="app"></div>
       <div class="row c12">
         <div class="panel">
           <h2 data-help="지금 이 순간 아직 끝나지 않은 요청입니다. 막대가 아래쪽(오래 걸리는 구간)에 쌓이면 어딘가에서 막혀 있다는 뜻입니다. 평소에는 맨 위 줄에만 조금 있는 것이 정상입니다.">지금 처리 중인 요청 <span class="note">액티브 트랜잭션 · 얼마나 오래 걸리고 있는지</span></h2>
@@ -539,6 +576,44 @@
       </div>
     </section>
 
+    <section class="page" data-page="db-dash"><div class="dbBox"></div></section>
+    <section class="page" data-page="db-sessions"><div class="dbBox"></div></section>
+    <section class="page" data-page="db-slow"><div class="dbBox"></div></section>
+    <section class="page" data-page="net-dash">
+      <div id="netBox"></div>
+      <div class="row c2">
+        <div class="panel"><h2>받는 양 <span class="note">Mbps · 모든 포트 합계</span></h2><canvas class="line" id="cNetIn"></canvas></div>
+        <div class="panel"><h2>보내는 양 <span class="note">Mbps · 모든 포트 합계</span></h2><canvas class="line" id="cNetOut"></canvas></div>
+      </div>
+      <div class="panel" id="netIfs"></div>
+    </section>
+    <section class="page" data-page="app-logs"><div class="logsBox"></div></section>
+    <section class="page" data-page="server-logs"><div class="logsBox"></div></section>
+    <section class="page" data-page="app-rel"><div id="appRelBox"></div></section>
+    <section class="page" data-page="app-runtime">
+      <div class="lead" id="rtLead"></div>
+      <div class="row kpis" id="rtKpis"></div>
+      <div class="row c2">
+        <div class="panel"><h2 id="rtH1">힙 메모리 <span class="note">MB · 계속 오르기만 하면 메모리 누수를 의심합니다</span></h2><canvas id="cRtHeap" class="line"></canvas></div>
+        <div class="panel"><h2 id="rtH2">이벤트 루프 지연 <span class="note">ms · 높으면 모든 요청이 함께 느려집니다</span></h2><canvas id="cRtLag" class="line"></canvas></div>
+      </div>
+      <div class="row c2">
+        <div class="panel"><h2>GC 에 쓴 시간 <span class="note">1초당 ms · 메모리 정리 때문에 멈춘 시간</span></h2><canvas id="cRtGc" class="line"></canvas></div>
+        <div class="panel"><h2>프로세스 CPU <span class="note">% · 코어 하나 = 100%</span></h2><canvas id="cRtCpu" class="line"></canvas></div>
+      </div>
+      <div class="panel" style="margin-bottom:12px">
+        <h2 data-help="애플리케이션은 DB 연결을 미리 몇 개 만들어 두고(풀) 요청마다 빌려 씁니다. 다 쓰이고 있으면 다음 요청은 빈 연결이 날 때까지 기다립니다. '대기'가 0보다 크거나 '받기까지 기다린 시간'이 길면 풀이 모자란 것입니다.">DB 커넥션 풀 <span class="note">사용 중 · 대기 · 연결을 받기까지 기다린 시간</span></h2>
+        <div id="rtPools"></div>
+      </div>
+      <div class="panel" style="margin-bottom:12px">
+        <h2 data-help="느려졌거나 멈춘 것 같을 때, 그 순간 애플리케이션 안에서 무슨 일이 일어나는지 원격으로 떠 봅니다. 결과는 아래 목록에 남고 누르면 다시 볼 수 있습니다.">진단 <span class="note">멈췄거나 느릴 때 안을 들여다봅니다 · 관리자만 실행할 수 있습니다</span></h2>
+        <div id="rtDiagBtns" style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:8px"></div>
+        <div id="rtDiagList"></div>
+        <div id="rtDiagView"></div>
+      </div>
+      <div class="panel" id="rtOtel" style="margin-bottom:12px" hidden></div>
+      <div class="panel"><h2>실행 환경</h2><div id="rtInfo"></div></div>
+    </section>
     <section class="page" data-page="app-map">
       <div class="panel">
         <h2 data-help="이 애플리케이션이 누구에게서 요청을 받고, 어느 DB와 외부 서비스를 호출하는지 그린 그림입니다. 선 위의 숫자는 초당 호출 수와 평균 시간이며, 실패가 많은 선은 빨갛게 표시됩니다.">호출 관계도 <span class="note">서버맵 · 최근 60초 · 초당 호출 수 / 평균 시간</span></h2>
@@ -549,6 +624,7 @@
     <!-- ===== 서버 ===== -->
     <section class="page" data-page="server-dash">
       <div class="row kpis" id="sKpis"></div>
+      <div class="anomLine note" data-kind="server"></div>
       <div class="row c2">
         <div class="panel"><h2 data-help="서버의 계산 능력을 얼마나 쓰고 있는지입니다. 100%에 가까우면 일이 밀립니다. 점선은 알림 기준입니다.">CPU 사용률 <span class="note">% · 점선 = 알림 기준</span></h2><canvas class="line" id="cCpu"></canvas></div>
         <div class="panel"><h2 data-help="서버의 작업 공간(메모리)을 얼마나 쓰고 있는지입니다. 계속 올라가기만 하면 프로그램이 메모리를 돌려주지 않는 것일 수 있습니다. 점선은 알림 기준입니다.">메모리 사용률 <span class="note">% · 점선 = 알림 기준</span></h2><canvas class="line" id="cMem"></canvas></div>
@@ -607,7 +683,12 @@
     </section>
 
     <section class="page" data-page="server-disk">
-      <div class="panel"><h2>디스크</h2><div id="meters"></div></div>
+      <div class="panel"><h2>디스크 <span class="note">저장 공간 · 파일 개수 한도(inode)</span></h2><div id="meters"></div></div>
+      <div class="row c2" id="ioRow">
+        <div class="panel"><h2>디스크 읽기 · 쓰기 <span class="note">MB/s · 읽기와 쓰기를 더한 양</span></h2><canvas class="line" id="cIo"></canvas></div>
+        <div class="panel"><h2>디스크가 바쁜 정도 <span class="note">% · 100% 에 붙어 있으면 디스크가 병목입니다</span></h2><canvas class="line" id="cIoUtil"></canvas></div>
+      </div>
+      <div class="note" id="ioNote" style="margin:4px 0 10px"></div>
       <div class="row c2">
         <div class="panel"><h2>네트워크 수신 <span class="note">KB/s</span></h2><canvas class="line" id="cRx"></canvas></div>
         <div class="panel"><h2>네트워크 송신 <span class="note">KB/s</span></h2><canvas class="line" id="cTx"></canvas></div>
@@ -848,6 +929,15 @@
             <div><button class="btn" id="mailTest" type="button">시험 메일 보내기</button><span class="msg" id="mailMsg"></span></div>
             <div class="note">비밀번호는 이 PC의 저장 파일에 그대로 저장되고, 화면으로는 다시 내보내지 않습니다. Gmail 등은 계정 비밀번호가 아니라 "앱 비밀번호"를 따로 발급받아 넣어야 합니다.</div>
           </div>
+          <div style="display:grid;gap:6px">
+            <b style="font-size:13px">다시 알리기 <span class="note">문제가 풀리지 않으면 같은 알림을 다시 보냅니다 (웹훅 · 메일)</span></b>
+            <div><select class="inp" id="nRepeat" aria-label="다시 알리는 간격"><option value="0">다시 알리지 않음</option><option value="10">10분마다</option><option value="30">30분마다</option><option value="60">1시간마다</option><option value="180">3시간마다</option><option value="720">12시간마다</option></select></div>
+          </div>
+          <div style="display:grid;gap:6px">
+            <b style="font-size:13px">대상별 받는 사람 <span class="note">어떤 대상의 알림 메일을 누구에게 더 보낼지 정합니다 · 정하지 않은 대상은 위의 "받는 주소"로만 갑니다</span></b>
+            <div id="nRoutes" style="display:grid;gap:6px"></div>
+            <div><button class="btn" id="nRouteAdd" type="button">＋ 받는 사람 추가</button></div>
+          </div>
           <div class="note">알림 글에는 대상 이름과 수치가 들어가며, 적은 주소의 서비스로 전달됩니다. 문자 전송은 아직 없습니다.</div>
         </div>
       </div>
@@ -865,6 +955,8 @@
       <div class="kinds" id="addKinds">
         <button data-add="server" aria-pressed="true"><b>서버</b><span>CPU · 메모리 · 디스크 · 프로세스. 대상 서버에 에이전트를 설치합니다.</span></button>
         <button data-add="app" aria-pressed="false"><b>애플리케이션</b><span>요청별 응답시간 · SQL · 에러. 앱 안에 트레이서를 넣습니다.</span></button>
+        <button data-add="db" aria-pressed="false"><b>데이터베이스</b><span>접속 수 · 락 · 느린 쿼리 · 실행 계획. DB 에 접속하는 에이전트를 실행합니다.</span></button>
+        <button data-add="net" aria-pressed="false"><b>네트워크 장비</b><span>스위치 · 라우터의 포트 상태 · 통신량 (SNMP). 장비에 설치할 것이 없습니다.</span></button>
         <button data-add="web" aria-pressed="false"><b>브라우저</b><span>페이지 로딩 · 화면 에러 · 서버 호출 속도. 웹페이지에 스크립트 한 줄을 넣습니다.</span></button>
         <button data-add="game" aria-pressed="false"><b>게임</b><span>프레임 · 끊김 위치 · 전투 구간. 게임 프로젝트에 스크립트를 넣습니다.</span></button>
         <button data-add="url" aria-pressed="false"><b>URL</b><span>주소를 주기적으로 호출해 응답 여부와 시간을 확인합니다. 설치할 것이 없습니다.</span></button>
@@ -877,6 +969,7 @@
         <h2>계정 <span class="note">대시보드에 들어올 수 있는 사람</span></h2>
         <div id="userList"></div>
       </div>
+      <div class="panel" id="projBox" style="margin-top:10px" hidden></div>
       <div class="panel" id="userAddPanel">
         <h2>계정 추가 <span class="note">관리자 = 설정 변경과 계정 관리 가능 · 보기 전용 = 화면만 볼 수 있음</span></h2>
         <form class="search" id="userForm" onsubmit="return false" autocomplete="off">
@@ -899,6 +992,11 @@
       </div>
     </section>
 
+    <section class="page" data-page="boards"><div id="boardsBox"></div></section>
+    <section class="page" data-page="report"><div id="reportBox"></div></section>
+    <section class="page" data-page="usage"><div id="usageBox"></div></section>
+    <section class="page" data-page="audit"><div id="auditBox"></div></section>
+    <section class="page" data-page="api"><div id="apiBox"></div></section>
     <section class="page" data-page="roadmap">
       <div class="row kpis" id="rmKpis"></div>
       <div class="panel">
@@ -934,6 +1032,17 @@
 <script src="browser-view.js"></script>
 <script src="browser-extra.js"></script>
 <script src="custom-rules.js"></script>
+<script src="runtime-view.js"></script>
+<script src="release-view.js"></script>
+<script src="otel-view.js"></script>
+<script src="logs-view.js"></script>
+<script src="db-view.js"></script>
+<script src="ops-view.js"></script>
+<script src="api-view.js"></script>
+<script src="project-view.js"></script>
+<script src="notify-view.js"></script>
+<script src="boards-view.js"></script>
+<script src="net-view.js"></script>
 <script src="replay-player.js"></script>
 <script src="roadmap.js"></script>
 </body>

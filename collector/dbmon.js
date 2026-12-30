@@ -1,0 +1,197 @@
+// 데이터베이스 모니터링: DB 에이전트(agent/db-agent.js)가 보낸 내부 지표 · 세션 · 락 관계 · 느린 쿼리를
+// 저장하고, 화면의 요청(실행 계획 보기 · 쿼리 취소 · 세션 끊기)을 에이전트에게 전달한다.
+// 그 밖에 대기 이벤트 요약(최근 10분, 메모리), 복제 상태, 테이블 · 인덱스 · 문장 통계(가장 최근 것 한 벌만 저장)를 받는다.
+// 에이전트가 보낸 값은 믿지 않는다: 숫자는 숫자로, 글자는 길이를 자르고, 목록은 개수를 제한한다.
+const crypto = require('node:crypto');
+
+const KEEP_MS = 7 * 24 * 3600 * 1000;
+
+module.exports = function createDbmon({ storage, touch, broadcast, setAlert, held, pushEvent, checkCustom }) {
+  const db = storage.db;
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS db_samples (name TEXT, t REAL, conn REAL, max_conn REAL, tps REAL, qps REAL, hit REAL, active REAL, waiting REAL, idle_tx REAL, rows_read REAL, rows_write REAL, size REAL, down REAL);
+    CREATE INDEX IF NOT EXISTS db_samples_i ON db_samples (name, t);
+    CREATE TABLE IF NOT EXISTS db_slow (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT, t REAL, ms REAL, shape TEXT, sql TEXT, usr TEXT, app TEXT, client TEXT, lock REAL);
+    CREATE INDEX IF NOT EXISTS db_slow_i ON db_slow (name, t);
+    CREATE TABLE IF NOT EXISTS db_stats (name TEXT PRIMARY KEY, t REAL, body TEXT);
+  `);
+  const putStats = db.prepare('INSERT INTO db_stats (name, t, body) VALUES (?, ?, ?) ON CONFLICT(name) DO UPDATE SET t = excluded.t, body = excluded.body');
+  const getStats = db.prepare('SELECT body FROM db_stats WHERE name = ?');
+  const insSample = db.prepare('INSERT INTO db_samples VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)');
+  const insSlow = db.prepare('INSERT INTO db_slow (name, t, ms, shape, sql, usr, app, client, lock) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)');
+  // 값만 다른 같은 문장을 하나로 묶는다
+  const shape = (sql) => String(sql).replace(/'(?:[^'\\]|\\.|'')*'/g, '?').replace(/\b\d+(\.\d+)?\b/g, '?').replace(/\(\s*\?(\s*,\s*\?)+\s*\)/g, '(?)').replace(/\s+/g, ' ').trim().slice(0, 600);
+
+  // ---------- 에이전트가 보낸 값 다듬기 ----------
+  const str = (v, n) => (v == null ? '' : String(v)).slice(0, n);
+  const nn = (v) => { const x = Number(v); return Number.isFinite(x) && x >= 0 ? x : 0; }; // 0 이상의 숫자
+  const opt = (v) => { if (v == null || v === '') return null; const x = Number(v); return Number.isFinite(x) && x >= 0 ? x : null; }; // 없으면 null
+  const arr = (v, n) => (Array.isArray(v) ? v : []).slice(0, n).filter((x) => x && typeof x === 'object');
+  const cleanRepl = (r) => {
+    if (!r || typeof r !== 'object') return null;
+    return {
+      role: ['primary', 'replica', 'none', 'unknown'].includes(r.role) ? r.role : 'unknown', lagSec: opt(r.lagSec), source: str(r.source, 80), io: str(r.io, 20), sql: str(r.sql, 20),
+      denied: !!r.denied, error: str(r.error, 200),
+      replicas: arr(r.replicas, 20).map((x) => ({ name: str(x.name, 60), client: str(x.client, 60), state: str(x.state, 20), sync: str(x.sync, 20), lagSec: opt(x.lagSec), lagBytes: opt(x.lagBytes) })),
+    };
+  };
+  const cleanStats = (st, now) => {
+    if (st.error) return { t: now, error: str(st.error, 200), tables: [], unused: [], stmts: [], stmtState: 'error', notes: [] };
+    return {
+      t: now, since: nn(st.since),
+      tables: arr(st.tables, 100).map((x) => ({ name: str(x.name, 130), rows: nn(x.rows), size: nn(x.size), idxSize: nn(x.idxSize), seqScan: opt(x.seqScan), seqRows: opt(x.seqRows), idxScan: opt(x.idxScan), idxRows: opt(x.idxRows), dead: opt(x.dead) })),
+      unused: arr(st.unused, 50).map((x) => ({ table: str(x.table, 130), name: str(x.name, 130), size: opt(x.size) })),
+      stmts: arr(st.stmts, 50).map((x) => ({ sql: str(x.sql, 600), calls: nn(x.calls), totalMs: nn(x.totalMs), avgMs: nn(x.avgMs), maxMs: nn(x.maxMs), rows: nn(x.rows), examined: opt(x.examined), noIndex: opt(x.noIndex), last: opt(x.last), dCalls: opt(x.dCalls), dMs: opt(x.dMs) })),
+      stmtState: ['ok', 'no-ext', 'no-preload', 'denied', 'error'].includes(st.stmtState) ? st.stmtState : 'error', stmtError: str(st.stmtError, 200), stmtSec: nn(st.stmtSec),
+      notes: (Array.isArray(st.notes) ? st.notes : []).slice(0, 10).map((x) => str(x, 20)),
+    };
+  };
+
+  const state = new Map(); // 이름 → 마지막으로 받은 것
+  const stats = new Map(); // 이름 → 테이블 · 인덱스 · 문장 통계 (가장 최근 것 하나)
+  const waitLog = new Map(); // 이름 → [{ t, ticks, list }] 최근 10분
+  const WAIT_KEEP = 600000;
+  const queue = new Map(); // 이름 → 에이전트에게 줄 요청
+  const cmds = new Map(); // 요청 번호 → { name, kind, status, result, t, by }
+
+  const summary = (name, s) => {
+    const ss = s.sessions || [];
+    return {
+      agent: name, t: s.t, engine: s.engine, down: s.down || '',
+      m: s.m || {},
+      active: ss.filter((x) => x.state === 'active' || x.state === 'lock').length,
+      waiting: ss.filter((x) => x.state === 'lock').length,
+      idleTx: ss.filter((x) => x.state === 'idle-tx').length,
+      longest: Math.max(0, ...ss.map((x) => x.runMs || 0)),
+    };
+  };
+
+  function ingest(name, msg) {
+    const now = Date.now();
+    const s = {
+      t: now, engine: msg.engine === 'mysql' ? 'mysql' : 'postgresql', version: String(msg.version || '').slice(0, 80), dbname: String(msg.dbname || '').slice(0, 80),
+      control: msg.control !== false, slowMs: Number(msg.slowMs) || 1000, down: msg.down ? String(msg.down).slice(0, 300) : '',
+      m: Object.fromEntries(Object.entries(msg.m && typeof msg.m === 'object' && !Array.isArray(msg.m) ? msg.m : {}).slice(0, 40).filter(([, v]) => v != null && Number.isFinite(Number(v))).map(([k, v]) => [k, Number(v)])), // 숫자만 받는다
+      sessions: arr(msg.sessions, 500).map((x) => ({
+        id: Number(x.id) || 0, user: String(x.user || '').slice(0, 60), app: String(x.app || '').slice(0, 80), client: String(x.client || '').slice(0, 80),
+        state: ['active', 'lock', 'idle-tx', 'idle'].includes(x.state) ? x.state : 'idle', wait: String(x.wait || '').slice(0, 100),
+        runMs: nn(x.runMs), xactMs: nn(x.xactMs), sql: String(x.sql || '').slice(0, 1500), blockedBy: (Array.isArray(x.blockedBy) ? x.blockedBy : []).slice(0, 20).map((v) => Number(v) || 0),
+      })),
+      repl: cleanRepl(msg.repl),
+      limits: (Array.isArray(msg.limits) ? msg.limits : []).slice(0, 10).map((x) => str(x, 20)), // 권한이 모자라 못 본 것
+    };
+    const prev = state.get(name);
+    if (s.down && prev) { s.version = prev.version; s.dbname = prev.dbname; s.repl = prev.repl; s.limits = prev.limits; }
+    state.set(name, s);
+    // 대기 이벤트: 5초치씩 받아 최근 10분만 메모리에 둔다
+    if (msg.waits && typeof msg.waits === 'object' && !s.down) {
+      const log = waitLog.get(name) || [];
+      log.push({ t: now, ticks: Math.min(60, nn(msg.waits.ticks)), list: (Array.isArray(msg.waits.list) ? msg.waits.list : []).slice(0, 30).filter((x) => Array.isArray(x)).map((x) => [str(x[0], 100), Math.min(100000, nn(x[1]))]) });
+      while (log.length && (now - log[0].t > WAIT_KEEP || log.length > 200)) log.shift();
+      waitLog.set(name, log);
+    }
+    // 테이블 · 인덱스 · 문장 통계: 가장 최근 것 하나만 둔다 (수집 서버를 다시 켜도 보이게 DB 에도 한 줄)
+    if (msg.stats && typeof msg.stats === 'object') {
+      const st = cleanStats(msg.stats, now);
+      const old = stats.get(name);
+      if (st.error && old && !old.error) old.lastError = st.error; // 이번에 실패했으면 앞의 것을 그대로 두고 실패만 적어 둔다
+      else { stats.set(name, st); try { putStats.run(name, now, JSON.stringify(st)); } catch { /* 저장 실패는 넘어간다 */ } }
+    }
+    touch('db', name, { engine: s.engine });
+    const sum = summary(name, s);
+    const m = s.m;
+    insSample.run(name, now, m.conn ?? null, m.maxConn ?? null, m.tps ?? null, m.qps ?? null, m.hit ?? null, sum.active, sum.waiting, sum.idleTx, m.rowsRead ?? null, m.rowsWrite ?? null, m.size ?? null, s.down ? 1 : 0);
+    for (const q of (Array.isArray(msg.slow) ? msg.slow : []).slice(0, 50)) {
+      if (!q || !q.sql) continue;
+      insSlow.run(name, Number(q.t) || now, Number(q.ms) || 0, shape(q.sql), String(q.sql).slice(0, 1500), String(q.user || '').slice(0, 60), String(q.app || '').slice(0, 80), String(q.client || '').slice(0, 80), q.lock ? 1 : 0);
+    }
+    broadcast('db', sum);
+    // 알림: 접속 불가, 접속 수가 한도에 가까움, 락 대기가 이어짐
+    const tg = { kind: 'db', name };
+    setAlert(`db:${name}:down`, !!s.down, 'critical', 'DB 접속 불가', s.down || '', tg);
+    if (!s.down) {
+      const pct = m.maxConn ? (m.conn / m.maxConn) * 100 : 0;
+      setAlert(`db:${name}:conn`, held(`db:${name}:conn`, pct >= 90, 10), 'serious', 'DB 접속 수가 한도에 가까움', `${m.conn} / ${m.maxConn} (${pct.toFixed(0)}%)`, tg);
+      setAlert(`db:${name}:lock`, held(`db:${name}:lock`, sum.waiting > 0, 15), 'serious', 'DB 락 대기가 이어짐', `${sum.waiting}개 세션이 다른 세션을 기다리는 중`, tg);
+      // 복제본일 때: 복제가 멈췄거나 원본보다 1분 넘게 뒤처진 채 이어지면 알린다
+      const r = s.repl;
+      const isRep = !!r && r.role === 'replica';
+      const stopped = isRep && ((s.engine === 'mysql' && (r.io !== 'Yes' || r.sql !== 'Yes')) || (s.engine !== 'mysql' && r.io === 'stopped'));
+      const lagging = isRep && !stopped && r.lagSec != null && r.lagSec >= 60;
+      setAlert(`db:${name}:repl`, held(`db:${name}:repl`, stopped || lagging, 30), 'serious', stopped ? 'DB 복제가 멈춤' : 'DB 복제가 뒤처짐',
+        stopped ? `원본${r.source ? `(${r.source})` : ''}에서 변경을 받아 오지 못하고 있습니다${r.error ? ' — ' + r.error : ''}` : isRep ? `원본보다 ${Math.round(r.lagSec || 0)}초 늦습니다` : '', tg);
+    }
+  }
+
+  const take = (name) => {
+    const list = queue.get(name);
+    if (!list || !list.length) return null;
+    queue.delete(name);
+    return { cmd: list };
+  };
+  function request(name, cmd, by) {
+    const s = state.get(name);
+    if (!s || Date.now() - s.t > 20000) return { error: 'DB 에이전트가 연결돼 있지 않습니다.' };
+    if (cmd.kind !== 'explain' && !s.control) return { error: '이 DB 에이전트는 쿼리 취소 · 세션 끊기를 받지 않도록 설정돼 있습니다.' };
+    const id = crypto.randomBytes(6).toString('hex');
+    const c = { id, name, kind: cmd.kind, status: 'wait', t: Date.now(), by };
+    if (cmd.kind === 'explain') c.sql = String(cmd.sql || '').slice(0, 1500);
+    else {
+      c.pid = Number(cmd.pid) || 0;
+      const target = s.sessions.find((x) => x.id === c.pid);
+      c.what = target ? `${target.user}@${target.client} · ${target.sql.slice(0, 120)}` : '';
+    }
+    cmds.set(id, c);
+    queue.set(name, [...(queue.get(name) || []), { id, kind: c.kind, sql: c.sql, pid: c.pid }]);
+    if (cmds.size > 200) cmds.delete(cmds.keys().next().value);
+    return { id };
+  }
+  function result(name, msg) {
+    const c = cmds.get(String(msg.id || ''));
+    if (!c || c.name !== name || c.status !== 'wait') return;
+    c.status = msg.ok ? 'done' : 'fail';
+    c.result = msg.ok ? msg.result : { error: String(msg.error || '').slice(0, 500) };
+    // 세션을 건드린 일은 누가 했는지 알림 기록에 남긴다
+    if (c.kind !== 'explain') pushEvent(msg.ok ? 'warning' : 'ok', c.kind === 'terminate' ? 'DB 세션 끊기' : 'DB 쿼리 취소', `${c.by} 님이 세션 ${c.pid} 에 실행 — ${msg.ok ? '성공' : '실패: ' + c.result.error}${c.what ? ' · ' + c.what : ''}`, { kind: 'db', name });
+  }
+
+  function view(name, from, to) {
+    const s = state.get(name);
+    const span = Math.max(60000, to - from);
+    const step = Math.max(5000, Math.ceil(span / 240 / 5000) * 5000);
+    const rows = db.prepare(`SELECT CAST(t / ? AS INTEGER) * ? AS t, AVG(conn) AS conn, MAX(max_conn) AS maxConn, AVG(tps) AS tps, AVG(qps) AS qps, AVG(hit) AS hit, MAX(active) AS active, MAX(waiting) AS waiting, MAX(idle_tx) AS idleTx,
+      AVG(rows_read) AS rowsRead, AVG(rows_write) AS rowsWrite, MAX(size) AS size, MAX(down) AS down FROM db_samples WHERE name = ? AND t >= ? AND t <= ? GROUP BY 1 ORDER BY 1`).all(step, step, name, from, to);
+    const slow = db.prepare(`SELECT shape, COUNT(*) AS n, AVG(ms) AS avg, MAX(ms) AS max, SUM(ms) AS total, MAX(t) AS last, SUM(lock) AS locked,
+      (SELECT sql FROM db_slow b WHERE b.name = a.name AND b.shape = a.shape AND b.t >= ? AND b.t <= ? ORDER BY ms DESC LIMIT 1) AS sample
+      FROM db_slow a WHERE name = ? AND t >= ? AND t <= ? GROUP BY shape ORDER BY total DESC LIMIT 50`).all(from, to, name, from, to);
+    const recent = db.prepare('SELECT t, ms, sql, usr AS user, app, client, lock FROM db_slow WHERE name = ? AND t >= ? AND t <= ? ORDER BY t DESC LIMIT 100').all(name, from, to);
+    // 대기 이벤트: 최근 10분 동안 1초마다 본 것을 합친다 (n / ticks = 그 이유로 기다린 세션의 평균 개수)
+    const agg = new Map();
+    let ticks = 0;
+    const log = (waitLog.get(name) || []).filter((w) => Date.now() - w.t <= WAIT_KEEP);
+    for (const w of log) { ticks += w.ticks; for (const [k, n] of w.list) agg.set(k, (agg.get(k) || 0) + n); }
+    const waits = { from: log.length ? log[0].t : 0, ticks, list: [...agg].map(([wait, n]) => ({ wait, n })).sort((a, b) => b.n - a.n).slice(0, 15) };
+    return { info: s ? { engine: s.engine, version: s.version, dbname: s.dbname, control: s.control, slowMs: s.slowMs } : null, last: s || null, rows, slow, recent, waits, stats: statsOf(name) };
+  }
+  function statsOf(name) {
+    if (stats.has(name)) return stats.get(name);
+    let st = null;
+    try { const row = getStats.get(name); if (row) st = JSON.parse(row.body); } catch { /* 깨진 줄은 없는 것으로 */ }
+    if (st) stats.set(name, st);
+    return st;
+  }
+
+  setInterval(() => {
+    const cutAt = Date.now() - KEEP_MS;
+    db.prepare('DELETE FROM db_samples WHERE t < ?').run(cutAt);
+    db.prepare('DELETE FROM db_slow WHERE t < ?').run(cutAt);
+    for (const [id, c] of cmds) if (c.status === 'wait' && Date.now() - c.t > 30000) { c.status = 'fail'; c.result = { error: 'DB 에이전트가 30초 안에 답하지 않았습니다.' }; }
+  }, 10000).unref();
+
+  return {
+    ingest, take, request, result, view,
+    cmd: (id) => cmds.get(id) || null,
+    snapshot: () => Object.fromEntries([...state.entries()].map(([name, s]) => [name, { last: summary(name, s), samples: [] }])),
+    names: () => db.prepare('SELECT DISTINCT name FROM db_samples WHERE t >= ?').all(Date.now() - KEEP_MS).map((r) => r.name),
+  };
+};

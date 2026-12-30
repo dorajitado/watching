@@ -198,12 +198,48 @@ function diskUsage() {
     try {
       const s = fs.statfsSync(m);
       const total = s.blocks * s.bsize;
-      out.push({ name: WINDOWS ? m.replace('\\', '') : m, total, used: total - s.bfree * s.bsize });
+      // inode: 파일 개수의 한도. 용량이 남아도 inode 가 차면 파일을 더 만들 수 없다 (리눅스)
+      out.push({ name: WINDOWS ? m.replace('\\', '') : m, total, used: total - s.bfree * s.bsize, ...(s.files > 0 ? { inodes: s.files, inodesUsed: s.files - s.ffree } : {}) });
     } catch {
       /* 분리된 드라이브는 건너뜀 */
     }
   }
   return out;
+}
+
+// ---------- 디스크 I/O (리눅스) ----------
+// /proc/diskstats 에서 디스크(파티션 · loop · ram 제외)의 읽기 · 쓰기 양과 바쁜 정도를 읽는다.
+let ioPrev = null;
+let winIo = null; // 윈도우는 PowerShell 수집 때(10초마다) 채운다
+function diskIo() {
+  if (!LINUX) return winIo && Date.now() - winIo.t < 40000 ? winIo.v : null;
+  let text;
+  try { text = fs.readFileSync('/proc/diskstats', 'utf8'); } catch { return null; }
+  const now = Date.now();
+  const cur = { t: now, d: {} };
+  for (const line of text.split('\n')) {
+    const f = line.trim().split(/\s+/);
+    if (f.length < 14) continue;
+    const dev = f[2];
+    if (!/^(sd[a-z]+|vd[a-z]+|xvd[a-z]+|hd[a-z]+|nvme\d+n\d+|mmcblk\d+)$/.test(dev)) continue;
+    // 읽은 양 · 쓴 양(바이트), 읽고 쓴 횟수, 기다린 시간(ms), 일하고 있던 시간(ms)
+    cur.d[dev] = { rd: Number(f[5]) * 512, wr: Number(f[9]) * 512, ops: Number(f[3]) + Number(f[7]), wait: Number(f[6]) + Number(f[10]), busy: Number(f[12]) };
+  }
+  const p = ioPrev;
+  ioPrev = cur;
+  if (!p || !Object.keys(cur.d).length) return null;
+  const dt = Math.max(0.5, (now - p.t) / 1000);
+  const devs = [];
+  for (const [name, c] of Object.entries(cur.d)) {
+    const o = p.d[name];
+    if (!o) continue;
+    const ops = Math.max(0, c.ops - o.ops);
+    devs.push({ name, read: Math.max(0, c.rd - o.rd) / dt, write: Math.max(0, c.wr - o.wr) / dt, iops: ops / dt, util: Math.min(100, Math.max(0, ((c.busy - o.busy) / (dt * 1000)) * 100)), await: ops ? Math.max(0, c.wait - o.wait) / ops : 0 });
+  }
+  if (!devs.length) return null;
+  const sum = (k) => devs.reduce((a, d) => a + d[k], 0);
+  // util · await 는 가장 나쁜 디스크의 값 (평균을 내면 한 디스크의 문제가 묻힌다)
+  return { read: sum('read'), write: sum('write'), iops: sum('iops'), util: Math.max(...devs.map((d) => d.util)), await: Math.max(...devs.map((d) => d.await)), devs: devs.sort((a, b) => b.util - a.util).slice(0, 8) };
 }
 
 // ---------- 프로세스 · 네트워크 ----------
@@ -306,7 +342,9 @@ const PS_SCRIPT =
   'if($needAdapter){$m=((Get-CimInstance Win32_PerfFormattedData_GPUPerformanceCounters_GPUAdapterMemory -ErrorAction SilentlyContinue)|Measure-Object DedicatedUsage -Maximum).Maximum;' +
   '$v=(Get-CimInstance Win32_VideoController -ErrorAction SilentlyContinue|Select-Object -First 1).Name}};' +
   '$u=0;if($e.Count){$u=($e.Values|Measure-Object -Maximum).Maximum};' +
-  '@{p=$p;n=$n;l=$l;g=$g;gu=$u;gm=$m;gn=$v;ge=$e.Count}|ConvertTo-Json -Compress -Depth 3';
+  // 디스크별 읽기 · 쓰기 속도 (_Total 은 뺀다). 윈도우의 이 값에는 대기 시간이 초 단위로만 있어 쓰지 않는다.
+  '$d=@(Get-CimInstance Win32_PerfFormattedData_PerfDisk_PhysicalDisk -ErrorAction SilentlyContinue|Where-Object{$_.Name -ne \'_Total\'}|Select-Object Name,DiskReadBytesPersec,DiskWriteBytesPersec,DiskTransfersPersec,PercentIdleTime);' +
+  '@{p=$p;n=$n;l=$l;g=$g;gu=$u;gm=$m;gn=$v;ge=$e.Count;d=$d}|ConvertTo-Json -Compress -Depth 3';
 
 let winRuns = 0;
 let procGpu = {}; // 프로세스 번호 -> GPU 사용률 (마지막으로 읽은 값)
@@ -326,6 +364,8 @@ function collectWindows() {
       }
       const rx = (data.n || []).reduce((s, a) => s + (a.ReceivedBytes || 0), 0);
       const tx = (data.n || []).reduce((s, a) => s + (a.SentBytes || 0), 0);
+      const wd = (Array.isArray(data.d) ? data.d : data.d ? [data.d] : []).map((x) => ({ name: String(x.Name || '').slice(0, 40), read: Number(x.DiskReadBytesPersec) || 0, write: Number(x.DiskWriteBytesPersec) || 0, iops: Number(x.DiskTransfersPersec) || 0, util: Math.min(100, Math.max(0, 100 - (Number(x.PercentIdleTime) || 0))) }));
+      if (wd.length) { const sum = (k) => wd.reduce((a, x) => a + x[k], 0); winIo = { t: Date.now(), v: { read: sum('read'), write: sum('write'), iops: sum('iops'), util: Math.max(...wd.map((x) => x.util)), devs: wd.sort((a, b) => b.util - a.util).slice(0, 8) } }; }
       if (data.g) procGpu = data.g;
       const g = procGpu;
       if (data.ge && !nvidia) winGpu = { name: data.gn, util: Math.min(100, data.gu || 0), memUsed: data.gm || 0, t: Date.now() };
@@ -436,10 +476,64 @@ try {
   if (fs.existsSync(pidFile)) fs.writeFileSync(pidFile, String(process.pid));
 } catch {}
 
+// ---------- 로그 파일 ----------
+// watching.conf 의 "logs": ["/var/log/nginx/error.log", "/app/logs/*.log"] 또는 환경 변수 WATCHING_LOG_FILES(쉼표로 구분).
+// 에이전트가 켜진 뒤 새로 붙는 줄만 보낸다 (지난 기록은 보내지 않는다). 파일 이름의 * 는 같은 폴더 안에서만 풀린다.
+const LOG_PATTERNS = (process.env.WATCHING_LOG_FILES ? process.env.WATCHING_LOG_FILES.split(',') : Array.isArray(conf.logs) ? conf.logs : []).map((s) => String(s).trim()).filter(Boolean).slice(0, 20);
+const tails = new Map(); // 파일 경로 → { pos, rest }
+let logsReady = false;
+function logFiles() {
+  const out = [];
+  for (const p of LOG_PATTERNS) {
+    const base = path.basename(p);
+    if (!base.includes('*')) { out.push(p); continue; }
+    const re = new RegExp('^' + base.split('*').map((x) => x.replace(/[.+?^${}()|[\]\\]/g, '\\$&')).join('.*') + '$');
+    try { for (const f of fs.readdirSync(path.dirname(p))) if (re.test(f)) out.push(path.join(path.dirname(p), f)); } catch {}
+  }
+  return out.slice(0, 50);
+}
+const levelOf = (line) => (/\b(ERROR|FATAL|SEVERE|CRIT(ICAL)?|EMERG|PANIC)\b|\[error\]|Exception\b/i.test(line) ? 'error' : /\bWARN(ING)?\b|\[warn\]/i.test(line) ? 'warn' : /\b(DEBUG|TRACE)\b/i.test(line) ? 'debug' : 'info');
+const CONT = /^(\s+\S|Caused by:|\.\.\. \d+ more|Traceback \(most recent|[}\])])/;
+function readLogs() {
+  const lines = [];
+  for (const file of logFiles()) {
+    let st;
+    try { st = fs.statSync(file); } catch { continue; }
+    let tl = tails.get(file);
+    if (!tl) {
+      // 에이전트가 켜질 때 이미 있던 파일은 끝에서부터, 그 뒤에 새로 생긴 파일은 처음부터 읽는다
+      tails.set(file, (tl = { pos: logsReady ? 0 : st.size, rest: '' }));
+      if (!logsReady) continue;
+    }
+    if (st.size < tl.pos) { tl.pos = 0; tl.rest = ''; tl.dec = null; } // 파일이 새로 만들어졌다 (로테이션)
+    if (st.size === tl.pos) continue;
+    const len = Math.min(st.size - tl.pos, 262144);
+    const buf = Buffer.alloc(len);
+    try { const fd = fs.openSync(file, 'r'); fs.readSync(fd, buf, 0, len, tl.pos); fs.closeSync(fd); } catch { continue; }
+    tl.pos += len;
+    // 한글 한 글자가 읽는 경계에 걸려도 깨지지 않게 이어서 푼다
+    const parts = (tl.rest + (tl.dec || (tl.dec = new (require('node:string_decoder').StringDecoder)('utf8'))).write(buf)).split(/\r?\n/);
+    tl.rest = parts.pop().slice(0, 4000);
+    const now = Date.now();
+    // 여러 줄 로그 묶기: 들여쓴 줄 · 'at …' · 'Caused by:' · '... 12 more' 같은 이어지는 줄은 바로 앞 줄(예외의 첫 줄)에 붙여 한 건으로 보낸다
+    let last = null;
+    for (const msg of parts) {
+      if (!msg.trim()) continue;
+      if (last && CONT.test(msg) && last.n < 80 && last.msg.length < 7000) { last.msg += '\n' + msg.slice(0, 500); last.n++; continue; }
+      last = { t: now, src: file, lv: levelOf(msg), msg: msg.slice(0, 2000), n: 1 };
+      lines.push(last);
+    }
+    for (const l of lines) delete l.n;
+  }
+  logsReady = true;
+  for (let i = 0; i < lines.length; i += 500) send({ type: 'log', lines: lines.slice(i, i + 500) });
+}
+if (LOG_PATTERNS.length) { readLogs(); setInterval(readLogs, 2000); }
+
 // ---------- 주기 실행 ----------
 setInterval(() => {
   const { cpu, cores, cpuCount } = cpuUsage();
-  send({ type: 'server', os: OS_LABEL, cpu, cores, cpuCount: cpuCount || cores.length, ...memUsage(), disks: diskUsage(), netRx: net.rx, netTx: net.tx, info: INFO, uptime: os.uptime(), load: LINUX ? os.loadavg() : null, procCount, gpu: gpuNow() });
+  send({ type: 'server', os: OS_LABEL, cpu, cores, cpuCount: cpuCount || cores.length, ...memUsage(), disks: diskUsage(), io: diskIo(), netRx: net.rx, netTx: net.tx, info: INFO, uptime: os.uptime(), load: LINUX ? os.loadavg() : null, procCount, gpu: gpuNow() });
 }, RESOURCE_MS);
 
 collectProcesses();

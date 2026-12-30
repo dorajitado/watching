@@ -1,0 +1,225 @@
+// 서버와 애플리케이션의 "로그" 화면, 로그 패턴 알림, 요청 상세의 "이 요청이 남긴 로그".
+(() => {
+  const LV = { error: ['critical', '에러'], warn: ['warning', '경고'], info: ['', '정보'], debug: ['', '디버그'] };
+  const LVC = () => ({ error: C.crit, warn: C.warn, info: C.blue, debug: C.axis });
+  const st = { q: '', lv: '', src: '', rows: [], data: null, key: '', open: new Set(), paused: false, rules: [] };
+  const box = () => document.querySelector(`section[data-page="${cur.kind}-logs"] .logsBox`);
+  const admin = () => typeof ME !== 'undefined' && ME && ME.role === 'admin';
+  const here = () => (cur.kind === 'app' || cur.kind === 'server') && showing(`${cur.kind}-logs`);
+
+  function skeleton(el) {
+    el.innerHTML =
+      '<div class="verdict lgLead"></div>' +
+      '<div class="panel" style="margin-top:10px">' +
+      '<div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center">' +
+      '<input class="inp lgQ" type="search" placeholder="찾을 말 — 띄어 쓰면 모두 들어 있는 줄 · -낱말 은 빼고 · &quot;그대로 찾기&quot;" style="flex:1;min-width:240px">' +
+      '<span class="lgLv" style="display:flex;gap:6px"></span>' +
+      '<select class="inp lgSrc" style="max-width:260px;display:none"></select>' +
+      '<button class="chip lgPause" title="새 로그가 들어와도 목록을 움직이지 않습니다"></button>' +
+      '</div>' +
+      '<div class="lgHist" style="display:flex;align-items:flex-end;gap:2px;height:64px;margin-top:12px"></div>' +
+      '<div class="lgAxis note" style="display:flex;justify-content:space-between;margin-top:2px"></div>' +
+      '</div>' +
+      '<div class="panel" style="margin-top:10px"><div class="lgList"></div><div class="lgMore" style="text-align:center;margin-top:8px"></div></div>' +
+      '<div class="panel" style="margin-top:10px"><h2>이 말이 로그에 나오면 알리기 <span class="note">로그 패턴 알림 · 1분 동안 다시 나오지 않으면 해소로 봅니다</span></h2><div class="lgRules"></div></div>';
+    const q = el.querySelector('.lgQ');
+    let timer;
+    q.addEventListener('input', () => { clearTimeout(timer); timer = setTimeout(() => { st.q = q.value.trim(); load(true); }, 300); });
+    el.querySelector('.lgSrc').addEventListener('change', (e) => { st.src = e.target.value; load(true); });
+  }
+
+  const period = () => {
+    const to = FIXED ? FIXED.to : Date.now();
+    return { from: FIXED ? FIXED.from : to - (RANGE || 900000), to };
+  };
+
+  async function load(reset) {
+    if (!here()) return;
+    const el = box();
+    if (!el) return;
+    if (!el.firstChild) skeleton(el);
+    const { from, to } = period();
+    const name = cur.name, kind = cur.kind;
+    const p = new URLSearchParams({ kind, name, from, to, q: st.q, lv: st.lv, src: st.src, limit: 200 });
+    const res = await fetch('/api/logs?' + p).catch(() => null);
+    if (!res || !res.ok || name !== cur.name || kind !== cur.kind) return;
+    st.data = await res.json();
+    st.rows = st.data.rows;
+    if (reset) st.open.clear();
+    render();
+  }
+  async function more() {
+    const last = st.rows.at(-1);
+    if (!last) return;
+    const { from, to } = st.data;
+    const p = new URLSearchParams({ kind: cur.kind, name: cur.name, from, to, q: st.q, lv: st.lv, src: st.src, limit: 200, before: last.id });
+    const res = await fetch('/api/logs?' + p).catch(() => null);
+    if (!res || !res.ok) return;
+    st.rows = st.rows.concat((await res.json()).rows);
+    st.paused = true; // 더 읽는 동안에는 목록이 움직이지 않게 한다
+    render();
+  }
+  async function loadRules() {
+    const res = await fetch('/api/log-rules').catch(() => null);
+    if (res && res.ok) { st.rules = (await res.json()).rules; if (here()) renderRules(); }
+  }
+
+  const hl = (msg) => {
+    // 원래 글에서 찾은 뒤 조각마다 따로 안전하게 바꾼다 (바꾼 뒤에 찾으면 &lt; 같은 표기가 깨진다)
+    const words = (st.q.match(/"[^"]+"|\S+/g) || []).filter((w) => !w.startsWith('-')).slice(0, 6).map((w) => w.replace(/^"|"$/g, '').replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).filter(Boolean);
+    if (!words.length) return esc(msg);
+    return String(msg).split(new RegExp('(' + words.join('|') + ')', 'gi')).map((p, i) => (i % 2 ? `<mark style="background:rgba(255,196,0,.35);color:inherit;border-radius:2px">${esc(p)}</mark>` : esc(p))).join('');
+  };
+  const rowHtml = (r, withTx) => {
+    const open = st.open.has(r.id);
+    const [cls, label] = LV[r.lv] || LV.info;
+    return `<div class="lgRow" data-id="${r.id}" style="display:grid;grid-template-columns:150px 54px minmax(0,1fr) auto;gap:10px;align-items:baseline;padding:4px 0;border-top:1px solid var(--border);cursor:pointer">` +
+      `<span class="note mono">${fmtStamp(r.t)}</span>` +
+      `<span class="st ${cls}">${label}</span>` +
+      `<span class="mono" style="${open ? 'white-space:pre-wrap;word-break:break-all' : 'overflow:hidden;text-overflow:ellipsis;white-space:nowrap'}">${hl(open ? r.msg : r.msg.split("\n")[0])}${!open && r.msg.includes("\n") ? ` <span class="note">+${r.msg.split("\n").length - 1}줄</span>` : ""}${open && r.src ? `<div class="note" style="margin-top:4px">파일: ${esc(r.src)}</div>` : ''}</span>` +
+      `<span>${withTx && r.tx ? `<button class="chip" data-tx="${r.tx}" title="이 줄을 남긴 요청의 처리 과정을 엽니다">이 줄을 남긴 요청 →</button>` : ''}</span></div>`;
+  };
+
+  function render() {
+    const el = box();
+    const d = st.data;
+    if (!el || !d) return;
+    const count = { error: 0, warn: 0, info: 0, debug: 0 };
+    d.hist.forEach((h) => { count[h.lv] = (count[h.lv] || 0) + h.n; });
+    const span = FIXED ? '선택한 기간' : RANGE ? '선택한 기간' : '최근 15분';
+    const filtered = st.q || st.lv || st.src;
+    const lead = el.querySelector('.lgLead');
+    if (!d.total && !filtered) {
+      lead.innerHTML = cur.kind === 'app'
+        ? `<b>${span} 동안 들어온 로그가 없습니다.</b> 자동 부착 에이전트(<span class="mono">--require ./auto.js</span>)를 쓰면 애플리케이션이 <span class="mono">console</span> 로 찍는 줄이 저절로 들어옵니다. 따로 켤 것은 없습니다.`
+        : `<b>${span} 동안 들어온 로그가 없습니다.</b> 이 서버에서 어떤 파일을 읽을지 정해 주세요 — 에이전트 폴더의 <span class="mono">watching.conf</span> 에 <span class="mono">"logs": ["/var/log/nginx/error.log", "/app/logs/*.log"]</span> 를 넣고 에이전트를 다시 시작하면, 그때부터 새로 붙는 줄이 들어옵니다.`;
+    } else {
+      lead.innerHTML = `${count.error ? '<span class="st critical">✕ 에러 있음</span>' : count.warn ? '<span class="st warning">! 경고 있음</span>' : '<span class="st ok">✓ 에러 없음</span>'} ` +
+        `${span} 동안 ${filtered ? '조건에 맞는 ' : ''}로그 <b>${d.total.toLocaleString()}줄</b> — 에러 <b>${count.error.toLocaleString()}</b> · 경고 <b>${count.warn.toLocaleString()}</b>.` +
+        (d.dropped ? ` <span class="note">너무 많이 쏟아져 ${d.dropped.toLocaleString()}줄은 저장하지 않았습니다 (10초에 3,000줄까지).</span>` : '');
+    }
+    el.querySelector('.lgLv').innerHTML = [['', '전체'], ['error', '에러만'], ['warn+', '경고 이상']].map(([v, t]) => `<button class="chip" data-lv="${v}" aria-pressed="${st.lv === v}">${t}</button>`).join('');
+    const pause = el.querySelector('.lgPause');
+    pause.style.display = RANGE || FIXED ? 'none' : '';
+    pause.textContent = st.paused ? '▶ 다시 따라가기' : '❚❚ 멈추기';
+    pause.setAttribute('aria-pressed', st.paused);
+    const src = el.querySelector('.lgSrc');
+    if (d.srcs.filter((s) => s.src).length > 1) {
+      src.style.display = '';
+      src.innerHTML = '<option value="">모든 파일</option>' + d.srcs.filter((s) => s.src).map((s) => `<option value="${esc(s.src)}" ${st.src === s.src ? 'selected' : ''}>${esc(s.src.replace(/\\/g, '/').split('/').slice(-2).join('/'))} (${s.n.toLocaleString()})</option>`).join('');
+    } else src.style.display = st.src ? '' : 'none';
+    // 시간대별 줄 수 (막대 하나 = 한 구간, 색 = 등급)
+    const n = Math.max(1, Math.ceil((d.to - d.from) / d.step));
+    const buckets = Array.from({ length: n }, () => ({ error: 0, warn: 0, info: 0, debug: 0 }));
+    d.hist.forEach((h) => { if (buckets[h.b]) buckets[h.b][h.lv] += h.n; });
+    const peak = Math.max(1, ...buckets.map((b) => b.error + b.warn + b.info + b.debug));
+    const col = LVC();
+    el.querySelector('.lgHist').innerHTML = buckets.map((b, i) => {
+      const sum = b.error + b.warn + b.info + b.debug;
+      return `<div title="${fmtTime(d.from + i * d.step)} · ${sum}줄${b.error ? ` · 에러 ${b.error}` : ''}${b.warn ? ` · 경고 ${b.warn}` : ''}" style="flex:1;height:100%;display:flex;flex-direction:column-reverse;gap:1px">` +
+        ['info', 'debug', 'warn', 'error'].filter((k) => b[k]).map((k) => `<i style="display:block;height:${Math.max(2, (b[k] / peak) * 100)}%;background:${col[k]};border-radius:2px"></i>`).join('') + '</div>';
+    }).join('');
+    el.querySelector('.lgAxis').innerHTML = `<span>${fmtStamp(d.from)}</span><span><i style="display:inline-block;width:8px;height:8px;background:${col.error};border-radius:2px"></i> 에러 <i style="display:inline-block;width:8px;height:8px;background:${col.warn};border-radius:2px;margin-left:8px"></i> 경고 <i style="display:inline-block;width:8px;height:8px;background:${col.info};border-radius:2px;margin-left:8px"></i> 정보 · 가장 많은 구간 ${peak.toLocaleString()}줄</span><span>${fmtStamp(d.to)}</span>`;
+    el.querySelector('.lgList').innerHTML = st.rows.length
+      ? st.rows.map((r) => rowHtml(r, true)).join('')
+      : `<div class="empty">${filtered ? '조건에 맞는 줄이 없습니다. 찾을 말을 줄이거나 기간을 넓혀 보세요.' : '아직 로그가 없습니다.'}</div>`;
+    el.querySelector('.lgMore').innerHTML = st.rows.length < d.total ? `<button class="chip" data-more="1">더 예전 것 보기 (${st.rows.length.toLocaleString()} / ${d.total.toLocaleString()}줄)</button>` : st.rows.length ? `<span class="note">${st.rows.length.toLocaleString()}줄 모두 표시 · 줄을 누르면 전체 내용이 펼쳐집니다</span>` : '';
+    renderRules();
+  }
+
+  const LEVEL_NAME = { warning: '주의', serious: '경고', critical: '심각' };
+  function renderRules() {
+    const el = box();
+    if (!el || !el.firstChild) return;
+    const mine = st.rules.filter((r) => (!r.kind || r.kind === cur.kind) && (!r.target || r.target === cur.name));
+    const list = mine.length
+      ? '<table class="rules"><thead><tr><th>이름</th><th>찾는 말</th><th>범위</th><th>등급</th><th>지금</th><th></th></tr></thead><tbody>' +
+        mine.map((r) => {
+          const f = r.firing.find((x) => x.kind === cur.kind && x.name === cur.name);
+          return `<tr><td>${esc(r.name)}</td><td class="mono">${esc(r.pattern)}${r.regex ? ' <span class="note">정규식</span>' : ''}</td><td>${r.target ? '이 대상만' : r.kind ? (r.kind === 'app' ? '모든 애플리케이션' : '모든 서버') : '모든 대상'}</td><td>${LEVEL_NAME[r.level]}</td>` +
+            `<td>${f ? `<span class="st critical">✕ 발생 중</span> <span class="note">${f.n}줄</span>` : '<span class="st ok">✓ 조용함</span>'}</td><td>${admin() ? `<button class="chip" data-del="${r.id}">지우기</button>` : ''}</td></tr>`;
+        }).join('') + '</tbody></table>'
+      : '<div class="note">아직 정한 것이 없습니다. 예: <span class="mono">OutOfMemory</span>, <span class="mono">Connection refused</span>, <span class="mono">결제 실패</span></div>';
+    const form = admin()
+      ? '<div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-top:10px">' +
+        `<input class="inp lgRP" placeholder="찾을 말 (대소문자 구분 없음)" style="flex:1;min-width:200px" value="${esc(st.q.replace(/"/g, ''))}">` +
+        '<label class="note" title="정규식으로 찾습니다. 모르면 끄세요."><input type="checkbox" class="lgRR"> 정규식</label>' +
+        '<select class="inp lgRL"><option value="warning">주의</option><option value="serious" selected>경고</option><option value="critical">심각</option></select>' +
+        `<select class="inp lgRS"><option value="one">${esc(cur.name)} 에서만</option><option value="kind">${cur.kind === 'app' ? '모든 애플리케이션' : '모든 서버'}에서</option></select>` +
+        '<button class="chip lgRAdd">알림 추가</button><span class="note lgRMsg"></span></div>'
+      : '<div class="note" style="margin-top:8px">보기 전용 계정은 추가하거나 지울 수 없습니다.</div>';
+    const holder = el.querySelector('.lgRules');
+    // 입력 중인 내용을 지우지 않는다
+    if (holder.querySelector('.lgRP') && document.activeElement && holder.contains(document.activeElement)) { holder.querySelector('.lgRList').innerHTML = list; return; }
+    holder.innerHTML = `<div class="lgRList">${list}</div>${form}`;
+  }
+  async function saveRules(next) {
+    const res = await postJson('/api/log-rules', { rules: next });
+    if (res && res.ok) { st.rules = res.rules; renderRules(); }
+    return res;
+  }
+
+  document.addEventListener('click', async (e) => {
+    const txb = e.target.closest('button[data-tx]');
+    if (txb && e.target.closest('.logsBox')) {
+      const id = txb.dataset.tx;
+      let app = cur.name;
+      // 서버 로그의 줄이면 그 요청이 어느 애플리케이션 것인지 먼저 알아낸다
+      if (cur.kind !== 'app') { const x = await fetch('/api/tx/' + encodeURIComponent(id)).then((r) => (r.ok ? r.json() : null)).catch(() => null); if (!x || !x.agent) return tell('이 요청의 기록이 보관 기간이 지나 지워졌습니다.'); app = x.agent; }
+      go('app', app, 'tx'); loadTx(id); return;
+    }
+    if (!here() || !e.target.closest('.logsBox')) return;
+    const lv = e.target.closest('button[data-lv]');
+    if (lv) { st.lv = lv.dataset.lv; return load(true); }
+    if (e.target.closest('.lgPause')) { st.paused = !st.paused; if (!st.paused) return load(true); return render(); }
+    if (e.target.closest('button[data-more]')) return more();
+    const del = e.target.closest('button[data-del]');
+    if (del) return saveRules(st.rules.filter((r) => r.id !== del.dataset.del));
+    if (e.target.closest('.lgRAdd')) {
+      const el = box();
+      const pattern = el.querySelector('.lgRP').value.trim();
+      const msg = el.querySelector('.lgRMsg');
+      if (!pattern) { msg.textContent = '찾을 말을 적어 주세요.'; return; }
+      const regex = el.querySelector('.lgRR').checked;
+      if (regex) { try { new RegExp(pattern); } catch { msg.textContent = '정규식이 올바르지 않습니다. 잘 모르면 "정규식"을 끄세요.'; return; } }
+      const one = el.querySelector('.lgRS').value === 'one';
+      const before = st.rules.length;
+      await saveRules([...st.rules, { name: pattern, pattern, regex, level: el.querySelector('.lgRL').value, kind: cur.kind, target: one ? cur.name : '' }]);
+      box().querySelector('.lgRules').innerHTML = '';
+      renderRules();
+      box().querySelector('.lgRMsg').textContent = st.rules.length > before ? '추가했습니다. 이제부터 들어오는 줄에 적용됩니다.' : '추가하지 못했습니다 (최대 30개).';
+      return;
+    }
+    const row = e.target.closest('.lgRow');
+    if (row && !window.getSelection().toString()) {
+      const id = Number(row.dataset.id);
+      st.open.has(id) ? st.open.delete(id) : st.open.add(id);
+      st.paused = st.open.size > 0 || st.paused; // 읽는 동안 목록이 밀리지 않게 한다
+      render();
+    }
+  });
+
+  setInterval(() => {
+    if (!here()) { st.key = ''; return; }
+    const key = `${cur.kind}|${cur.name}|${RANGE}|${FIXED ? FIXED.from : ''}`;
+    if (key !== st.key) { st.key = key; st.q = ''; st.lv = ''; st.src = ''; st.paused = false; st.data = null; const el = box(); if (el) el.innerHTML = ''; load(true); loadRules(); }
+  }, 300);
+  setInterval(() => { if (here() && !st.paused && !RANGE && !FIXED) load(false); }, 3000);
+  setInterval(() => { if (here()) loadRules(); }, 10000);
+
+  // ---------- 요청 상세: 이 요청이 남긴 로그 ----------
+  window.loadTxLogs = async (x, host) => {
+    const el = host.querySelector('#txLogs');
+    if (!el) return;
+    const res = await fetch('/api/logs?tx=' + encodeURIComponent(x.id)).catch(() => null);
+    if (!res || !res.ok) return;
+    const { rows } = await res.json();
+    if (!rows.length) return;
+    const err = rows.filter((r) => r.lv === 'error').length;
+    el.innerHTML = `<h3 style="margin:14px 0 4px">이 요청이 남긴 로그 <span class="note">${rows.length}줄${err ? ` · 에러 ${err}줄` : ''} · 요청 시작부터의 시간</span></h3>` +
+      rows.map((r) => {
+        const [cls, label] = LV[r.lv] || LV.info;
+        return `<div style="display:grid;grid-template-columns:64px 44px minmax(0,1fr);gap:8px;padding:3px 0;border-top:1px solid var(--border)"><span class="note mono">+${fmtMs(Math.max(0, r.t - x.start))}</span><span class="st ${cls}">${label}</span><span class="mono" style="white-space:pre-wrap;word-break:break-all">${esc(r.msg)}</span></div>`;
+      }).join('');
+  };
+})();

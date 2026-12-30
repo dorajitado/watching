@@ -2,8 +2,8 @@
 (function () {
   'use strict';
   const METRICS = {
-    server: [['cpu', 'CPU 사용률', '%'], ['mem', '메모리 사용률', '%'], ['disk', '디스크 사용률 (가장 많이 찬 것)', '%'], ['rx', '네트워크 수신', 'KB/s'], ['tx', '네트워크 송신', 'KB/s'], ['procs', '실행 중인 프로그램 수', '개'], ['gpu', 'GPU 사용률', '%'], ['gpuTemp', 'GPU 온도', '℃']],
-    app: [['tps', '초당 처리량', '건/초'], ['avg', '평균 응답시간', 'ms'], ['errRate', '에러율', '%'], ['errs', '실패한 요청 수 (최근 10초)', '건'], ['active', '처리 중인 요청', '건']],
+    server: [['cpu', 'CPU 사용률', '%'], ['mem', '메모리 사용률', '%'], ['disk', '디스크 사용률 (가장 많이 찬 것)', '%'], ['ioUtil', '디스크가 바쁜 정도', '%'], ['inode', '파일 개수 한도(inode) 사용률', '%'], ['rx', '네트워크 수신', 'KB/s'], ['tx', '네트워크 송신', 'KB/s'], ['procs', '실행 중인 프로그램 수', '개'], ['gpu', 'GPU 사용률', '%'], ['gpuTemp', 'GPU 온도', '℃']],
+    app: [['tps', '초당 처리량', '건/초'], ['avg', '평균 응답시간', 'ms'], ['errRate', '에러율', '%'], ['errs', '실패한 요청 수 (최근 10초)', '건'], ['active', '처리 중인 요청', '건'], ['heapMb', '힙 메모리 사용량', 'MB'], ['heapPct', '힙 메모리 사용률', '%'], ['lag', '이벤트 루프 지연 (Node.js)', 'ms'], ['gcMs', 'GC 에 쓴 시간', 'ms/초'], ['threads', '스레드 수 (Java)', '개'], ['poolUse', 'DB 커넥션 풀 사용률', '%'], ['poolWait', 'DB 커넥션 대기 시간', 'ms']],
   };
   const LEVEL = { warning: '주의', serious: '경고', critical: '심각' };
   const KINDS = { server: '서버', app: '애플리케이션' };

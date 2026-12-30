@@ -36,10 +36,21 @@ const query = (sql, base, { locked = false } = {}) =>
     if (locked && incident) await sleep(rand(1500, 6000)); // 락 대기
   });
 
+// 결제는 옆에서 도는 결제 서비스(demo-pay)를 실제로 부른다. 추적 번호(traceparent)를 실어 보내 두 서비스의 기록이 이어지게 한다.
+// 결제 서비스가 떠 있지 않으면 예전처럼 지연만 흉내 낸다.
+const PAY_URL = process.env.PAY_URL || `http://127.0.0.1:${PORT + 1}`;
 const callPayment = () =>
-  tracer.api(PAY, 'POST /v1/payments', async () => {
-    await sleep(latency(180, 0.08, 10));
-    if (Math.random() < 0.03) throw new Error('결제 승인 시간 초과 (payment-api 504)');
+  tracer.api(PAY, 'POST /v1/payments', async (rec) => {
+    let res;
+    try {
+      res = await fetch(`${PAY_URL}/v1/payments`, { method: 'POST', headers: { traceparent: tracer.traceHeader(rec) }, signal: AbortSignal.timeout(15000) });
+    } catch {
+      await sleep(latency(180, 0.08, 10));
+      if (Math.random() < 0.03) throw new Error('결제 승인 시간 초과 (payment-api 504)');
+      return;
+    }
+    rec.status = res.status;
+    if (!res.ok) throw new Error(`결제 승인 시간 초과 (payment-api ${res.status})`);
   });
 
 // ---------- 업무 로직 ----------
@@ -59,7 +70,10 @@ const routes = {
     tracer.method('SearchService.search', async () => {
       // 인덱스를 못 타는 LIKE 검색: 가끔 크게 느려진다
       await query("SELECT * FROM products WHERE name LIKE '%?%'", 60, {});
-      if (Math.random() < 0.06) await query('SELECT COUNT(*) FROM products /* full scan */', 900);
+      if (Math.random() < 0.06) {
+        tracer.log('warn', '검색이 인덱스를 타지 못해 전체를 훑습니다 (full scan)');
+        await query('SELECT COUNT(*) FROM products /* full scan */', 900);
+      }
     }),
 
   '/cart': () =>
@@ -71,7 +85,14 @@ const routes = {
   '/order': () =>
     tracer.method('OrderService.place', async () => {
       await query('SELECT stock FROM products WHERE id = ? FOR UPDATE', 12, { locked: true });
-      await tracer.method('PaymentClient.approve', callPayment);
+      tracer.log('info', `주문 접수: 재고 확인 완료, 결제 승인 요청`);
+      try {
+        await tracer.method('PaymentClient.approve', callPayment);
+      } catch (e) {
+        tracer.log('error', `결제 승인 실패: ${e.message}`);
+        throw e;
+      }
+      tracer.log('info', '결제 승인 완료, 주문 저장');
       await query('INSERT INTO orders (user_id, total) VALUES (?, ?)', 18, { locked: true });
       await query('UPDATE products SET stock = stock - 1 WHERE id = ?', 14, { locked: true });
     }),
@@ -79,7 +100,10 @@ const routes = {
   '/login': () =>
     tracer.method('AuthService.login', async () => {
       await query('SELECT id, password_hash FROM users WHERE email = ?', 9);
-      if (Math.random() < 0.04) throw new Error('인증 실패: 비밀번호 불일치');
+      if (Math.random() < 0.04) {
+        tracer.log('warn', '로그인 실패: 비밀번호 불일치');
+        throw new Error('인증 실패: 비밀번호 불일치');
+      }
       await query('UPDATE users SET last_login = NOW() WHERE id = ?', 7);
     }),
 };
@@ -119,7 +143,7 @@ const server = http.createServer((req, res) => {
   const handler = routes[path];
   if (!handler) return res.writeHead(404).end();
   tracer
-    .transaction(`${req.method} ${path}`, handler, req.headers['x-watching-rum'])
+    .transaction(`${req.method} ${path}`, handler, req.headers['x-watching-rum'], req.headers.traceparent)
     .then(() => res.writeHead(200).end('ok'))
     .catch((e) => res.writeHead(500).end(e.message));
 });

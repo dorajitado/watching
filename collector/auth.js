@@ -9,6 +9,7 @@ const TTL = 7 * 86400000;
 const MAX_FAILS = 5;
 const LOCK_MS = 5 * 60000;
 
+const dec = (s) => { try { return decodeURIComponent(s); } catch { return ''; } }; // 잘못된 % 표기가 와도 예외를 내지 않는다
 module.exports = function createAuth(storage, opt = {}) {
   // 쿠키는 포트를 구분하지 않으므로, 한 PC에 수집 서버가 둘 떠도 서로 덮어쓰지 않게 이름에 포트를 넣는다
   const COOKIE = `watching_sid_${opt.port || 0}`;
@@ -22,7 +23,10 @@ module.exports = function createAuth(storage, opt = {}) {
   const hash = (pw, salt) => crypto.scryptSync(String(pw), salt, 32).toString('hex');
   const same = (a, b) => a.length === b.length && crypto.timingSafeEqual(Buffer.from(a), Buffer.from(b));
   const find = (name) => users.find((u) => u.name.toLowerCase() === String(name || '').toLowerCase());
-  const pub = (u) => ({ name: u.name, role: u.role, created: u.created });
+  // 볼 수 있는 대상(scope): ['app:shop-api', 'server:*'] 처럼 적는다. 비어 있으면 전체. 관리자는 항상 전체.
+  const cleanScope = (v) => [...new Set((Array.isArray(v) ? v : []).map((x) => String(x)).filter((x) => /^(server|net|app|db|web|url|game|project):.{1,120}$/.test(x)))].slice(0, 200);
+  const scopeOf = (u) => (u.role === 'admin' ? [] : cleanScope(u.scope));
+  const pub = (u) => ({ name: u.name, role: u.role, created: u.created, scope: scopeOf(u) });
   const admins = () => users.filter((u) => u.role === 'admin').length;
 
   function check(name, pw) {
@@ -61,7 +65,7 @@ module.exports = function createAuth(storage, opt = {}) {
       return null;
     }
     const u = find(s.user);
-    return u ? { name: u.name, role: u.role } : null;
+    return u ? { name: u.name, role: u.role, scope: scopeOf(u) } : null;
   }
   function open(res, u) {
     const t = crypto.randomBytes(32).toString('hex');
@@ -131,9 +135,18 @@ module.exports = function createAuth(storage, opt = {}) {
       const r = addUser(body.name, body.password, body.role);
       return [r.error ? 400 : 200, r];
     }
+    if (/^\/api\/users\/[^/]+\/scope$/.test(pathname) && req.method === 'POST') {
+      if (me.role !== 'admin') return [403, { error: '관리자만 바꿀 수 있습니다' }];
+      const u = find(dec(pathname.slice(11, -6)));
+      if (!u) return [404, { error: '없는 계정입니다' }];
+      if (u.role === 'admin') return [400, { error: '관리자는 항상 모든 대상을 봅니다' }];
+      u.scope = cleanScope(body.scope);
+      saveUsers();
+      return [200, { user: pub(u) }];
+    }
     if (pathname.startsWith('/api/users/') && req.method === 'DELETE') {
       if (me.role !== 'admin') return [403, { error: '관리자만 계정을 지울 수 있습니다' }];
-      const u = find(decodeURIComponent(pathname.slice(11)));
+      const u = find(dec(pathname.slice(11)));
       if (!u) return [404, { error: '없는 계정입니다' }];
       if (u.name === me.name) return [400, { error: '지금 로그인한 계정은 지울 수 없습니다' }];
       if (u.role === 'admin' && admins() <= 1) return [400, { error: '마지막 관리자 계정은 지울 수 없습니다' }];

@@ -24,13 +24,15 @@ const HIST = {
 const rangeQuery = () => { if (FIXED) return `from=${FIXED.from}&to=${FIXED.to}`; const to = Date.now(); return `from=${to - (RANGE || 600000)}&to=${to}`; };
 const fmtStamp = (t) => { const d = new Date(t); return RANGE >= 86400000 || FIXED ? `${d.getMonth() + 1}/${d.getDate()} ${fmtTime(t).slice(0, 5)}` : fmtTime(t); };
 
-const KIND = { server: '서버', app: '애플리케이션', web: '브라우저', game: '게임', url: 'URL' };
+const KIND = { net: '네트워크 장비', server: '서버', app: '애플리케이션', db: '데이터베이스', web: '브라우저', game: '게임', url: 'URL' };
 // 대상 종류별 전용 메뉴
 const MENUS = {
-  app: [['dash', '한눈에 보기'], ['tx', '요청 찾기'], ['stats', '통계'], ['err', '에러'], ['map', '호출 관계도']],
-  server: [['dash', '한눈에 보기'], ['proc', '프로세스'], ['watch', '감시'], ['disk', '디스크 · 네트워크']],
+  app: [['dash', '한눈에 보기'], ['tx', '요청 찾기'], ['stats', '통계'], ['err', '에러'], ['map', '호출 관계도'], ['logs', '로그'], ['runtime', '런타임 · 진단'], ['rel', '배포 비교']],
+  server: [['dash', '한눈에 보기'], ['proc', '프로세스'], ['watch', '감시'], ['disk', '디스크 · 네트워크'], ['logs', '로그']],
   game: [['dash', '한눈에 보기'], ['spike', '끊김 분석'], ['span', '구간 기록'], ['log', '에러 로그']],
   url: [['dash', '한눈에 보기']],
+  db: [['dash', '한눈에 보기'], ['sessions', '세션 · 락'], ['slow', '느린 쿼리']],
+  net: [['dash', '한눈에 보기']],
   web: [['dash', '한눈에 보기'], ['visits', '방문'], ['paths', '이동 경로'], ['pages', '페이지'], ['ajax', '서버 호출'], ['errors', '화면 에러'], ['releases', '배포 버전'], ['settings', '설정']],
 };
 // 메뉴마다 "여기서 무엇을 보는가" 한 줄
@@ -41,12 +43,15 @@ const MENU_HINT = {
     stats: '통계 — 기능별·SQL별로 얼마나 자주, 얼마나 오래 걸렸는지 순위로 봅니다. 맨 윗줄이 가장 먼저 손볼 곳입니다.',
     err: '에러 — 어떤 종류의 에러가 몇 번 났는지, 그리고 실패한 요청 목록입니다.',
     map: '호출 관계도 (서버맵) — 이 애플리케이션이 호출하는 DB와 외부 서비스, 그 사이의 속도입니다.',
+    logs: '로그 — 애플리케이션이 찍은 줄을 찾아봅니다. 요청을 처리하다 찍은 줄은 그 요청으로 바로 넘어갈 수 있습니다.',
+    runtime: '런타임 · 진단 — 애플리케이션 프로세스 자체의 건강 상태입니다. 메모리, GC, 이벤트 루프(또는 스레드), DB 커넥션 풀을 보고, 느릴 때 안을 떠 봅니다.',
   },
   server: {
     dash: '지금 상태 → 추이 → 자세한 정보 순서로 읽습니다. 위쪽 숫자가 정상이면 아래는 보지 않아도 됩니다.',
     proc: '프로세스 — 이 서버에서 CPU와 메모리를 많이 쓰는 프로그램 순위입니다.',
     watch: '감시 — 꼭 떠 있어야 하는 프로그램과 포트를 올려 두면, 꺼지거나 닫혔을 때 알려 줍니다.',
     disk: '디스크 · 네트워크 — 저장 공간이 얼마나 남았는지, 데이터가 얼마나 오가는지입니다.',
+    logs: '로그 — 이 서버의 로그 파일에 새로 붙는 줄을 찾아봅니다. 정해 둔 말이 나오면 알려 줍니다.',
   },
   game: {
     dash: '화면이 얼마나 부드럽게 그려지는지(FPS)와 메모리 사용량입니다.',
@@ -54,7 +59,13 @@ const MENU_HINT = {
     span: '구간 기록 — 씬 로딩과 전투 한 판이 얼마나 걸렸는지입니다.',
     log: '에러 로그 — 게임에서 난 예외와 주요 사건입니다.',
   },
+  net: { dash: '장비가 응답하는지 → 통신량 추이 → 포트별 상태 순서로 읽습니다. 켜져 있던 포트가 내려가면 맨 위에 나옵니다.' },
   url: { dash: '수집 서버가 이 주소를 주기적으로 열어 보고, 응답했는지와 걸린 시간을 기록합니다.' },
+  db: {
+    dash: '지금 상태 → 추이 → 복제 → 테이블 · 인덱스 순서로 읽습니다. 접속 수가 한도에 가깝거나 락 대기가 있으면 위쪽에 먼저 나옵니다.',
+    sessions: '세션 · 락 — 지금 DB 에 붙어 있는 접속과, 누가 누구를 막고 있는지입니다. 막고 있는 쿼리를 여기서 취소할 수 있습니다. 아래에는 실행 중인 세션이 무엇을 기다렸는지가 나옵니다.',
+    slow: '느린 쿼리 — 오래 걸린 문장을 같은 것끼리 묶어 시간을 많이 쓴 순서로 보여 줍니다. 실행 계획으로 왜 느린지 확인합니다. 아래에는 DB 가 직접 센 문장 통계(1초보다 짧은 쿼리 포함)가 나옵니다.',
+  },
   web: {
     dash: '방문자의 브라우저에서 직접 잰 값입니다. 서버는 빨라도 화면이 느릴 수 있어, 사용자가 실제로 겪는 속도와 에러를 여기서 봅니다.',
     paths: '이동 경로 — 방문자가 정해 둔 단계를 어디까지 따라갔고 어디서 빠져나갔는지, 어느 화면에서 방문이 끝나는지 봅니다.',
@@ -68,9 +79,10 @@ const MENU_HINT = {
 };
 
 // ---------- 데이터 ----------
-const D = { targets: new Map(), servers: {}, apps: {}, games: {}, urls: {}, webs: {}, events: [] };
+const D = { targets: new Map(), servers: {}, apps: {}, games: {}, urls: {}, webs: {}, dbs: {}, nets: {}, events: [] };
+const newDb = () => ({ last: null, samples: [] });
 const newWeb = () => ({ stats: [] });
-const STORE = { server: 'servers', app: 'apps', game: 'games', url: 'urls', web: 'webs' };
+const STORE = { net: 'nets', server: 'servers', app: 'apps', game: 'games', url: 'urls', web: 'webs', db: 'dbs' };
 const newUrl = () => ({ url: '', checks: [] });
 // 알림 기준 (알림 설정 화면에서 정한 값). 화면의 정상·주의·문제 판정에도 같은 기준을 쓴다.
 let RULES = null;
@@ -94,8 +106,8 @@ const ruleText = (g, k, unit) => { const v = rule(g, k); return Number.isFinite(
 const newServer = () => ({ samples: [], procs: { list: [] } });
 const newApp = () => ({ tx: [], stats: [], active: { list: [] }, topology: [] });
 const newGame = () => ({ series: [], frames: [], spikes: [], logs: [], spans: [], notes: [] });
-const EMPTY = { server: newServer(), app: newApp(), game: newGame(), url: newUrl(), web: newWeb() };
-const MAKE = { server: () => newServer(), app: () => newApp(), game: () => newGame(), url: () => newUrl(), web: () => newWeb() };
+const EMPTY = { net: newDb(), server: newServer(), app: newApp(), game: newGame(), url: newUrl(), web: newWeb(), db: newDb() };
+const MAKE = { net: () => newDb(), server: () => newServer(), app: () => newApp(), game: () => newGame(), url: () => newUrl(), web: () => newWeb(), db: () => newDb() };
 const bucket = (kind, name) => (D[STORE[kind]][name] = D[STORE[kind]][name] || MAKE[kind]());
 
 // 지금 보고 있는 것: {kind, name, page}. kind 는 server·app·game 또는 events·add·none
@@ -143,7 +155,7 @@ function niceCeil(v) {
   for (const m of [1, 2, 5, 10]) if (v <= m * p) return m * p;
   return 10 * p;
 }
-const LV = { ok: ['✓', '정상'], warning: ['!', '주의'], critical: ['✕', '문제'], off: ['✕', '연결 안 됨'], idle: ['–', '쉬는 중'] };
+const LV = { ok: ['✓', '정상'], warning: ['!', '주의'], serious: ['!', '경고'], critical: ['✕', '문제'], off: ['✕', '연결 안 됨'], idle: ['–', '쉬는 중'] };
 const kpiTiles = (tiles) =>
   tiles
     .map(([t, v, u, s, lv]) => `<div class="panel kpi${lv && lv !== 'ok' ? ' lv-' + lv : ''}"><h2>${esc(t)}${lv ? `<span class="st ${lv}">${LV[lv][0]} ${LV[lv][1]}</span>` : ''}</h2><div class="v${String(v).length > 8 ? ' long' : ''}">${esc(v)}<small>${esc(u)}</small></div><div class="s" title="${esc(s)}">${esc(s)}</div></div>`)
@@ -216,11 +228,13 @@ function lineChart(id, getData, opt) {
   function draw() {
     const { g, w, h } = fit(cv);
     if (!w) return; // 보이지 않는 화면
-    const hist = RANGE && HIST[id] && H.key === `${cur.kind}:${cur.name}`;
-    const win = hist ? H.to - H.from : WINDOW;
-    const now = hist ? H.to : Date.now();
+    // own: 그래프가 자기 데이터와 기간을 직접 들고 있는 경우 (런타임 화면)
+    const own = opt.own ? opt.own() : null;
+    const hist = own ? own.past : RANGE && HIST[id] && H.key === `${cur.kind}:${cur.name}`;
+    const win = own ? own.to - own.from : hist ? H.to - H.from : WINDOW;
+    const now = own ? own.to : hist ? H.to : Date.now();
     const box = { L: 40, T: 8, R: 10, B: 20, w, h };
-    const data = hist ? H.rows.map((r) => ({ t: r.t, v: HIST[id](r) })).filter((d) => d.v != null) : getData().filter((d) => d.t >= now - WINDOW);
+    const data = own ? getData().filter((d) => d.v != null) : hist ? H.rows.map((r) => ({ t: r.t, v: HIST[id](r) })).filter((d) => d.v != null) : getData().filter((d) => d.t >= now - WINDOW);
     const yMax = opt.max || niceCeil(Math.max(opt.min || 1, ...data.map((d) => d.v)));
     const X = (t) => box.L + ((t - (now - win)) / win) * (w - box.L - box.R);
     const Y = (v) => box.T + (1 - Math.min(v, yMax) / yMax) * (h - box.T - box.B);
@@ -232,6 +246,17 @@ function lineChart(id, getData, opt) {
       g.beginPath(); g.moveTo(box.L, Math.round(Y(lim)) + 0.5); g.lineTo(w - box.R, Math.round(Y(lim)) + 0.5); g.stroke();
       g.setLineDash([]); g.fillStyle = C.ink2; g.font = '11px system-ui'; g.textAlign = 'right'; g.textBaseline = 'bottom';
       g.fillText('알림 기준', w - box.R - 2, Y(lim) - 2);
+      g.restore();
+    }
+    // 배포 시점: 그래프에 세로 점선과 버전 이름을 그린다 (그 뒤로 달라졌는지 바로 보인다)
+    for (const m of opt.marks ? opt.marks() : []) {
+      if (m.t <= now - win || m.t > now) continue;
+      const mx = Math.round(X(m.t)) + 0.5;
+      g.save();
+      g.setLineDash([3, 3]); g.strokeStyle = C.ink2; g.lineWidth = 1;
+      g.beginPath(); g.moveTo(mx, box.T); g.lineTo(mx, h - box.B); g.stroke();
+      g.setLineDash([]); g.fillStyle = C.ink2; g.font = '11px system-ui'; g.textBaseline = 'top'; g.textAlign = mx > w - 90 ? 'right' : 'left';
+      g.fillText('배포 ' + m.label, mx + (mx > w - 90 ? -4 : 4), box.T);
       g.restore();
     }
     if (!data.length) return;
@@ -258,8 +283,20 @@ function lineChart(id, getData, opt) {
 }
 
 const n0 = (v) => v.toFixed(0);
-lineChart('cTps', () => A().stats.map((s) => ({ t: s.t, v: s.tps })), { min: 10, fmt: n0, tip: (v) => `${+v.toFixed(1)}건/초` });
-lineChart('cResp', () => A().stats.filter((s) => s.tps).map((s) => ({ t: s.t, v: s.avg })), { min: 100, fmt: n0, tip: (v) => fmtMs(v), limit: () => rule('app', 'slow') });
+// 애플리케이션의 배포 시점 (30초마다 다시 읽는다). 첫 버전은 '배포'가 아니므로 표시하지 않는다
+const REL_MARKS = { key: '', at: 0, list: [] };
+function relMarks() {
+  if (cur.kind !== 'app') return [];
+  const k = cur.name;
+  if (REL_MARKS.key !== k || Date.now() - REL_MARKS.at > 30000) {
+    if (REL_MARKS.key !== k) REL_MARKS.list = [];
+    REL_MARKS.key = k; REL_MARKS.at = Date.now();
+    fetch(`/api/app/${encodeURIComponent(k)}/releases`).then((r) => (r.ok ? r.json() : null)).then((d) => { if (d && REL_MARKS.key === k) REL_MARKS.list = (d.list || []).slice().sort((a, b) => a.first - b.first).slice(1).map((x) => ({ t: x.first, label: x.rel })); }).catch(() => {});
+  }
+  return REL_MARKS.list;
+}
+lineChart('cTps', () => A().stats.map((s) => ({ t: s.t, v: s.tps })), { min: 10, fmt: n0, tip: (v) => `${+v.toFixed(1)}건/초`, marks: relMarks });
+lineChart('cResp', () => A().stats.filter((s) => s.tps).map((s) => ({ t: s.t, v: s.avg })), { min: 100, fmt: n0, tip: (v) => fmtMs(v), limit: () => rule('app', 'slow'), marks: relMarks });
 lineChart('cCpu', () => SV().samples.map((s) => ({ t: s.t, v: s.cpu })), { max: 100, fmt: n0, tip: (v) => `${v.toFixed(1)}%`, limit: () => rule('server', 'cpu') });
 // GPU가 여러 장이면 가장 높은 값을 대표로 쓴다
 const gpuUtil = (s) => (s && s.gpu && s.gpu.length ? Math.max(...s.gpu.map((g) => g.util || 0)) : null);
@@ -269,6 +306,8 @@ lineChart('cGpu', () => SV().samples.filter((s) => gpuUtil(s) != null).map((s) =
 lineChart('cGpuMem', () => SV().samples.filter((s) => gpuMemPct(s) != null).map((s) => ({ t: s.t, v: gpuMemPct(s) })), { max: 100, fmt: n0, tip: (v) => `${v.toFixed(1)}%`, limit: () => rule('server', 'gpuMem') });
 lineChart('cMem', () => SV().samples.map((s) => ({ t: s.t, v: (s.memUsed / s.memTotal) * 100 })), { max: 100, fmt: n0, tip: (v) => `${v.toFixed(1)}%`, limit: () => rule('server', 'mem') });
 lineChart('cRx', () => SV().samples.map((s) => ({ t: s.t, v: s.netRx / 1024 })), { min: 10, fmt: n0, tip: (v) => `${v.toFixed(1)} KB/s` });
+lineChart('cIo', () => SV().samples.filter((s) => s.io).map((s) => ({ t: s.t, v: (s.io.read + s.io.write) / 1048576 })), { min: 1, fmt: (v) => v.toFixed(v < 10 ? 1 : 0), tip: (v) => `${v.toFixed(2)} MB/s` });
+lineChart('cIoUtil', () => SV().samples.filter((s) => s.io).map((s) => ({ t: s.t, v: s.io.util })), { min: 100, fmt: n0, tip: (v) => `${v.toFixed(0)}% 바쁨` });
 lineChart('cTx', () => SV().samples.map((s) => ({ t: s.t, v: s.netTx / 1024 })), { min: 10, fmt: n0, tip: (v) => `${v.toFixed(1)} KB/s` });
 lineChart('cRx2', () => SV().samples.map((s) => ({ t: s.t, v: s.netRx / 1024 })), { min: 10, fmt: n0, tip: (v) => `${v.toFixed(1)} KB/s` });
 lineChart('cTx2', () => SV().samples.map((s) => ({ t: s.t, v: s.netTx / 1024 })), { min: 10, fmt: n0, tip: (v) => `${v.toFixed(1)} KB/s` });
@@ -735,6 +774,7 @@ async function loadTx(id) {
     `<div class="stack big" style="margin-top:10px">${parts.filter((p) => p[1] > 0).map(([n, v, c]) => `<i style="flex:${v};background:${c}" title="${n} ${fmtMs(v)}"></i>`).join('')}</div>` +
     `<div class="parts">${parts.map(([n, v, c]) => `<i class="sw" style="background:${c}"></i><span>${n}${n === PART[0][0] ? ` <span class="note">${x.sqlCount || 0}번 실행</span>` : ''}</span><span class="n">${fmtMs(v)}</span><span class="n note">${pct(v)}%</span>`).join('')}</div>` +
     `<div class="note" style="margin-top:8px">요청 ID ${esc(x.id)}</div></div>` +
+    '<div id="traceBox"></div><div id="txLogs"></div>' +
     (x.steps.length ? `<h2 style="font-size:12px;color:var(--ink-2);margin:0 0 6px;display:flex;gap:8px;align-items:center;flex-wrap:wrap">단계별 흐름 <span class="note">위에서 아래로 실행된 순서 · 막대 위치 = 시작 시점, 길이 = 걸린 시간</span><button class="chip" type="button" id="stepToggle" style="margin-left:auto">자세한 내용 접기</button></h2>` : '') +
     x.steps.map((s, i) => {
       const [label, color] = STEP[s.t] || STEP.method;
@@ -742,10 +782,13 @@ async function loadTx(id) {
         `<div class="tr"><i style="left:${(s.off / total) * 100}%;width:${(s.el / total) * 100}%;background:${s.err ? C.crit : color}"></i></div>` +
         `<div class="ms" title="${s.rows != null ? s.rows + '행' : ''}">${fmtMs(s.el)}</div></div>` +
         (s.rows != null || s.err || s.status || (slow && slow.i === i) ? `<div class="note" style="padding-left:${depth[i] * 14 + 4}px;margin:-2px 0 3px">${s.rows != null ? `${s.rows}행` : ''}${s.status ? `HTTP ${s.status}` : ''}${slow && slow.i === i ? ' <span class="c-warning">◀ 가장 오래 걸린 단계</span>' : ''}${s.err ? ` <span style="color:${C.crit}">✕ ${esc(s.err)}</span>` : ''}</div>` : '') +
+        (s.t === 'api' ? `<div data-cstep="${i}" style="padding-left:${depth[i] * 14 + 4}px"></div>` : '') +
         stepData(s, depth[i]);
     }).join('') +
     (x.sampledOut ? '<div class="empty">이 트랜잭션의 구간 상세는 보관되지 않았습니다.<br>10분이 지나면 에러 · 느린 요청(300ms 이상) · 그 밖의 10건 중 1건만 상세를 남깁니다.</div>' : '') +
     (x.error ? `<div class="errbox"><span class="st critical">✕ 에러</span> ${esc(x.error)}</div>` : '');
+  if (x.trace) loadTrace(x, box);
+  if (window.loadTxLogs) window.loadTxLogs(x, box);
   const tg = $('stepToggle');
   if (tg) tg.addEventListener('click', () => {
     const all = [...box.querySelectorAll('details.log')];
@@ -753,6 +796,58 @@ async function loadTx(id) {
     all.forEach((d) => { d.open = !open; });
     tg.textContent = open ? '자세한 내용 펼치기' : '자세한 내용 접기';
   });
+}
+
+// 여러 서비스를 거친 요청: 같은 추적 번호의 요청들을 한 시간 축 위에 나란히 보여 준다
+async function loadTrace(x, box) {
+  const res = await fetch('/api/trace/' + x.trace).catch(() => null);
+  if (!res || !res.ok || selectedTx !== x.id) return;
+  const rows = (await res.json()).rows;
+  if (rows.length < 2) return;
+  const byId = new Map(rows.map((r) => [r.id, r]));
+  const kids = new Map();
+  const roots = [];
+  for (const r of rows) {
+    const p = r.parent ? byId.get(r.parent.slice(0, 12)) : null;
+    if (p) (kids.get(p.id) || kids.set(p.id, []).get(p.id)).push(r);
+    else roots.push(r);
+  }
+  const order = [];
+  const walk = (r, d) => { order.push([r, d]); (kids.get(r.id) || []).forEach((k) => walk(k, d + 1)); };
+  roots.forEach((r) => walk(r, 0));
+  const t0 = Math.min(...rows.map((r) => r.start));
+  const span = Math.max(1, Math.max(...rows.map((r) => r.end)) - t0);
+  const apps = [...new Set(rows.map((r) => r.app))];
+  const color = (a) => [C.blue, C.orange, C.green || '#2ea66a', '#9b6bd6', '#d0679d'][apps.indexOf(a) % 5];
+  // 자기 시간 = 걸린 시간 - 불러낸 서비스들이 쓴 시간. 어느 서비스가 실제로 느렸는지 가린다.
+  const own = (r) => Math.max(0, r.elapsed - (kids.get(r.id) || []).reduce((a, k) => a + k.elapsed, 0));
+  const worst = [...rows].sort((a, b) => own(b) - own(a))[0];
+  const failed = rows.filter((r) => r.error);
+  const firstFail = failed.length ? [...failed].sort((a, b) => (kids.get(a.id) ? 1 : 0) - (kids.get(b.id) ? 1 : 0))[0] : null;
+  const el = box.querySelector('#traceBox');
+  if (!el) return;
+  el.innerHTML =
+    '<div class="txhead" style="margin-top:10px">' +
+    `<h2 style="font-size:12px;color:var(--ink-2);margin:0 0 4px">여러 서비스를 거친 흐름 <span class="note">이 요청은 서비스 ${apps.length}곳 · 요청 ${rows.length}건으로 이어져 있습니다 · 줄을 누르면 그 서비스에서 본 상세로 바뀝니다</span></h2>` +
+    `<div style="margin:2px 0 8px">${firstFail ? `<span class="st critical">✕</span> 실패가 시작된 곳은 <b>${esc(firstFail.app)}</b> 입니다. ` : ''}시간을 가장 많이 쓴 곳은 <b>${esc(worst.app)}</b> (자기 시간 ${fmtMs(own(worst))}) 입니다.</div>` +
+    order.map(([r, d]) =>
+      `<div class="wf tracerow" data-tx="${esc(r.id)}" style="cursor:pointer;${r.id === x.id ? 'background:var(--surface-2);border-radius:4px' : ''}" title="${esc(r.app)} · ${esc(r.service)}${r.error ? ' · ' + esc(r.error) : ''}">` +
+      `<div class="nm" style="padding-left:${d * 14}px"><span class="badge" style="background:${color(r.app)}">${esc(r.app)}</span><span class="mono">${esc(r.service)}</span>${r.id === x.id ? ' <span class="note">← 지금 보는 요청</span>' : ''}</div>` +
+      `<div class="tr"><i style="left:${((r.start - t0) / span) * 100}%;width:${(r.elapsed / span) * 100}%;background:${r.error ? C.crit : color(r.app)}"></i></div>` +
+      `<div class="ms">${fmtMs(r.elapsed)}</div></div>`).join('') +
+    '</div>';
+  el.querySelectorAll('.tracerow').forEach((row) => row.addEventListener('click', () => loadTx(row.dataset.tx)));
+  // 외부 호출 구간 아래에 "받은 쪽에서 본 기록"으로 가는 길을 단다
+  for (const r of rows) {
+    if (!r.parent || r.parent.slice(0, 12) !== x.id) continue;
+    const slot = box.querySelector(`[data-cstep="${parseInt(r.parent.slice(12), 16)}"]`);
+    if (!slot) continue;
+    slot.innerHTML = `<button class="chip" style="margin:0 0 4px">받은 쪽(${esc(r.app)})에서 본 이 호출 · ${fmtMs(r.elapsed)} →</button>`;
+    slot.firstChild.addEventListener('click', () => loadTx(r.id));
+  }
+  const up = x.parent && byId.get(x.parent.slice(0, 12));
+  if (up) el.insertAdjacentHTML('afterbegin', `<div style="margin-top:8px"><button class="chip" id="traceUp">← 이 요청을 부른 쪽(${esc(up.app)} · ${esc(up.service)}) 보기</button></div>`);
+  if (up) $('traceUp').addEventListener('click', () => loadTx(up.id));
 }
 
 // 트랜잭션 검색
@@ -979,6 +1074,13 @@ function renderServer() {
     $('meters').innerHTML = sv && sv.disks.length
       ? sv.disks.map((d) => `<div class="meter"><span>${esc(d.name)}</span><div class="track"><div class="fill" style="width:${Math.min(100, (d.used / d.total) * 100)}%"></div></div><span class="t">${fmtBytes(d.used)} / ${fmtBytes(d.total)} (${((d.used / d.total) * 100).toFixed(0)}%)</span></div>`).join('')
       : '<div class="empty">디스크 정보 없음</div>';
+    // 파일 개수 한도(inode): 80% 를 넘은 것만 따로 알린다
+    const ino = sv ? sv.disks.filter((d) => d.inodes) : [];
+    if (ino.length) $('meters').innerHTML += '<div style="margin-top:10px">' + ino.map((d) => { const pct = (d.inodesUsed / d.inodes) * 100; return `<div class="meter"><span>${esc(d.name)} <span class="note">파일 개수</span></span><div class="track"><div class="fill" style="width:${Math.min(100, pct)}%;${pct >= 80 ? 'background:' + C.warn : ''}"></div></div><span class="t">${d.inodesUsed.toLocaleString()} / ${d.inodes.toLocaleString()} (${pct.toFixed(0)}%)${pct >= 80 ? ' <span class="st warning">! 거의 참</span>' : ''}</span></div>`; }).join('') + '</div>';
+    const hasIo = !!(sv && sv.io);
+    $('ioRow').style.display = hasIo ? '' : 'none';
+    $('ioNote').innerHTML = hasIo ? `지금 읽기 ${(sv.io.read / 1048576).toFixed(2)} MB/s · 쓰기 ${(sv.io.write / 1048576).toFixed(2)} MB/s · 1초에 ${sv.io.iops.toFixed(0)}번 읽고 씀 · 가장 바쁜 디스크 ${sv.io.util.toFixed(0)}%${sv.io.await != null ? ` · 한 번 읽고 쓰는 데 ${sv.io.await < 10 ? sv.io.await.toFixed(1) : sv.io.await.toFixed(0)}ms${sv.io.await >= 50 ? ' <span class="st warning">▲ 느림</span>' : ''}` : ''}` +
+      (Array.isArray(sv.io.devs) && sv.io.devs.length > 1 ? '<table class="rules" style="margin-top:8px"><thead><tr><th>디스크</th><th>읽기</th><th>쓰기</th><th>1초에 읽고 쓴 횟수</th><th>바쁜 정도</th>' + (sv.io.await != null ? '<th>한 번에 걸린 시간</th>' : '') + '</tr></thead><tbody>' + sv.io.devs.map((d) => `<tr><td class="mono">${esc(d.name)}</td><td>${(Number(d.read) / 1048576).toFixed(2)} MB/s</td><td>${(Number(d.write) / 1048576).toFixed(2)} MB/s</td><td>${Number(d.iops).toFixed(0)}</td><td>${Number(d.util).toFixed(0)}%</td>${sv.io.await != null ? `<td>${Number(d.await || 0).toFixed(1)}ms</td>` : ''}</tr>`).join('') + '</tbody></table>' : '') : '';
   }
 }
 function renderProcs() {
@@ -1285,11 +1387,14 @@ function renderAdd() {
       `<li>수집 서버에 새 에이전트가 올라오면 스스로 교체하게 하려면 <span class="mono">--auto-update</span> (윈도우는 <span class="mono">-AutoUpdate</span>)를 붙입니다. 기본은 꺼져 있습니다.</li>` +
       `<li>삭제는 같은 명령 끝에 <span class="mono">--uninstall</span> (윈도우는 <span class="mono">-Uninstall</span>)입니다.</li>${done}</ol>${ext}`,
     app:
-      `<h2>애플리케이션 추가 <span class="note">지금은 Node.js 애플리케이션만 지원합니다</span></h2>` +
-      `<p><b>방법 1 · 자동 부착 (코드 수정 없음)</b> — HTTP 요청, PostgreSQL 쿼리(pg), fetch 외부 호출을 자동으로 추적합니다.</p><ol>` +
+      `<h2>애플리케이션 추가 <span class="note">Node.js 는 요청·SQL 추적까지, Java 는 런타임 지표와 진단을 지원합니다</span></h2>` +
+      `<p><b>Node.js · 방법 1 · 자동 부착 (코드 수정 없음)</b> — HTTP 요청, SQL(PostgreSQL · MySQL · SQL Server · Oracle), 외부 호출, 여러 서비스를 거치는 흐름, 런타임 지표, DB 커넥션 풀을 자동으로 수집합니다.</p><ol>` +
       `<li><span class="mono">agent/auto.js</span> 와 <span class="mono">agent/tracer.js</span> 를 애플리케이션 서버로 복사합니다.</li>` +
       `<li>실행 명령에 옵션 하나를 추가합니다.<pre>${esc(`WATCHING_APP=<애플리케이션 이름> WATCHING_URL=${url} WATCHING_KEY=${p.key} \\\n  node --require ./auto.js app.js`)}</pre></li></ol>` +
-      `<p><b>방법 2 · 직접 표시</b> — 자동으로 잡히지 않는 구간을 코드에서 직접 감쌉니다.</p><ol>` +
+      `<p><b>Java (JVM)</b> — 실행 옵션 하나로 힙 · GC · 스레드 · CPU 와 HikariCP 커넥션 풀을 수집하고, 화면에서 스레드 덤프 · 클래스별 메모리 · 힙 덤프를 뜰 수 있습니다. 요청 · SQL 추적은 아직 없습니다.</p><ol>` +
+      `<li>에이전트 파일을 받습니다.<pre>${esc(`curl -fsSL -H "x-watching-key: ${p.key}" ${url}/install/watching-agent.jar -o watching-agent.jar`)}</pre></li>` +
+      `<li>실행 명령에 옵션을 추가합니다 (Java 11 이상).<pre>${esc(`WATCHING_APP=<애플리케이션 이름> WATCHING_URL=${url} WATCHING_KEY=${p.key} \\\n  java -javaagent:watching-agent.jar -jar <내 서비스>.jar`)}</pre></li></ol>` +
+      `<p><b>Node.js · 방법 2 · 직접 표시</b> — 자동으로 잡히지 않는 구간을 코드에서 직접 감쌉니다.</p><ol>` +
       `<li><span class="mono">agent/tracer.js</span> 파일을 애플리케이션 프로젝트로 복사합니다.</li>` +
       `<li>시작할 때 트레이서를 만듭니다. <span class="mono">agent</span> 에 적은 이름이 왼쪽 목록에 나오는 이름입니다.<pre>${esc(
         `const { createTracer } = require('./tracer');\nconst tracer = createTracer({\n  agent: '<애플리케이션 이름>',\n  collector: '${url}',\n  key: '${p.key}',\n});`,
@@ -1316,6 +1421,20 @@ function renderAdd() {
     `<p class="note"><b>그 밖의 옵션</b>: <span class="mono">data-release="1.4.2"</span> 배포 버전별로 나눠 보기 · <span class="mono">data-actions="off"</span> 누른 것 기록 끄기 · <span class="mono">Watching.event('결제 완료')</span> 방문의 흐름에 남기고 싶은 일 기록 · <span class="mono">data-replay="on"</span> 화면 다시 보기 녹화 (입력값은 ●로만 남음)</p><p class="note"><b>붙인 뒤에 할 것</b>: 그 사이트의 "설정" 메뉴에서 데이터를 받을 사이트 주소를 정해 두면 다른 사이트가 브라우저 키를 가져다 써도 받지 않습니다. 스크립트를 압축해 배포한다면 같은 메뉴에서 소스맵을 올려 두세요.</p>` +
     `<p class="note"><b>이 PC에서 바로 해 보기</b>: 데모 쇼핑몰 화면 <a href="http://localhost:7701/shop" target="_blank" rel="noopener">http://localhost:7701/shop</a> 에 이미 들어 있습니다. 열어서 "자동 둘러보기"를 켜면 <span class="mono">demo-shop-web</span> 이 나타납니다.</p>` +
     (p.external ? (p.tls ? '' : '<p class="note">사이트가 https 라면 수집 서버도 https 여야 브라우저가 스크립트를 받아 갑니다.</p>') : '<p class="note">지금 수집 서버는 이 PC 안에서만 받습니다. 다른 사람의 브라우저에서 보내게 하려면 수집 서버를 바깥에 열어야 합니다 (<span class="mono">project.json</span> 의 <span class="mono">"host": "0.0.0.0"</span>).</p>');
+  guides.net =
+    `<h2>네트워크 장비 추가 <span class="note">스위치 · 라우터 · 방화벽 (SNMP v2c)</span></h2>` +
+    `<p>장비에 설치할 것은 없습니다. <b>장비에 닿을 수 있는 서버 한 곳</b>에서 에이전트를 실행하면, 그 서버가 장비를 10초마다 읽어 옵니다.</p><ol>` +
+    `<li>장비에서 SNMP(v2c) 읽기를 켜고 커뮤니티 이름을 정합니다. 에이전트를 돌릴 서버의 주소만 허용해 두세요.</li>` +
+    `<li>에이전트를 내려받아 실행합니다 (Node.js 18 이상).<pre>${esc(`curl -fsSL -H "x-watching-key: ${p.key}" ${url}/install/snmp-agent.js -o snmp-agent.js\nWATCHING_SNMP="core-sw=192.168.0.1@커뮤니티,edge-rt=192.168.0.254@커뮤니티" \\\n  WATCHING_URL=${url} WATCHING_KEY=${p.key} node snmp-agent.js`)}</pre></li>` +
+    `<li>10초쯤 뒤 왼쪽에 "네트워크 장비" 묶음이 생기고 장비가 나타납니다.</li></ol>` +
+    `<p class="note">보는 것: 응답 여부 · 켜진 시간 · 포트별 연결 상태 · 통신량 · 에러. 장비가 응답하지 않거나 켜져 있던 포트가 내려가면 알립니다. SNMP v3(암호화)와 트랩 수신은 아직 지원하지 않습니다.</p>`;
+  guides.db =
+    `<h2>데이터베이스 추가 <span class="note">PostgreSQL · MySQL · MariaDB</span></h2>` +
+    `<p>DB 에 접속할 수 있는 서버(보통 애플리케이션 서버)에서 DB 에이전트를 실행합니다. <b>DB 서버에 설치할 것은 없습니다.</b></p><ol>` +
+    `<li>모니터링 전용 계정을 만듭니다 (권장). 읽기 권한만 있으면 됩니다.<pre>${esc(`-- PostgreSQL\nCREATE USER watching PASSWORD '<비밀번호>';\nGRANT pg_monitor TO watching;\n\n-- MySQL · MariaDB\nCREATE USER 'watching'@'%' IDENTIFIED BY '<비밀번호>';\nGRANT PROCESS ON *.* TO 'watching'@'%';\nGRANT SELECT ON sys.* TO 'watching'@'%';\nGRANT SELECT ON performance_schema.* TO 'watching'@'%';`)}</pre></li>` +
+    `<li><span class="mono">agent/db-agent.js</span> 를 그 서버로 복사하고, DB 드라이버를 설치합니다.<pre>${esc('npm install pg        # PostgreSQL\nnpm install mysql2    # MySQL · MariaDB')}</pre></li>` +
+    `<li>실행합니다. <span class="mono">이름=접속주소</span> 를 쉼표로 이어 여러 DB 를 한 번에 볼 수 있습니다. 이름이 왼쪽 목록에 나옵니다.<pre>${esc(`WATCHING_URL=${url} WATCHING_KEY=${p.key} \\\n  WATCHING_DBS="<이름>=postgres://watching:<비밀번호>@<DB 주소>:5432/<DB 이름>" \\\n  node db-agent.js`)}</pre></li>${done}</ol>` +
+    `<p class="note"><b>실행 계획</b>을 보려면 그 계정이 해당 테이블을 읽을 수 있어야 합니다. <b>쿼리 취소 · 세션 끊기</b>는 PostgreSQL <span class="mono">pg_signal_backend</span>, MySQL <span class="mono">CONNECTION_ADMIN</span> 권한이 더 필요하고, <span class="mono">WATCHING_DB_CONTROL=0</span> 으로 아예 막아 둘 수 있습니다. 느린 쿼리 기준은 <span class="mono">WATCHING_DB_SLOW_MS</span> (기본 1000) 입니다.</p>`;
   guides.url =
     `<h2>URL 추가 <span class="note">수집 서버가 이 주소를 주기적으로 호출합니다. 대상 쪽에 설치할 것은 없습니다.</span></h2>` +
     `<form class="search" id="urlForm"><label>이름<input class="inp" id="urlName" maxlength="40" placeholder="예: 쇼핑몰 메인" required></label>` +
@@ -1362,7 +1481,8 @@ const eventLines = (list, withTarget) =>
     : '<div class="empty">발생한 이벤트 없음</div>';
 const miniBar = (pct) => `<div class="mini"><div class="track"><div class="fill" style="width:${Math.min(100, pct)}%"></div></div><span>${pct.toFixed(0)}%</span></div>`;
 // 애플리케이션 ↔ 서버 연결: 트레이서가 보낸 호스트 이름과 서버 에이전트의 이름·호스트 이름을 맞춘다
-const serverOf = (app) => app && app.host && [...D.targets.values()].find((t) => t.kind === 'server' && (t.name === app.host || t.host === app.host));
+// 같은 컴퓨터에 서버 에이전트가 여러 이름으로 있으면: 이름이 같은 것 → 지금 살아 있는 것 → 가장 최근 것 순으로 고른다
+const serverOf = (app) => { if (!app || !app.host) return undefined; const list = [...D.targets.values()].filter((t) => t.kind === 'server' && (t.name === app.host || t.host === app.host)); return list.find((t) => t.name === app.host && alive(t)) || list.filter(alive).sort((a, b) => b.last - a.last)[0] || list.sort((a, b) => b.last - a.last)[0]; };
 const appsOn = (sv) => [...D.targets.values()].filter((t) => t.kind === 'app' && t.host && (t.host === sv.name || t.host === sv.host));
 const goChip = (t) => `<button class="chip" data-go="${t.kind}/${esc(t.name)}">${esc(t.name)}</button>`;
 const hostCell = (app) => { const s = serverOf(app); return s ? goChip(s) : app.host ? `${esc(app.host)} <span class="note">(서버 에이전트 없음)</span>` : '–'; };
@@ -1426,10 +1546,27 @@ function healthRaw(t) {
     if (s.load > 0 && s.load >= rule('web', 'load')) add('warning', `페이지 로딩이 느림 (평균 ${fmtMs(s.load)}, 기준 ${fmtMs(rule('web', 'load'))})`, 'pages');
     return out;
   }
+  if (t.kind === 'net' && alive(t)) {
+    const s = (D.nets[t.name] || EMPTY.net).last;
+    if (!s) return out;
+    if (s.down) { add('critical', '장비가 응답하지 않습니다'); return out; }
+    if (s.dropped && s.dropped.length) add('critical', `켜져 있던 포트가 내려갔습니다 (${s.dropped.slice(0, 3).join(', ')})`);
+    return out;
+  }
+  if (t.kind === 'db' && alive(t)) {
+    const s = (D.dbs[t.name] || EMPTY.db).last;
+    if (!s) return out;
+    if (s.down) { add('critical', 'DB 에 접속하지 못합니다'); return out; }
+    const pct = s.m.maxConn ? (s.m.conn / s.m.maxConn) * 100 : 0;
+    if (pct >= 90) add('critical', `접속 수가 한도에 가깝습니다 (${s.m.conn} / ${s.m.maxConn})`, 'sessions');
+    if (s.waiting) add('warning', `${s.waiting}개 세션이 락을 기다리는 중`, 'sessions');
+    if (s.longest >= 30000) add('warning', `${fmtMs(s.longest)} 째 도는 쿼리가 있습니다`, 'sessions');
+    return out;
+  }
   if (!alive(t)) {
     return t.kind === 'game'
       ? { level: 'idle', reasons: ['플레이 중이 아님'], page: 'dash' }
-      : { level: 'off', reasons: [`${fmtAgo(t.last)} 전부터 데이터가 오지 않음`], page: 'dash' };
+      : { level: 'off', reasons: [t.last ? `${fmtAgo(t.last)} 전부터 데이터가 오지 않음` : "수집 서버를 켠 뒤 아직 데이터가 오지 않음"], page: 'dash' };
   }
   if (t.kind === 'server') {
     const s = (D.servers[t.name] || EMPTY.server).samples.at(-1);
@@ -1464,6 +1601,19 @@ function healthRaw(t) {
 }
 // 지금 수치를 한 문장으로
 function describe(t) {
+  if (t.kind === 'net') {
+    const s = (D.nets[t.name] || EMPTY.net).last;
+    if (!s) return '';
+    if (s.down) return `에이전트가 장비에서 값을 읽지 못하고 있습니다 — ${s.down}`;
+    return `포트 ${s.total}개 중 ${s.up}개가 연결되어 있고, 받는 양 ${(s.inBps / 1e6).toFixed(1)} Mbps · 보내는 양 ${(s.outBps / 1e6).toFixed(1)} Mbps 입니다.`;
+  }
+  if (t.kind === 'db') {
+    const s = (D.dbs[t.name] || EMPTY.db).last;
+    if (!s) return '';
+    if (s.down) return `DB 에이전트가 DB 에 접속하지 못하고 있습니다 — ${s.down}`;
+    const rate = s.engine === 'mysql' ? `1초에 쿼리 ${(s.m.qps || 0).toFixed(1)}건` : `1초에 트랜잭션 ${(s.m.tps || 0).toFixed(1)}건`;
+    return `접속 ${s.m.conn}개(한도 ${s.m.maxConn}), ${rate}을 처리하고 있습니다. 지금 실행 중인 쿼리는 ${s.active}개, 락을 기다리는 세션은 ${s.waiting}개입니다.`;
+  }
   if (t.kind === 'url') {
     const u = D.urls[t.name] || EMPTY.url;
     const c = u.checks.at(-1);
@@ -1518,6 +1668,16 @@ function targetCard(t, h) {
     const s = w.stats.at(-1);
     if (s) nums = [['화면 연 횟수 (1분)', `${s.pv}번`], ['서버 호출 평균', s.ajax ? fmtMs(s.ajaxAvg) : '–'], ['화면 에러 (1분)', `${s.err}건`]];
     line = w.stats.filter((x) => x.t >= since).map((x) => x.pv); what = '화면을 연 횟수'; sub = s ? `지금 접속 ${s.users}곳` : '';
+  } else if (t.kind === 'net') {
+    const b = D.nets[t.name] || EMPTY.net;
+    const s = b.last;
+    if (s && !s.down) nums = [['연결된 포트', `${s.up} / ${s.total}`], ['받는 양', `${(s.inBps / 1e6).toFixed(1)} Mbps`], ['보내는 양', `${(s.outBps / 1e6).toFixed(1)} Mbps`]];
+    line = b.samples.map((x) => (x.inBps + x.outBps) / 1e6); what = '통신량 (Mbps)'; sub = t.host || 'SNMP';
+  } else if (t.kind === 'db') {
+    const b = D.dbs[t.name] || EMPTY.db;
+    const s = b.last;
+    if (s && !s.down) nums = [['접속', `${s.m.conn} / ${s.m.maxConn}`], [s.engine === 'mysql' ? '초당 쿼리' : '초당 트랜잭션', (s.engine === 'mysql' ? s.m.qps || 0 : s.m.tps || 0).toFixed(1)], ['락 대기', `${s.waiting}개`]];
+    line = b.samples.map((x) => x.active); what = '실행 중인 쿼리 수'; sub = t.engine === 'mysql' ? 'MySQL' : 'PostgreSQL';
   } else if (t.kind === 'url') {
     const u = D.urls[t.name] || EMPTY.url;
     const c = u.checks.at(-1);
@@ -1554,17 +1714,17 @@ function renderHome() {
           .map(([t, h]) => `<div data-go="${t.kind}/${esc(t.name)}">${badge(h)}<b>${esc(t.name)}</b><span class="note">${KIND[t.kind]}</span><span>${esc(h.reasons.join(' · '))}</span><span class="go">보러 가기 →</span></div>`)
           .join('')}</div></div></div>`;
   // ② 대상별 카드
-  $('hCards').innerHTML = ['server', 'app', 'web', 'url', 'game']
+  $('hCards').innerHTML = ['server', 'net', 'app', 'db', 'web', 'url', 'game']
     .map((k) => {
       const list = hs.filter(([t]) => t.kind === k);
       return list.length ? `<div class="sect">${KIND[k]} <span class="note">${list.length}개 · 카드를 누르면 자세히 봅니다</span></div><div class="cards">${list.map(([t, h]) => targetCard(t, h)).join('')}</div>` : '';
     })
     .join('');
   $('hInfo').innerHTML = [
-    ['지켜보는 대상', `서버 ${of('server').length} · 애플리케이션 ${of('app').length} · 브라우저 ${of('web').length} · URL ${of('url').length} · 게임 ${of('game').length}`],
+    ['지켜보는 대상', `서버 ${of('server').length} · 애플리케이션 ${of('app').length} · DB ${of('db').length} · 브라우저 ${of('web').length} · URL ${of('url').length} · 게임 ${of('game').length}`],
     ['최근 5분 알림', `${ev5.length}건`],
     ['저장된 데이터', storageInfo ? fmtBytes(storageInfo.size) : '–'],
-    ['보관 기간', storageInfo ? `지표 ${storageInfo.keepDays}일 · 요청 기록 ${storageInfo.keepTxHours}시간` : '–'],
+    ['보관 기간', storageInfo ? `지표 ${storageInfo.keepDays}일 (5분 평균은 ${storageInfo.keepLongDays}일) · 요청 기록 ${storageInfo.keepTxHours}시간` : '–'],
     ['기록 시작', storageInfo && storageInfo.oldest ? fmtStamp(storageInfo.oldest) : '–'],
   ].map(([k, v]) => `<dt>${k}</dt><dd title="${esc(v)}">${esc(v)}</dd>`).join('');
   const row = (t, cells) => `<tr class="click" data-go="${t.kind}/${esc(t.name)}"><td>${esc(t.name)}</td><td class="fit">${stateCell(t)}</td>${cells}</tr>`;
@@ -1629,6 +1789,34 @@ document.querySelector('[data-page="home"]').addEventListener('mousedown', (e) =
 // ====================================================================
 // URL 모니터링
 // ====================================================================
+// 확인 창. 브라우저 기본 창(confirm·alert)은 앱 안 브라우저나 끼워 넣은 화면에서 뜨지 않고 '취소'로 처리되므로 화면 안에 직접 그린다.
+// askConfirm('지울까요?', { ok: '지우기', danger: true }) → 누르면 true / 취소·Esc·바깥 누름은 false.  tell('안내') → 확인 버튼 하나.
+// opt.input = { label, value, max } 를 주면 글 한 줄을 입력받아 그 글(빈 칸이면 닫히지 않음)을 돌려준다.
+function askConfirm(message, opt = {}) {
+  return new Promise((done) => {
+    const back = document.activeElement;
+    const w = document.createElement('div');
+    w.setAttribute('role', 'dialog'); w.setAttribute('aria-modal', 'true');
+    w.style.cssText = 'position:fixed;inset:0;z-index:9999;display:flex;align-items:center;justify-content:center;background:rgba(0,0,0,.55);padding:16px';
+    w.innerHTML = `<div style="background:var(--surface);color:var(--ink);border:1px solid var(--border, #444);border-radius:10px;max-width:440px;width:100%;padding:18px 18px 14px;box-shadow:0 12px 40px rgba(0,0,0,.5)">
+      ${opt.title ? `<div style="font-weight:700;font-size:15px;margin-bottom:8px">${esc(opt.title)}</div>` : ''}
+      <div style="font-size:13.5px;line-height:1.6;white-space:pre-line">${esc(message)}</div>
+      ${opt.input ? `<label style="display:block;margin-top:12px;font-size:12px;color:var(--ink-2)">${esc(opt.input.label || '')}<input class="inp" data-in maxlength="${Number(opt.input.max) || 40}" value="${esc(opt.input.value || '')}" style="display:block;width:100%;box-sizing:border-box;margin-top:4px"></label>` : ''}
+      <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:16px">${opt.only ? '' : `<button class="btn" data-a="no">${esc(opt.cancel || '취소')}</button>`}<button class="btn primary" data-a="yes"${opt.danger ? ' style="background:#c0392b;border-color:#c0392b;color:#fff"' : ''}>${esc(opt.ok || '확인')}</button></div></div>`;
+    const close = (v) => { document.removeEventListener('keydown', onKey, true); w.remove(); if (back && back.focus) try { back.focus(); } catch {} done(v); };
+    const inp = () => w.querySelector('[data-in]');
+    const yes = () => { if (!opt.input) return close(true); const v = inp().value.trim(); if (!v) return inp().focus(); close(v); };
+    const onKey = (e) => { if (e.key === 'Enter' && e.target === inp() && !e.isComposing) { e.preventDefault(); return yes(); } if (e.key === 'Escape') { e.stopPropagation(); e.preventDefault(); close(false); } else if (e.key === 'Tab') { const bs = [...w.querySelectorAll('input, button')]; const i = bs.indexOf(document.activeElement); e.preventDefault(); bs[(i + (e.shiftKey ? bs.length - 1 : 1)) % bs.length].focus(); } };
+    w.addEventListener('click', (e) => { e.stopPropagation(); const a = e.target.closest('[data-a]'); if (a) (a.dataset.a === 'yes' ? yes() : close(false)); else if (e.target === w) close(false); });
+    w.addEventListener('mousedown', (e) => e.stopPropagation());
+    document.addEventListener('keydown', onKey, true);
+    document.body.appendChild(w);
+    // 되돌릴 수 없는 일은 '취소'에, 그 밖에는 '확인'에 먼저 초점을 둔다
+    if (opt.input) { inp().focus(); inp().select(); } else (w.querySelector(opt.danger && !opt.only ? '[data-a=no]' : '[data-a=yes]')).focus();
+  });
+}
+const tell = (message, opt = {}) => askConfirm(message, { ...opt, only: true });
+
 const postJson = (path, body, method = 'POST') =>
   fetch(path, { method, headers: { 'content-type': 'application/json' }, body: JSON.stringify(body || {}) }).then(async (r) => ({ ok: r.ok, ...(await r.json().catch(() => ({}))) }));
 
@@ -1759,17 +1947,51 @@ async function loadAlertSettings() {
   $('mHost').value = m.host || ''; $('mPort').value = m.port || 587; $('mSecure').value = m.secure || 'starttls';
   $('mUser').value = m.user || ''; $('mFrom').value = m.from || ''; $('mTo').value = m.to || '';
   $('mPass').value = ''; $('mPass').placeholder = m.hasPass ? '저장되어 있음 · 바꿀 때만 입력' : '';
+  const nt = R.notify || { repeat: 0, routes: [] };
+  if (![...$('nRepeat').options].some((o) => Number(o.value) === nt.repeat)) $('nRepeat').add(new Option(`${nt.repeat}분마다`, nt.repeat));
+  $('nRepeat').value = nt.repeat || 0;
+  ROUTES = (nt.routes || []).map((r) => ({ ...r }));
+  renderRoutes();
   $('ruleMsg').textContent = '';
   $('whMsg').innerHTML = sendState(d.webhookLast);
   $('mailMsg').innerHTML = sendState(d.mailLast);
 }
+// 대상별 받는 사람
+let ROUTES = [];
+function routeTargets() {
+  const kinds = ['server', 'net', 'app', 'db', 'web', 'url', 'game'].filter((k) => KIND[k]);
+  const list = [];
+  for (const k of kinds) {
+    const ts = [...D.targets.values()].filter((t) => t.kind === k);
+    if (!ts.length) continue;
+    list.push([`${k}:*`, `${KIND[k]} 전체`]);
+    for (const t of ts) list.push([`${k}:${t.name}`, `${KIND[k]} · ${t.name}`]);
+  }
+  return list;
+}
+function renderRoutes() {
+  const opts = routeTargets();
+  $('nRoutes').innerHTML = ROUTES.length
+    ? ROUTES.map((r, i) => {
+        const known = opts.some(([v]) => v === r.target);
+        return `<div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center" data-route="${i}">
+          <select class="inp" data-rt="target" aria-label="대상">${(known ? opts : [[r.target, r.target + ' (지금 없는 대상)'], ...opts]).map(([v, l]) => `<option value="${esc(v)}" ${v === r.target ? 'selected' : ''}>${esc(l)}</option>`).join('')}</select>
+          <input class="inp" data-rt="to" value="${esc(r.to)}" placeholder="예: dba@example.com (여러 명은 쉼표로)" style="flex:1;min-width:220px" aria-label="받는 주소">
+          <label class="note" title="켜면 이 대상의 알림은 위의 기본 받는 주소로는 가지 않습니다"><input type="checkbox" data-rt="only" ${r.only ? 'checked' : ''}> 이 사람에게만</label>
+          <button class="btn" type="button" data-rt="del" aria-label="이 줄 지우기">✕</button></div>`;
+      }).join('')
+    : '<div class="note">아직 없습니다. 예: "데이터베이스 전체"의 알림을 DBA 에게도 보내기.</div>';
+}
+const readRoutes = () => { for (const row of document.querySelectorAll('#nRoutes [data-route]')) { const r = ROUTES[Number(row.dataset.route)]; if (!r) continue; r.target = row.querySelector('[data-rt=target]').value; r.to = row.querySelector('[data-rt=to]').value.trim(); r.only = row.querySelector('[data-rt=only]').checked; } };
+$('nRouteAdd').addEventListener('click', () => { readRoutes(); const o = routeTargets(); if (!o.length) return tell('먼저 모니터링 대상을 하나 이상 추가해 주세요.'); if (ROUTES.length >= 30) return tell('받는 사람은 30줄까지 정할 수 있습니다.'); ROUTES.push({ target: o[0][0], to: '', only: false }); renderRoutes(); const ins = $('nRoutes').querySelectorAll('[data-rt=to]'); ins[ins.length - 1].focus(); });
+$('nRoutes').addEventListener('click', (e) => { const b = e.target.closest('[data-rt=del]'); if (!b) return; readRoutes(); ROUTES.splice(Number(b.closest('[data-route]').dataset.route), 1); renderRoutes(); });
 const mailForm = () => ({ host: $('mHost').value.trim(), port: Number($('mPort').value) || 587, secure: $('mSecure').value, user: $('mUser').value.trim(), pass: $('mPass').value, from: $('mFrom').value.trim(), to: $('mTo').value.trim() });
 $('ruleScope').addEventListener('change', () => { readRuleRows(); ruleScope = $('ruleScope').value; renderRuleRows(); });
 $('ruleRows').addEventListener('change', (e) => { if (e.target.dataset.own) { readRuleRows(); renderRuleRows(); } });
 $('ruleSave').addEventListener('click', async () => {
   if (!RULES) return;
   readRuleRows();
-  const rules = { ...RULES, webhook: { url: $('whUrl').value.trim(), levels: [...document.querySelectorAll('[data-level]')].filter((c) => c.checked).map((c) => c.dataset.level) }, mail: mailForm() };
+  const rules = { ...RULES, webhook: { url: $('whUrl').value.trim(), levels: [...document.querySelectorAll('[data-level]')].filter((c) => c.checked).map((c) => c.dataset.level) }, mail: mailForm(), notify: { repeat: Number($('nRepeat').value) || 0, routes: (readRoutes(), ROUTES.filter((r) => r.to)) } };
   const r = await postJson('/api/settings', { rules });
   if (r.ok) await loadAlertSettings();
   $('ruleMsg').innerHTML = r.ok ? `<span class="st ok">✓ 저장했습니다 (${fmtTime(Date.now())})</span>` : `<span class="st critical">✕ ${esc(r.error || '저장 실패')}</span>`;
@@ -1790,12 +2012,16 @@ $('mailTest').addEventListener('click', async () => {
 // 대상 목록과 화면 전환
 // ====================================================================
 function renderSide() {
+  if (document.activeElement && document.activeElement.id === 'projSel' && !renderSide.force) return; // 프로젝트를 고르는 중에는 목록을 다시 그리지 않는다 (펼친 칸이 닫히지 않게)
   const now = Date.now();
-  const items = [...D.targets.values()];
-  let html = `<button data-go="home/" aria-current="${cur.kind === 'home'}"><span class="nm">전체 현황</span></button>`;
-  for (const kind of ['server', 'app', 'web', 'url', 'game']) {
+  const items = [...D.targets.values()].filter((t) => !window.PROJECT || (t.project || 'default') === window.PROJECT); // 프로젝트를 골랐으면 그 프로젝트의 대상만
+  const projs = typeof PROJECTS === 'function' ? PROJECTS() : [];
+  // 프로젝트가 둘 이상일 때만 목록 맨 위에 고르는 칸이 나온다
+  const projPick = projs.length > 1 ? `<label class="note" style="display:block;padding:2px 8px 8px">프로젝트<select class="inp" id="projSel" style="width:100%;margin-top:3px"><option value="">전체</option>${projs.map((p) => `<option value="${esc(p.id)}" ${window.PROJECT === p.id ? 'selected' : ''}>${esc(p.name)}</option>`).join('')}</select></label>` : '';
+  let html = projPick + `<button data-go="home/" aria-current="${cur.kind === 'home'}"><span class="nm">전체 현황</span></button><button data-go="boards/" aria-current="${cur.kind === 'boards'}"><span class="nm">내 대시보드</span></button><button data-go="report/" aria-current="${cur.kind === 'report'}"><span class="nm">보고서</span></button>`;
+  for (const kind of ['server', 'net', 'app', 'db', 'web', 'url', 'game']) {
     const list = items.filter((t) => t.kind === kind).sort((a, b) => a.name.localeCompare(b.name));
-    if (!list.length && (kind === 'game' || kind === 'url' || kind === 'web')) continue; // 없는 종류는 자리를 차지하지 않는다
+    if (!list.length && (kind === 'game' || kind === 'url' || kind === 'web' || kind === 'db' || kind === 'net')) continue; // 없는 종류는 자리를 차지하지 않는다
     html += `<h3>${KIND[kind]} ${list.length ? `<span class="note">${list.length}</span>` : ''}</h3>`;
     html += list.length
       ? list.map((t) => {
@@ -1812,6 +2038,9 @@ function renderSide() {
   html += `<button data-go="alerts/" aria-current="${cur.kind === 'alerts'}"><span class="nm">알림 설정</span></button>`;
   html += `<button data-go="add/" aria-current="${cur.kind === 'add'}"><span class="nm">＋ 대상 추가</span></button>`;
   html += `<button data-go="users/" aria-current="${cur.kind === 'users'}"><span class="nm">사용자</span>${ME ? `<span class="tag">${esc(ME.name)}</span>` : ''}</button>`;
+  html += `<button data-go="usage/" aria-current="${cur.kind === 'usage'}"><span class="nm">사용량</span></button>`;
+  if (typeof ME !== 'undefined' && ME && ME.role === 'admin') html += `<button data-go="audit/" aria-current="${cur.kind === 'audit'}"><span class="nm">감사 기록</span></button>`;
+  html += `<button data-go="api/" aria-current="${cur.kind === 'api'}"><span class="nm">API 연동</span></button>`;
   html += `<button data-go="roadmap/" aria-current="${cur.kind === 'roadmap'}"><span class="nm">개발 항목</span></button>`;
   if ($('side').dataset.html !== html) { $('side').dataset.html = html; $('side').innerHTML = html; }
 }
@@ -1823,14 +2052,14 @@ $('side').addEventListener('mousedown', (e) => {
   go(kind, rest.join('/'));
 });
 
-const PAGE_TITLE = { home: '전체 현황', users: '사용자', roadmap: '개발 항목', alerts: '알림 설정', events: '알림 기록', add: '대상 추가', none: '대상 없음' };
+const PAGE_TITLE = { api: 'API 연동', boards: '내 대시보드', report: '보고서', usage: '사용량', audit: '감사 기록', home: '전체 현황', users: '사용자', roadmap: '개발 항목', alerts: '알림 설정', events: '알림 기록', add: '대상 추가', none: '대상 없음' };
 const PAGE_DESC = {
   events: '알림 기준을 넘은 순간(발생)과 정상으로 돌아온 순간(해소)이 시간순으로 남습니다.',
   alerts: '어느 수치를 넘으면 문제로 볼지 정합니다. 여기서 정한 기준이 화면의 정상 · 주의 · 문제 표시에도 그대로 쓰입니다.',
   add: '지켜볼 대상을 추가합니다. 종류를 고르면 그 종류의 설치 방법이 아래에 나옵니다.',
   roadmap: '상용 제품이 제공하는 기능과 지금 만들어진 기능을 나란히 놓고 봅니다.',
 };
-const NEXT = { watch: '감시 목록 보기', err: '에러 원인 보기', tx: '느린 요청 찾기', proc: '어떤 프로그램인지 보기', disk: '디스크 보기', spike: '끊긴 위치 보기', errors: '화면 에러 보기', ajax: '서버 호출 보기', pages: '느린 페이지 보기' };
+const NEXT = { sessions: '세션 · 락 보기', watch: '감시 목록 보기', err: '에러 원인 보기', tx: '느린 요청 찾기', proc: '어떤 프로그램인지 보기', disk: '디스크 보기', spike: '끊긴 위치 보기', errors: '화면 에러 보기', ajax: '서버 호출 보기', pages: '느린 페이지 보기' };
 function renderHead() {
   const t = D.targets.get(`${cur.kind}:${cur.name}`);
   $('title').textContent = PAGE_TITLE[cur.kind] || cur.name;
@@ -1946,7 +2175,7 @@ function showRangePop(on) {
   $('rFrom').max = $('rTo').max = toLocal(now);
   if (storageInfo && storageInfo.oldest) $('rFrom').min = $('rTo').min = toLocal(storageInfo.oldest);
   $('rangeKeep').textContent = storageInfo
-    ? `그래프와 통계는 ${storageInfo.keepDays}일, 요청 한 건 한 건은 ${storageInfo.keepTxHours}시간까지 보관합니다.${storageInfo.oldest ? ` 기록은 ${fmtStamp(storageInfo.oldest)}부터 있습니다.` : ''}`
+    ? `그래프와 통계는 ${storageInfo.keepDays}일, 요청 한 건 한 건은 ${storageInfo.keepTxHours}시간까지 보관합니다. 서버·애플리케이션 그래프는 그 뒤에도 5분 평균으로 ${storageInfo.keepLongDays}일 동안 볼 수 있습니다.${storageInfo.oldest ? ` 기록은 ${fmtStamp(storageInfo.oldest)}부터 있습니다.` : ''}`
     : '';
   $('rangeMsg').textContent = '';
   $('rFrom').focus();
@@ -1977,7 +2206,7 @@ $('rangeApply').addEventListener('click', () => {
   to = Math.min(to, Date.now());
   if (from >= to) return fail('시작이 끝보다 앞서야 합니다');
   if (to - from < 60000) return fail('1분 이상으로 정해 주세요');
-  if (storageInfo && to < Date.now() - storageInfo.keepDays * 86400000) return fail(`${storageInfo.keepDays}일보다 오래된 기록은 지워져서 볼 수 없습니다`);
+  if (storageInfo && to < Date.now() - (storageInfo.keepLongDays || storageInfo.keepDays) * 86400000) return fail(`${storageInfo.keepLongDays || storageInfo.keepDays}일보다 오래된 기록은 지워져서 볼 수 없습니다`);
   FIXED = { from, to };
   RANGE = to - from;
   document.querySelectorAll('button[data-range]').forEach((x) => x.setAttribute('aria-pressed', false));
@@ -2012,7 +2241,7 @@ function redraw() {
 // 처음 열 때: 주소에 적힌 자리, 없으면 첫 애플리케이션 → 첫 서버 → 첫 게임
 function pickInitial() {
   const [kind, name, page] = location.hash.replace(/^#\//, '').split('/').map(decodeURIComponent);
-  if (['events', 'add', 'roadmap', 'alerts', 'users'].includes(kind)) return go(kind, '');
+  if (['events', 'add', 'roadmap', 'alerts', 'users', 'usage', 'audit', 'boards', 'report', 'api'].includes(kind)) return go(kind, '');
   if (MENUS[kind] && D.targets.has(`${kind}:${name}`)) return go(kind, name, page);
   go('home', '');
 }
@@ -2064,7 +2293,39 @@ async function loadMe() {
   $('meBox').hidden = false;
   $('meName').textContent = `${ME.name} · ${ROLE[ME.role]}`;
   document.body.classList.toggle('viewer', !isAdmin());
+  // 일부 대상만 보는 계정에는 전체를 합친 화면의 메뉴를 숨긴다
+  if (ME.scope && ME.scope.length) for (const g of ['report/', 'usage/', 'audit/', 'api/']) { const b = document.querySelector(`[data-go="${g}"]`); if (b) b.hidden = true; }
   renderSide();
+}
+// ---------- 계정별로 볼 수 있는 대상 고르기 ----------
+let USERS = [];
+const scopeLabel = (s) => { const i = s.indexOf(':'); const k = s.slice(0, i), n = s.slice(i + 1); if (k === 'project') { const p = (typeof PROJECTS === 'function' ? PROJECTS() : []).find((x) => x.id === n); return `프로젝트 ${p ? p.name : n}`; } return n === '*' ? `${KIND[k] || k} 전체` : n; };
+function scopeEditor(u) {
+  const have = new Set(u.scope || []);
+  const groups = {};
+  for (const t of D.targets.values()) (groups[t.kind] = groups[t.kind] || []).push(t.name);
+  for (const s of have) { const i = s.indexOf(':'); const k = s.slice(0, i), n = s.slice(i + 1); if (n !== '*' && !(groups[k] || []).includes(n)) (groups[k] = groups[k] || []).push(n); }
+  const kinds = Object.keys(KIND).filter((k) => groups[k] && groups[k].length);
+  const box = document.createElement('div');
+  box.className = 'panel';
+  box.id = 'scopeEd';
+  box.style.marginTop = '10px';
+  const projs = typeof PROJECTS === 'function' ? PROJECTS() : [];
+  box.innerHTML = `<h2>${esc(u.name)} 계정이 볼 수 있는 대상 <span class="note">아무것도 고르지 않으면 전체를 봅니다. "전체"를 고르면 나중에 추가되는 대상도 포함됩니다.</span></h2>` +
+    (projs.length > 1 ? `<div style="margin:8px 0"><b>프로젝트 단위로</b><div style="display:flex;flex-wrap:wrap;gap:4px 14px;margin:4px 0 0 22px">${projs.map((p) => `<label><input type="checkbox" data-sc="project:${esc(p.id)}" ${have.has('project:' + p.id) ? 'checked' : ''}> ${esc(p.name)} 의 모든 대상</label>`).join('')}</div></div>` : '') +
+    (kinds.length ? kinds.map((k) => `<div style="margin:8px 0"><label style="font-weight:600"><input type="checkbox" data-sc="${k}:*" ${have.has(k + ':*') ? 'checked' : ''}> ${esc(KIND[k])} 전체</label><div style="display:flex;flex-wrap:wrap;gap:4px 14px;margin:4px 0 0 22px">${groups[k].sort().map((n) => `<label><input type="checkbox" data-sc="${esc(k + ':' + n)}" ${have.has(k + ':' + n) ? 'checked' : ''}> ${esc(n)}</label>`).join('')}</div></div>`).join('') : '<div class="empty">아직 대상이 없습니다.</div>') +
+    '<div style="margin-top:10px;display:flex;gap:8px;align-items:center"><button class="btn primary" type="button" data-scsave>저장</button><button class="btn" type="button" data-sccancel>취소</button><span class="note scSum"></span></div>';
+  const sum = () => { const n = box.querySelectorAll('[data-sc]:checked').length; box.querySelector('.scSum').textContent = n ? `고른 ${n}곳만 봅니다. 보고서 · 사용량처럼 전체를 합친 화면은 열리지 않습니다.` : '전체를 봅니다.'; };
+  box.addEventListener('change', sum);
+  box.addEventListener('click', async (e) => {
+    if (e.target.closest('[data-sccancel]')) return box.remove();
+    if (!e.target.closest('[data-scsave]')) return;
+    const r = await postJson(`/api/users/${encodeURIComponent(u.name)}/scope`, { scope: [...box.querySelectorAll('[data-sc]:checked')].map((x) => x.dataset.sc) });
+    say('userMsg', r.ok, r.ok ? `${u.name} 계정이 볼 수 있는 대상을 바꿨습니다. 그 계정이 화면을 새로 고치면 적용됩니다.` : r.error || '바꾸지 못했습니다');
+    if (r.ok) { box.remove(); loadUsers(); }
+  });
+  sum();
+  return box;
 }
 async function loadUsers() {
   $('userAddPanel').hidden = !isAdmin();
@@ -2073,8 +2334,9 @@ async function loadUsers() {
     return;
   }
   const list = await fetch('/api/users').then((r) => (r.ok ? r.json() : [])).catch(() => []);
-  $('userList').innerHTML = `<table><thead><tr><th>이름</th><th>권한</th><th>만든 날</th><th class="fit"></th></tr></thead><tbody>${list
-    .map((u) => `<tr><td><b>${esc(u.name)}</b>${u.name === ME.name ? ' <span class="note">(나)</span>' : ''}</td><td>${ROLE[u.role]}</td><td>${new Date(u.created).toLocaleDateString('ko-KR')}</td><td class="fit">${u.name === ME.name ? '' : `<button class="btn" type="button" data-deluser="${esc(u.name)}">삭제</button>`}</td></tr>`)
+  USERS = list;
+  $('userList').innerHTML = `<table><thead><tr><th>이름</th><th>권한</th><th>볼 수 있는 대상</th><th>만든 날</th><th class="fit"></th></tr></thead><tbody>${list
+    .map((u) => `<tr><td><b>${esc(u.name)}</b>${u.name === ME.name ? ' <span class="note">(나)</span>' : ''}</td><td>${ROLE[u.role]}</td><td>${u.role === 'admin' ? '<span class="note">전체 (관리자)</span>' : `${u.scope && u.scope.length ? `<b>${u.scope.length}곳만</b> <span class="note" title="${esc(u.scope.join(', '))}">${esc(u.scope.slice(0, 3).map(scopeLabel).join(', '))}${u.scope.length > 3 ? ' …' : ''}</span>` : '전체'} <button class="chip" type="button" data-scope="${esc(u.name)}">바꾸기</button>`}</td><td>${new Date(u.created).toLocaleDateString('ko-KR')}</td><td class="fit">${u.name === ME.name ? '' : `<button class="btn" type="button" data-deluser="${esc(u.name)}">삭제</button>`}</td></tr>`)
     .join('')}</tbody></table>`;
 }
 $('meName').addEventListener('click', () => go('users', ''));
@@ -2085,8 +2347,10 @@ $('userAdd').addEventListener('click', async () => {
   if (r.ok) { $('uNewName').value = ''; $('uNewPw').value = ''; loadUsers(); }
 });
 $('userList').addEventListener('click', async (e) => {
+  const sb = e.target.closest('[data-scope]');
+  if (sb) { const old = $('scopeEd'); if (old) old.remove(); const u = USERS.find((x) => x.name === sb.dataset.scope); if (u) $('userListPanel').after(scopeEditor(u)); return; }
   const b = e.target.closest('[data-deluser]');
-  if (!b || !confirm(`${b.dataset.deluser} 계정을 삭제할까요? 이 계정의 로그인은 바로 끊깁니다.`)) return;
+  if (!b || !(await askConfirm(`${b.dataset.deluser} 계정을 삭제할까요?\n이 계정의 로그인은 바로 끊깁니다.`, { title: '계정 삭제', ok: '삭제', danger: true }))) return;
   const r = await postJson('/api/users/' + encodeURIComponent(b.dataset.deluser), {}, 'DELETE');
   say('userMsg', r.ok, r.ok ? '삭제했습니다' : r.error || '삭제하지 못했습니다');
   loadUsers();
@@ -2110,7 +2374,7 @@ function connect() {
   es.onerror = () => setConn(false);
   on('init', (d) => {
     D.targets = new Map(d.targets.map((t) => [`${t.kind}:${t.name}`, t]));
-    D.servers = d.servers; D.apps = d.apps; D.games = d.games; D.urls = d.urls || {}; D.webs = d.webs || {}; D.events = d.events;
+    D.servers = d.servers; D.apps = d.apps; D.games = d.games; D.urls = d.urls || {}; D.webs = d.webs || {}; D.dbs = d.dbs || {}; D.nets = d.nets || {}; D.events = d.events;
     pickInitial();
   });
   on('target', (t) => seen(t.kind, t.name, t));
@@ -2133,8 +2397,10 @@ function connect() {
   });
   on('url', (c) => { seen('url', c.agent); const u = bucket('url', c.agent); u.url = c.url; u.interval = c.interval; u.checks.push(c); if (isCur('url', c.agent)) renderUrl(); });
   on('web', (d) => { seen('web', d.agent); bucket('web', d.agent).stats.push(d); });
+  on('net', (d) => { seen('net', d.agent, { host: d.host }); const b = bucket('net', d.agent); b.last = d; b.samples.push(d); if (b.samples.length > 120) b.samples.shift(); });
+  on('db', (d) => { seen('db', d.agent, { engine: d.engine }); const b = bucket('db', d.agent); b.last = d; b.samples.push(d); if (b.samples.length > 120) b.samples.shift(); });
   on('target-gone', (t) => { D.targets.delete(`${t.kind}:${t.name}`); delete D[STORE[t.kind]][t.name]; if (isCur(t.kind, t.name)) go('home', ''); else renderSide(); });
-  on('event', (e) => { D.events.push(e); renderEvents(); });
+  on('event', (e) => { D.events.push(e); renderEvents(); if (window.watchingNotify) window.watchingNotify(e); });
 }
 
 setInterval(() => {

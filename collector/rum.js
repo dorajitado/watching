@@ -37,7 +37,7 @@ const MAX_REPLAY_CHUNK = 1.5 * 1024 * 1024; // 화면 다시 보기: 한 번에 
 const MAX_REPLAY_SESSION = 12 * 1024 * 1024; // 방문 한 건의 녹화 크기
 const MAX_REPLAY_PER_MIN = 30 * 1024 * 1024; // 주소(IP) 하나가 1분에 보낼 수 있는 녹화 크기
 
-module.exports = function createRum({ storage, key, touch, broadcast, setAlert, ruleOf, held, sm, originList = () => [] }) {
+module.exports = function createRum({ storage, key, touch, broadcast, setAlert, ruleOf, held, sm, originList = () => [], usage = () => {} }) {
   // ---------- 브라우저 키를 쓸 수 있는 사이트 주소 ----------
   // 브라우저 키는 페이지 소스에 보이는 공개 키라서, 허용 목록을 두면 다른 사이트가 그 키로 보내는 것을 막을 수 있다.
   // (브라우저가 붙여 주는 Origin 을 본다. 브라우저가 아닌 프로그램은 이 값을 꾸밀 수 있으므로 완전한 차단은 아니다)
@@ -169,7 +169,7 @@ module.exports = function createRum({ storage, key, touch, broadcast, setAlert, 
         const body = JSON.parse(Buffer.concat(chunks).toString());
         const count = Array.isArray(body.events) ? Math.min(200, body.events.length) : 0;
         if (!count || !allow(req.socket.remoteAddress, count)) { res.writeHead(count ? 429 : 204, cors).end(); return; }
-        if (ingest(app, body)) touch('web', app);
+        if (ingest(app, body)) { touch('web', app); usage('web', app, chunks.reduce((a, c) => a + c.length, 0)); }
         res.writeHead(204, cors).end();
       } catch {
         res.writeHead(400, cors).end();

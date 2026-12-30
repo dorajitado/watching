@@ -17,7 +17,16 @@ http
   .listen(8081);
 
 const API = 'http://127.0.0.1:8080';
-const hit = (method, path) => fetch(API + path, { method }).then((r) => r.arrayBuffer()).catch(() => {});
+// 웹 서버의 접속 로그처럼 파일에도 한 줄씩 남긴다 (서버 에이전트가 이 파일을 읽어 수집 서버로 보낸다)
+const fs = require('node:fs');
+try { fs.mkdirSync('/var/log/shop', { recursive: true }); } catch {}
+const access = (line) => fs.appendFile('/var/log/shop/access.log', line + '\n', () => {});
+const hit = (method, path) => {
+  const t0 = Date.now();
+  return fetch(API + path, { method })
+    .then((r) => { access(`${new Date().toISOString()} ${r.status >= 500 ? 'ERROR' : r.status >= 400 ? 'WARN' : 'INFO'} ${method} ${path} ${r.status} ${Date.now() - t0}ms`); return r.arrayBuffer(); })
+    .catch((e) => access(`${new Date().toISOString()} ERROR ${method} ${path} 연결 실패: ${e.message}`));
+};
 
 function one() {
   const r = Math.random();

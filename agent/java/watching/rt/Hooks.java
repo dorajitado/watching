@@ -1,0 +1,693 @@
+// 계측한 코드(서블릿 · JDBC 드라이버 · JDK HTTP 서버/클라이언트)가 부르는 곳.
+//
+// 이 클래스는 부트스트랩 클래스 경로에 올라간다. 그래야 어떤 클래스 로더에서 읽힌 코드든 여기를 부를 수 있다.
+// 부트스트랩에서는 java.sql · java.net.http · 서블릿 API 가 보이지 않으므로 그쪽 객체는 Object 로 받고
+// 공개 인터페이스의 메서드를 찾아 부른다(한 번 찾은 것은 기억해 둔다).
+//
+// 지키는 것
+//   - 여기서 난 예외는 절대 애플리케이션으로 나가지 않는다 (모든 진입점이 Throwable 을 삼킨다)
+//   - 요청 하나의 기록은 그 요청을 처리하는 스레드에만 붙는다 (ThreadLocal)
+//   - 끝난 요청은 크기가 정해진 큐에 넣고, 가득 차면 버리고 센다. 네트워크 전송은 에이전트 스레드가 따로 한다
+package watching.rt;
+
+import java.lang.ref.ReferenceQueue;
+import java.lang.ref.WeakReference;
+import java.lang.reflect.Method;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Map;
+import java.util.concurrent.ArrayBlockingQueue;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ThreadLocalRandom;
+import java.util.concurrent.atomic.AtomicLong;
+
+public final class Hooks {
+  private Hooks() { }
+
+  // 계측 종류 (WatchingWeaver 가 끼워 넣는 코드의 첫 번째 인자)
+  public static final int SQL = 1, SERVLET = 2, EXCHANGE = 3, URLCONN = 4, HTTPCLIENT = 5;
+
+  public static volatile boolean on = false; // 에이전트가 준비를 마치면 켠다
+  public static volatile boolean sqlRaw = false; // WATCHING_SQL_RAW=1: SQL 원문도 함께 기록
+
+  static final int MAX_STEPS = 500; // 요청 하나에 남기는 구간 수 (수집 서버도 500개까지만 받는다)
+  static final int MAX_QUEUE = 10000; // 아직 보내지 않은 요청 기록
+  static final ArrayBlockingQueue<Tx> DONE = new ArrayBlockingQueue<Tx>(MAX_QUEUE);
+  static final ConcurrentHashMap<Tx, Boolean> ACTIVE = new ConcurrentHashMap<Tx, Boolean>();
+  static final AtomicLong DROPPED = new AtomicLong();
+  static final Object NESTED_SQL = new Object(), NESTED_API = new Object();
+
+  static final class State {
+    Tx tx; // 이 스레드가 처리 중인 요청
+    int sqlDepth, apiDepth; // 드라이버가 안에서 자기 메서드를 다시 부를 때 두 번 세지 않으려고
+    boolean busy; // 훅 안에서 부른 코드가 다시 훅으로 들어오는 것을 막는다
+  }
+
+  static final class Tx {
+    String id, service, trace, parent, rum, error;
+    long start, t0, end;
+    long elapsed, sqlNs, apiNs;
+    int sqlCount, more;
+    final ArrayList<Step> steps = new ArrayList<Step>(8);
+    volatile Step current;
+    Object resp; // 끝날 때 상태 코드를 읽을 객체
+    int kind;
+  }
+
+  static final class Step {
+    String t, name, target, err, stack, raw;
+    long off, el, t0, rows = -1;
+    int status;
+    Step outer;
+    Object self;
+  }
+
+  static final ThreadLocal<State> TL = new ThreadLocal<State>() {
+    @Override protected State initialValue() { return new State(); }
+  };
+
+  // =====================================================================
+  // 계측한 코드가 부르는 세 가지
+  // =====================================================================
+
+  // 메서드에 들어갈 때. 돌려준 값은 나올 때 exit 에 그대로 넘어온다 (null 이면 기록하지 않는 호출)
+  public static Object enter(int kind, Object self, Object a0, Object a1) {
+    if (!on) return null;
+    try {
+      State s = TL.get();
+      if (s.busy) return null;
+      s.busy = true;
+      try {
+        switch (kind) {
+          case SQL: return sqlEnter(s, self, a0);
+          case SERVLET: return s.tx != null ? null : txEnter(s, kind, servletInfo(a0), a1);
+          case EXCHANGE: return s.tx != null ? null : txEnter(s, kind, exchangeInfo(a0), a0);
+          case URLCONN: return urlEnter(s, self);
+          case HTTPCLIENT: return clientEnter(s, a0);
+          default: return null;
+        }
+      } finally {
+        s.busy = false;
+      }
+    } catch (Throwable e) {
+      return null;
+    }
+  }
+
+  // 메서드에서 나올 때. result: 돌려준 객체(없으면 null), t: 던져진 예외(없으면 null), n: 정수 결과(없으면 -1)
+  public static void exit(Object ctx, Object result, Throwable t, long n) {
+    if (ctx == null) return;
+    try {
+      State s = TL.get();
+      if (ctx == NESTED_SQL) { if (s.sqlDepth > 0) s.sqlDepth--; return; }
+      if (ctx == NESTED_API) { if (s.apiDepth > 0) s.apiDepth--; return; }
+      boolean was = s.busy;
+      s.busy = true;
+      try {
+        if (ctx instanceof Step) stepExit(s, (Step) ctx, result, t, n);
+        else if (ctx instanceof Tx) txExit(s, (Tx) ctx, t);
+      } finally {
+        s.busy = was;
+      }
+    } catch (Throwable e) {
+      // 기록에 실패해도 애플리케이션은 그대로 간다
+    }
+  }
+
+  // Connection.prepareStatement(sql) 이 돌려준 문장 객체에 SQL 을 적어 둔다 (실행할 때는 SQL 이 인자로 오지 않으므로)
+  public static void prepared(Object stmt, String sql) {
+    if (!on || stmt == null || sql == null) return;
+    try { PREPARED.put(stmt, sql); } catch (Throwable e) { }
+  }
+
+  // =====================================================================
+  // 요청 (트랜잭션)
+  // =====================================================================
+
+  // info: { 메서드, 경로, traceparent 헤더, x-watching-rum 헤더 }
+  static Object txEnter(State s, int kind, String[] info, Object resp) {
+    if (info == null) return null;
+    Tx tx = new Tx();
+    tx.kind = kind;
+    tx.id = hex(ThreadLocalRandom.current().nextLong() & 0xffffffffffffL, 12);
+    tx.service = (info[0] == null ? "?" : info[0]) + " " + route(info[1]);
+    tx.resp = resp;
+    String tp = info[2];
+    // 호출한 쪽 서비스가 실어 보낸 추적 번호(W3C traceparent): 00-<32자리>-<16자리>-..
+    if (tp != null) {
+      tp = tp.trim().toLowerCase();
+      if (tp.length() >= 53 && tp.startsWith("00-") && tp.charAt(35) == '-' && tp.charAt(52) == '-' && isHex(tp, 3, 35) && isHex(tp, 36, 52)) {
+        tx.trace = tp.substring(3, 35);
+        tx.parent = tp.substring(36, 52);
+      }
+    }
+    if (info[3] != null && !info[3].isEmpty()) tx.rum = cut(info[3], 32);
+    tx.start = System.currentTimeMillis();
+    tx.t0 = System.nanoTime();
+    s.sqlDepth = 0;
+    s.apiDepth = 0;
+    s.tx = tx;
+    ACTIVE.put(tx, Boolean.TRUE);
+    return tx;
+  }
+
+  static void txExit(State s, Tx tx, Throwable t) {
+    long ns = System.nanoTime() - tx.t0;
+    if (s.tx == tx) s.tx = null;
+    s.sqlDepth = 0;
+    s.apiDepth = 0;
+    ACTIVE.remove(tx);
+    tx.elapsed = Math.round(ns / 1e6);
+    tx.end = tx.start + tx.elapsed;
+    tx.current = null;
+    int status = 0;
+    try {
+      if (tx.kind == SERVLET) status = servletStatus(tx.resp);
+      else if (tx.kind == EXCHANGE) status = exchangeStatus(tx.resp);
+    } catch (Throwable e) { }
+    tx.resp = null;
+    if (t != null) {
+      tx.error = message(t);
+    } else if (status >= 500) {
+      // 응답이 5xx 이면 에러로 적고, 원인이 된 구간의 메시지를 함께 남긴다 (Node.js 에이전트와 같은 모양)
+      String cause = null;
+      for (int i = tx.steps.size() - 1; i >= 0 && cause == null; i--) cause = tx.steps.get(i).err;
+      tx.error = "HTTP " + status + (cause == null ? "" : " · " + cause);
+    }
+    if (!DONE.offer(tx)) DROPPED.incrementAndGet(); // 큐가 가득 차면 기다리지 않고 버린다
+  }
+
+  static Step begin(State s, Tx tx, String type, String name, String target) {
+    Step st = new Step();
+    st.t = type;
+    st.name = name;
+    st.target = target;
+    st.outer = tx.current;
+    if (tx.steps.size() < MAX_STEPS) tx.steps.add(st); else tx.more++;
+    tx.current = st;
+    long now = System.nanoTime();
+    st.off = Math.round((now - tx.t0) / 1e6);
+    st.t0 = now;
+    return st;
+  }
+
+  static void stepExit(State s, Step st, Object result, Throwable t, long n) {
+    long ns = System.nanoTime() - st.t0;
+    boolean sql = "sql".equals(st.t);
+    if (sql) s.sqlDepth = 0; else s.apiDepth = 0;
+    st.el = Math.round(ns / 1e6);
+    Tx tx = s.tx;
+    if (tx != null) {
+      if (sql) { tx.sqlNs += ns; tx.sqlCount++; } else tx.apiNs += ns;
+      tx.current = st.outer;
+    }
+    st.outer = null;
+    Object self = st.self;
+    st.self = null;
+    if (t != null) {
+      st.err = message(t);
+      st.stack = stack(t);
+      return;
+    }
+    if (sql) {
+      if (n >= 0) st.rows = n; // executeUpdate 가 돌려준 행 수
+      else if (result instanceof int[]) { long sum = 0; for (int v : (int[]) result) if (v > 0) sum += v; st.rows = sum; } // executeBatch
+      else if (result instanceof long[]) { long sum = 0; for (long v : (long[]) result) if (v > 0) sum += v; st.rows = sum; }
+      return;
+    }
+    int code = 0;
+    try {
+      if (self instanceof java.net.HttpURLConnection) code = ((java.net.HttpURLConnection) self).getResponseCode(); // 이미 받은 값을 돌려준다
+      else if (result != null) code = clientStatus(result);
+    } catch (Throwable e) { }
+    if (code > 0) st.status = code;
+    if (code >= 500) st.err = "HTTP " + code;
+  }
+
+  // =====================================================================
+  // SQL (JDBC)
+  // =====================================================================
+
+  static final WeakMap PREPARED = new WeakMap(); // 문장 객체 → SQL
+  static final WeakMap TARGETS = new WeakMap(); // 커넥션 객체 → "db이름@호스트"
+  static final ConcurrentHashMap<String, String> SHAPES = new ConcurrentHashMap<String, String>();
+
+  static Object sqlEnter(State s, Object self, Object a0) {
+    Tx tx = s.tx;
+    if (tx == null) return null; // 요청 밖에서 도는 SQL 은 기록하지 않는다
+    if (s.sqlDepth > 0) { s.sqlDepth++; return NESTED_SQL; }
+    String sql = a0 instanceof String ? (String) a0 : (String) PREPARED.get(self);
+    String target = target(self);
+    Step st = begin(s, tx, "sql", sql == null ? "(SQL 문장을 알 수 없음)" : shape(sql), target);
+    if (sqlRaw && sql != null) st.raw = cut(sql, 8000);
+    s.sqlDepth = 1;
+    return st;
+  }
+
+  static volatile Method mGetConnection, mGetMetaData, mGetURL;
+
+  // 문장 객체 → 커넥션 → 접속 주소에서 "db이름@호스트" 를 얻는다. 커넥션마다 한 번만 계산한다.
+  static String target(Object stmt) {
+    try {
+      if (mGetConnection == null) {
+        ClassLoader pl = ClassLoader.getPlatformClassLoader();
+        mGetMetaData = Class.forName("java.sql.Connection", false, pl).getMethod("getMetaData");
+        mGetURL = Class.forName("java.sql.DatabaseMetaData", false, pl).getMethod("getURL");
+        mGetConnection = Class.forName("java.sql.Statement", false, pl).getMethod("getConnection");
+      }
+      Object conn = mGetConnection.invoke(stmt);
+      if (conn == null) return "db";
+      Object tg = TARGETS.get(conn);
+      if (tg != null) return (String) tg;
+      String name = "db";
+      try { name = targetOfUrl((String) mGetURL.invoke(mGetMetaData.invoke(conn))); } catch (Throwable e) { }
+      TARGETS.put(conn, name);
+      return name;
+    } catch (Throwable e) {
+      return "db";
+    }
+  }
+
+  // jdbc:postgresql://db:5432/shop?ssl=..  →  shop@db
+  public static String targetOfUrl(String url) {
+    if (url == null) return "db";
+    String u = url.startsWith("jdbc:") ? url.substring(5) : url;
+    int colon = u.indexOf(':');
+    String kind = colon > 0 ? u.substring(0, colon) : "db";
+    String host = null, db = null;
+    int sl = u.indexOf("//");
+    if (sl >= 0) {
+      String rest = u.substring(sl + 2);
+      int end = rest.length();
+      for (int i = 0; i < rest.length(); i++) { char c = rest.charAt(i); if (c == '/' || c == '?' || c == ';') { end = i; break; } }
+      host = rest.substring(0, end);
+      int at = host.lastIndexOf('@'); // user:pass@host 형태면 계정 부분은 버린다
+      if (at >= 0) host = host.substring(at + 1);
+      int comma = host.indexOf(',');
+      if (comma > 0) host = host.substring(0, comma);
+      if (!host.startsWith("[")) { int p = host.lastIndexOf(':'); if (p > 0) host = host.substring(0, p); }
+      if (end < rest.length() && rest.charAt(end) == '/') {
+        String d = rest.substring(end + 1);
+        int e2 = d.length();
+        for (int i = 0; i < d.length(); i++) { char c = d.charAt(i); if (c == '?' || c == ';' || c == '/') { e2 = i; break; } }
+        db = d.substring(0, e2);
+      }
+    }
+    String low = u.toLowerCase();
+    int dn = low.indexOf("databasename="); // SQL Server: jdbc:sqlserver://host:1433;databaseName=shop
+    if (dn >= 0) {
+      String d = u.substring(dn + 13);
+      int e2 = d.length();
+      for (int i = 0; i < d.length(); i++) { char c = d.charAt(i); if (c == ';' || c == '&') { e2 = i; break; } }
+      db = d.substring(0, e2);
+    }
+    if (host == null || host.isEmpty()) return cut(db == null || db.isEmpty() ? kind : kind + ":" + db, 100);
+    return cut((db == null || db.isEmpty() ? kind : db) + "@" + host, 100);
+  }
+
+  // 값은 보내지 않는다: 문자열 · 숫자 상수는 ? 로 바꾸고 문장 모양만 남긴다 (Node.js 에이전트와 같은 규칙)
+  public static String shape(String sql) {
+    boolean small = sql.length() <= 4000;
+    if (small) { String hit = SHAPES.get(sql); if (hit != null) return hit; }
+    int n = sql.length();
+    StringBuilder o = new StringBuilder(Math.min(n, 4096));
+    boolean space = false;
+    for (int i = 0; i < n && o.length() < 4000; i++) {
+      char c = sql.charAt(i);
+      if (c == '\'') {
+        int j = i + 1;
+        while (j < n) {
+          if (sql.charAt(j) == '\'') { if (j + 1 < n && sql.charAt(j + 1) == '\'') j += 2; else break; }
+          else j++;
+        }
+        if (j >= n) { o.append(c); continue; } // 닫히지 않은 따옴표는 그대로 둔다
+        if (space && o.length() > 0) o.append(' ');
+        space = false;
+        o.append('?');
+        i = j;
+      } else if (c >= '0' && c <= '9' && !(i > 0 && (word(sql.charAt(i - 1)) || sql.charAt(i - 1) == '$'))) {
+        int j = i;
+        while (j < n && digit(sql.charAt(j))) j++;
+        if (j + 1 < n && sql.charAt(j) == '.' && digit(sql.charAt(j + 1))) { j++; while (j < n && digit(sql.charAt(j))) j++; }
+        if (space && o.length() > 0) o.append(' ');
+        space = false;
+        if (j < n && word(sql.charAt(j))) o.append(sql, i, j); else o.append('?');
+        i = j - 1;
+      } else if (c == ' ' || c == '\n' || c == '\r' || c == '\t' || c == '\f') {
+        space = true;
+      } else {
+        if (space && o.length() > 0) o.append(' ');
+        space = false;
+        o.append(c);
+      }
+    }
+    String out = o.toString();
+    if (small && SHAPES.size() < 2000) SHAPES.put(sql, out);
+    return out;
+  }
+
+  static boolean digit(char c) { return c >= '0' && c <= '9'; }
+  static boolean word(char c) { return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_'; }
+
+  // =====================================================================
+  // 들어오는 HTTP: 서블릿 / JDK 내장 서버
+  // =====================================================================
+
+  // 요청 객체의 클래스 → { getMethod, getRequestURI, getHeader }
+  static final ClassValue<Method[]> SERVLET_REQ = new ClassValue<Method[]>() {
+    @Override protected Method[] computeValue(Class<?> c) {
+      try {
+        Class<?> i = iface(c, ".servlet.http.HttpServletRequest");
+        return i == null ? new Method[0] : new Method[] { i.getMethod("getMethod"), i.getMethod("getRequestURI"), i.getMethod("getHeader", String.class) };
+      } catch (Throwable e) { return new Method[0]; }
+    }
+  };
+  // 응답 객체의 클래스 → { getStatus } (서블릿 3.0 이상에만 있다)
+  static final ClassValue<Method[]> SERVLET_RESP = new ClassValue<Method[]>() {
+    @Override protected Method[] computeValue(Class<?> c) {
+      try {
+        Class<?> i = iface(c, ".servlet.http.HttpServletResponse");
+        return i == null ? new Method[0] : new Method[] { i.getMethod("getStatus") };
+      } catch (Throwable e) { return new Method[0]; }
+    }
+  };
+
+  // 클래스가 구현한 인터페이스 가운데 이름이 suffix 로 끝나는 것 (javax 와 jakarta 를 함께 다루려고 끝부분만 본다)
+  static Class<?> iface(Class<?> c, String suffix) {
+    for (Class<?> k = c; k != null; k = k.getSuperclass()) {
+      if (k.isInterface() && k.getName().endsWith(suffix)) return k;
+      for (Class<?> i : k.getInterfaces()) {
+        Class<?> r = iface(i, suffix);
+        if (r != null) return r;
+      }
+    }
+    return null;
+  }
+
+  static String[] servletInfo(Object req) throws Exception {
+    if (req == null) return null;
+    Method[] m = SERVLET_REQ.get(req.getClass());
+    if (m.length == 0) return null;
+    return new String[] { (String) m[0].invoke(req), (String) m[1].invoke(req), (String) m[2].invoke(req, "traceparent"), (String) m[2].invoke(req, "x-watching-rum") };
+  }
+
+  static int servletStatus(Object resp) throws Exception {
+    if (resp == null) return 0;
+    Method[] m = SERVLET_RESP.get(resp.getClass());
+    return m.length == 0 ? 0 : ((Number) m[0].invoke(resp)).intValue();
+  }
+
+  static volatile Method[] mExchange; // com.sun.net.httpserver.HttpExchange 의 { getRequestMethod, getRequestURI, getRequestHeaders, getResponseCode }
+
+  static Method[] exchangeMethods(Object ex) throws Exception {
+    Method[] m = mExchange;
+    if (m != null) return m;
+    Class<?> c = ex.getClass();
+    while (c != null && !c.getName().equals("com.sun.net.httpserver.HttpExchange")) c = c.getSuperclass();
+    if (c == null) return null;
+    m = new Method[] { c.getMethod("getRequestMethod"), c.getMethod("getRequestURI"), c.getMethod("getRequestHeaders"), c.getMethod("getResponseCode") };
+    mExchange = m;
+    return m;
+  }
+
+  static String[] exchangeInfo(Object ex) throws Exception {
+    if (ex == null) return null;
+    Method[] m = exchangeMethods(ex);
+    if (m == null) return null;
+    java.net.URI uri = (java.net.URI) m[1].invoke(ex);
+    Object h = m[2].invoke(ex);
+    return new String[] { (String) m[0].invoke(ex), uri == null ? "/" : uri.getRawPath(), header(h, "Traceparent"), header(h, "X-watching-rum") };
+  }
+
+  static String header(Object headers, String name) {
+    if (!(headers instanceof Map)) return null;
+    Object v = ((Map<?, ?>) headers).get(name);
+    if (v instanceof List && !((List<?>) v).isEmpty()) { Object f = ((List<?>) v).get(0); return f == null ? null : f.toString(); }
+    return null;
+  }
+
+  static int exchangeStatus(Object ex) throws Exception {
+    Method[] m = ex == null ? null : exchangeMethods(ex);
+    return m == null ? 0 : ((Number) m[3].invoke(ex)).intValue();
+  }
+
+  // /products/17 과 /products/18 을 같은 서비스로 묶기 위해 숫자 · 긴 16진수 구간은 :id 로 바꾼다
+  public static String route(String path) {
+    if (path == null || path.isEmpty()) return "/";
+    int q = path.indexOf('?');
+    if (q >= 0) path = path.substring(0, q);
+    int n = path.length();
+    StringBuilder o = new StringBuilder(n);
+    int from = 0;
+    while (from <= n) {
+      int to = path.indexOf('/', from);
+      if (to < 0) to = n;
+      if (from > 0) o.append('/');
+      if (idLike(path, from, to)) o.append(":id"); else o.append(path, from, to);
+      from = to + 1;
+    }
+    return cut(o.toString(), 300);
+  }
+
+  static boolean idLike(String s, int from, int to) {
+    int len = to - from;
+    if (len == 0) return false;
+    boolean digits = true, hexDash = len >= 24;
+    for (int i = from; i < to && (digits || hexDash); i++) {
+      char c = s.charAt(i);
+      if (!digit(c)) digits = false;
+      if (!(digit(c) || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F') || c == '-')) hexDash = false;
+    }
+    return digits || hexDash;
+  }
+
+  // =====================================================================
+  // 나가는 HTTP: HttpURLConnection / java.net.http.HttpClient
+  // =====================================================================
+
+  static final WeakMap CALLED = new WeakMap(); // 이미 기록한 HttpURLConnection (getInputStream 은 여러 번 불린다)
+
+  static Object urlEnter(State s, Object self) {
+    Tx tx = s.tx;
+    if (tx == null || !(self instanceof java.net.HttpURLConnection)) return null;
+    if (s.apiDepth > 0) { s.apiDepth++; return NESTED_API; }
+    if (CALLED.get(self) != null) return null;
+    CALLED.put(self, Boolean.TRUE);
+    java.net.HttpURLConnection c = (java.net.HttpURLConnection) self;
+    java.net.URL u = c.getURL();
+    Step st = begin(s, tx, "api", c.getRequestMethod() + " " + route(u.getPath()), hostOf(u.getHost(), u.getPort(), u.getProtocol()));
+    st.self = self;
+    s.apiDepth = 1;
+    return st;
+  }
+
+  static volatile Method mReqUri, mReqMethod, mRespStatus;
+
+  static Object clientEnter(State s, Object req) throws Exception {
+    Tx tx = s.tx;
+    if (tx == null || req == null) return null;
+    if (s.apiDepth > 0) { s.apiDepth++; return NESTED_API; }
+    if (mReqUri == null) {
+      ClassLoader pl = ClassLoader.getPlatformClassLoader();
+      Class<?> rq = Class.forName("java.net.http.HttpRequest", false, pl);
+      mRespStatus = Class.forName("java.net.http.HttpResponse", false, pl).getMethod("statusCode");
+      mReqMethod = rq.getMethod("method");
+      mReqUri = rq.getMethod("uri");
+    }
+    java.net.URI u = (java.net.URI) mReqUri.invoke(req);
+    Step st = begin(s, tx, "api", mReqMethod.invoke(req) + " " + route(u.getRawPath()), hostOf(u.getHost(), u.getPort(), u.getScheme()));
+    s.apiDepth = 1;
+    return st;
+  }
+
+  static int clientStatus(Object resp) throws Exception {
+    Method m = mRespStatus;
+    return m == null || !m.getDeclaringClass().isInstance(resp) ? 0 : ((Number) m.invoke(resp)).intValue();
+  }
+
+  static String hostOf(String host, int port, String scheme) {
+    if (host == null) host = "?";
+    boolean std = port < 0 || (port == 80 && "http".equalsIgnoreCase(scheme)) || (port == 443 && "https".equalsIgnoreCase(scheme));
+    return std ? host : host + ":" + port;
+  }
+
+  // =====================================================================
+  // 에이전트 스레드가 가져가는 쪽
+  // =====================================================================
+
+  // 끝난 요청을 최대 max 건 꺼내 JSON 배열의 내용으로 덧붙인다 (대괄호는 부르는 쪽이 쓴다). 꺼낸 건수를 돌려준다.
+  public static int drain(StringBuilder out, int max, int maxChars) {
+    int n = 0;
+    int limit = out.length() + maxChars;
+    while (n < max && out.length() < limit) {
+      Tx tx = DONE.poll();
+      if (tx == null) break;
+      if (n++ > 0) out.append(',');
+      json(out, tx);
+    }
+    return n;
+  }
+
+  public static int pending() { return DONE.size(); }
+  public static long dropped() { return DROPPED.get(); }
+  public static void lost(int n) { DROPPED.addAndGet(n); } // 꺼냈지만 보내지 못한 건수
+
+  // 지금 처리 중인 요청 목록 (JSON 배열의 내용)
+  public static void active(StringBuilder out) {
+    long now = System.nanoTime();
+    int n = 0;
+    for (Tx tx : ACTIVE.keySet()) {
+      if (n >= 500) break;
+      Step cur = tx.current;
+      if (n++ > 0) out.append(',');
+      out.append("{\"id\":").append(q(tx.id)).append(",\"service\":").append(q(tx.service)).append(",\"elapsed\":").append(Math.max(0, Math.round((now - tx.t0) / 1e6)))
+        .append(",\"step\":").append(q(cur == null ? "" : cur.t + ": " + cut(cur.name, 200))).append('}');
+    }
+  }
+
+  static void json(StringBuilder o, Tx tx) {
+    o.append("{\"id\":").append(q(tx.id));
+    if (tx.parent != null) o.append(",\"trace\":").append(q(tx.trace)).append(",\"parent\":").append(q(tx.parent));
+    if (tx.rum != null) o.append(",\"rum\":").append(q(tx.rum));
+    o.append(",\"service\":").append(q(tx.service)).append(",\"start\":").append(tx.start).append(",\"end\":").append(tx.end).append(",\"elapsed\":").append(tx.elapsed)
+      .append(",\"error\":").append(tx.error == null ? "null" : q(cut(tx.error, 2000)))
+      .append(",\"sqlTime\":").append(Math.round(tx.sqlNs / 1e6)).append(",\"sqlCount\":").append(tx.sqlCount).append(",\"apiTime\":").append(Math.round(tx.apiNs / 1e6));
+    if (tx.more > 0) o.append(",\"moreSteps\":").append(tx.more); // 500개를 넘어 남기지 못한 구간 수
+    o.append(",\"steps\":[");
+    for (int i = 0; i < tx.steps.size(); i++) {
+      Step s = tx.steps.get(i);
+      if (i > 0) o.append(',');
+      o.append("{\"t\":").append(q(s.t)).append(",\"name\":").append(q(s.name));
+      if (s.target != null) o.append(",\"target\":").append(q(s.target));
+      o.append(",\"off\":").append(s.off).append(",\"el\":").append(s.el).append(",\"err\":").append(s.err == null ? "null" : q(cut(s.err, 2000)));
+      if (s.stack != null) o.append(",\"stack\":").append(q(s.stack));
+      if (s.rows >= 0) o.append(",\"rows\":").append(s.rows);
+      if (s.status > 0) o.append(",\"status\":").append(s.status);
+      if (s.raw != null) o.append(",\"raw\":").append(q(s.raw));
+      o.append('}');
+    }
+    o.append("]}");
+  }
+
+  // =====================================================================
+  // 작은 도구들
+  // =====================================================================
+
+  static String message(Throwable t) {
+    String m = t.getMessage();
+    return cut(m == null || m.isEmpty() ? t.toString() : m, 2000);
+  }
+
+  // 어디서 난 예외인지 (앞쪽 20줄)
+  static String stack(Throwable t) {
+    StringBuilder s = new StringBuilder(t.toString());
+    StackTraceElement[] st = t.getStackTrace();
+    for (int i = 0; i < st.length && i < 20 && s.length() < 3000; i++) s.append("\n    at ").append(st[i]);
+    return cut(s.toString(), 3000);
+  }
+
+  static String cut(String s, int max) { return s == null || s.length() <= max ? s : s.substring(0, max); }
+
+  static boolean isHex(String s, int from, int to) {
+    for (int i = from; i < to; i++) { char c = s.charAt(i); if (!(digit(c) || (c >= 'a' && c <= 'f'))) return false; }
+    return true;
+  }
+
+  static String hex(long v, int width) {
+    String h = Long.toHexString(v);
+    StringBuilder s = new StringBuilder(width);
+    for (int i = h.length(); i < width; i++) s.append('0');
+    return s.append(h).toString();
+  }
+
+  // JSON 문자열
+  public static String q(String v) {
+    if (v == null) return "\"\"";
+    StringBuilder s = new StringBuilder(v.length() + 8).append('"');
+    for (int i = 0; i < v.length(); i++) {
+      char ch = v.charAt(i);
+      if (ch == '"' || ch == '\\') s.append('\\').append(ch);
+      else if (ch == '\n') s.append("\\n");
+      else if (ch == '\r') s.append("\\r");
+      else if (ch == '\t') s.append("\\t");
+      else if (ch < 0x20 || ch == 0x2028 || ch == 0x2029 || Character.isSurrogate(ch) && !pair(v, i)) s.append("\\u").append(hex(ch, 4));
+      else s.append(ch);
+    }
+    return s.append('"').toString();
+  }
+
+  // 짝이 맞는 서러게이트인가 (짝이 없는 것을 그대로 보내면 UTF-8 로 바꿀 때 깨진다)
+  static boolean pair(String v, int i) {
+    char c = v.charAt(i);
+    if (Character.isHighSurrogate(c)) return i + 1 < v.length() && Character.isLowSurrogate(v.charAt(i + 1));
+    return i > 0 && Character.isHighSurrogate(v.charAt(i - 1));
+  }
+
+  // 키를 약하게(weak) 잡고, equals 가 아니라 "같은 객체인가" 로 찾는 표.
+  // 드라이버의 문장 · 커넥션 객체가 버려지면 여기 기록도 함께 사라진다. 잠금 경합을 줄이려고 32조각으로 나눈다.
+  static final class WeakMap {
+    static final class E extends WeakReference<Object> {
+      final int h;
+      Object v;
+      E next;
+      E(Object k, int h, Object v, ReferenceQueue<Object> q, E next) { super(k, q); this.h = h; this.v = v; this.next = next; }
+    }
+
+    static final class Part {
+      final ReferenceQueue<Object> rq = new ReferenceQueue<Object>();
+      E[] tab = new E[64];
+      int size;
+
+      synchronized Object get(Object k, int h) {
+        for (E e = tab[h & (tab.length - 1)]; e != null; e = e.next) if (e.h == h && e.get() == k) return e.v;
+        return null;
+      }
+
+      synchronized void put(Object k, int h, Object v) {
+        clean();
+        int i = h & (tab.length - 1);
+        for (E e = tab[i]; e != null; e = e.next) if (e.h == h && e.get() == k) { e.v = v; return; }
+        if (size >= 50000) return; // 한없이 커지지 않게 (조각 하나에 5만 개)
+        tab[i] = new E(k, h, v, rq, tab[i]);
+        if (++size > tab.length * 3 / 4) grow();
+      }
+
+      void clean() {
+        for (Object r; (r = rq.poll()) != null;) {
+          E dead = (E) r;
+          int i = dead.h & (tab.length - 1);
+          E prev = null;
+          for (E e = tab[i]; e != null; prev = e, e = e.next) {
+            if (e == dead) {
+              if (prev == null) tab[i] = e.next; else prev.next = e.next;
+              size--;
+              break;
+            }
+          }
+        }
+      }
+
+      void grow() {
+        E[] old = tab;
+        E[] nt = new E[old.length * 2];
+        for (E head : old) {
+          for (E e = head; e != null;) {
+            E next = e.next;
+            int i = e.h & (nt.length - 1);
+            e.next = nt[i];
+            nt[i] = e;
+            e = next;
+          }
+        }
+        tab = nt;
+      }
+    }
+
+    final Part[] parts = new Part[32];
+    WeakMap() { for (int i = 0; i < parts.length; i++) parts[i] = new Part(); }
+
+    static int hash(Object k) { int h = System.identityHashCode(k); return h ^ (h >>> 16); }
+    Object get(Object k) { int h = hash(k); return parts[(h >>> 8) & 31].get(k, h); }
+    void put(Object k, Object v) { int h = hash(k); parts[(h >>> 8) & 31].put(k, h, v); }
+  }
+}

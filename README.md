@@ -18,13 +18,14 @@ node start.js
 - [설치 및 서버 모니터링 안내 (PDF)](docs/watching-guide.pdf)
 - 대상별 붙이는 방법: 대시보드의 "＋ 대상 추가"
 - 만든 기능과 남은 기능: 대시보드의 "개발 항목"
+- OpenTelemetry 에이전트: `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT=<수집 서버>/v1/traces`, `OTEL_EXPORTER_OTLP_PROTOCOL=http/json`, `OTEL_EXPORTER_OTLP_HEADERS=x-watching-key=<프로젝트 키>`
 
 ## 폴더
 
 | 폴더 | 내용 |
 |---|---|
 | `collector/` | 수집 서버 (수신 · 저장 · 알림 · 로그인 · 대시보드 제공) |
-| `agent/` | 서버 에이전트, 애플리케이션 자동 추적(Node.js), 브라우저 스크립트, 설치 스크립트 |
+| `agent/` | 서버 에이전트, 애플리케이션 자동 추적(Node.js), JVM 에이전트(`java/`), DB 에이전트(`db-agent.js` · PostgreSQL · MySQL), 네트워크 장비 에이전트(`snmp-agent.js` · SNMP v2c), 브라우저 스크립트, 설치 스크립트 |
 | `web/` | 대시보드 화면 |
 | `demo-app/` | 데모 쇼핑몰 |
 | `vserver/`, `docker-compose.yml` | Docker 로 띄우는 연습용 가상 서버 (`.env.example` 을 `.env` 로 복사해 키를 넣음) |

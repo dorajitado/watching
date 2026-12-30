@@ -48,7 +48,7 @@
   // 압축된 코드로 보이는데 소스맵이 없을 때의 안내
   const mapHint = (stack) => (/\.min\.js|:\d+:\d{3,}\)?\s*$/m.test(String(stack)) ? `<div class="note">압축된 코드라 줄 번호만으로는 찾기 어렵습니다. <button class="chip" type="button" data-wgo="settings">설정에서 소스맵 올리기 →</button> 를 하면 원래 파일 · 줄 · 코드로 보여 줍니다.</div>` : '');
 
-  const X = { forName: '', paths: null, rels: null, set: null, shown: '', editing: false };
+  const X = { forName: '', paths: null, rels: null, set: null, shown: '', editing: false, funnel: '' };
   const PAGES = ['web-paths', 'web-releases', 'web-settings'];
   const which = () => PAGES.find((p) => showing(p)) || '';
 
@@ -57,7 +57,7 @@
     if (!page) return;
     if (page === 'web-paths') {
       if (!force && (X.editing || document.querySelector('.page.on .rk[open]'))) return;
-      const res = await api(`paths?${query()}`);
+      const res = await api(`paths?${query()}&funnel=${encodeURIComponent(X.funnel)}`);
       if (res && cur.name === name) { X.paths = res; X.forName = name; renderPaths(); }
     } else if (page === 'web-releases') {
       if (!force && document.querySelector('.page.on .rk[open]') && X.rels) return;
@@ -75,7 +75,7 @@
     const key = cur.name + '/' + page;
     if (X.shown !== key) {
       X.shown = key; X.editing = false;
-      if (X.forName !== cur.name) { X.paths = X.rels = X.set = null; }
+      if (X.forName !== cur.name) { X.paths = X.rels = X.set = null; X.funnel = ''; }
       if (page === 'web-paths') renderPaths(); else if (page === 'web-releases') renderRels(); else renderSettings(false);
       loadWebExtra(true);
     }
@@ -105,6 +105,11 @@
         : `${period()} 동안 방문 <b>${d.sessions}곳</b> 중 <b>${first}곳</b>이 첫 단계(<span class="mono">${esc(stepText(st[0]))}</span>)에 들어왔고, 마지막 단계까지 <b>${last}곳 (${pct(last, first)}%)</b>이 갔습니다.` +
           (worst > 0 ? ` 가장 많이 빠진 곳은 <b>${worst}단계 → ${worst + 1}단계</b>로, ${st[worst - 1].count}곳 중 <b>${worstLoss}곳 (${pct(worstLoss, st[worst - 1].count)}%)</b>이 다음으로 가지 않았습니다.` : '') +
           ` 화면 하나만 보고 나간 방문은 ${d.single}곳 (${pct(d.single, d.sessions)}%)입니다.`;
+    // 저장해 둔 이동 경로가 여러 개면 고르는 줄을 보여 준다 (결제 흐름 · 가입 흐름처럼 따로 볼 수 있다)
+    let pick = $('wFunnelPick');
+    if (!pick) { pick = document.createElement('div'); pick.id = 'wFunnelPick'; pick.style.cssText = 'display:flex;gap:6px;flex-wrap:wrap;align-items:center;margin:10px 0'; $('wPathVerdict').after(pick); }
+    const fl = d.funnels || [];
+    pick.innerHTML = (fl.length ? '<span class="note">이동 경로</span>' + fl.map((n) => `<button class="chip" type="button" data-funnel="${esc(n)}" aria-pressed="${n === d.funnel}">${esc(n)}</button>`).join('') : '') + (isAdmin() ? `<button class="chip" type="button" data-funnel-new title="결제 흐름 · 가입 흐름처럼 보고 싶은 순서를 하나 더 만듭니다">＋ 이동 경로 추가</button>${fl.length ? `<button class="chip" type="button" data-funnel-del title="지금 보고 있는 이동 경로를 지웁니다">"${esc(d.funnel)}" 지우기</button>` : ''}` : '');
     $('wFunnelNote').textContent = d.auto ? '단계를 정하지 않아, 가장 많이 지나간 순서를 자동으로 골랐습니다' : '정해 둔 단계 · 앞 단계를 거친 방문만 다음 단계로 셉니다';
     $('wFunnel').innerHTML = st.length
       ? st.map((s, i) => {
@@ -144,7 +149,7 @@
     t.value = (t.value.trim() ? t.value.trim() + '\n' : '') + b.dataset.add;
   });
   const saveFunnel = async (steps) => {
-    const res = await postJson('/api/web-funnel', { app: cur.name, steps });
+    const res = await postJson('/api/web-funnel', { app: cur.name, steps, name: X.funnel || (X.paths && X.paths.funnel) || '기본' });
     if (res && res.error) { $('wFunnelMsg').textContent = '✕ ' + res.error; return; }
     $('wFunnelMsg').textContent = '';
     X.editing = false;
@@ -152,6 +157,23 @@
   };
   $('wFunnelForm').addEventListener('submit', (e) => { e.preventDefault(); saveFunnel(parseSteps($('wFunnelText').value)); });
   $('wFunnelAuto').addEventListener('click', () => saveFunnel([]));
+  document.addEventListener('click', async (e) => {
+    const b = e.target.closest('#wFunnelPick button');
+    if (!b) return;
+    if (b.dataset.funnel) { X.funnel = b.dataset.funnel; X.editing = false; return loadWebExtra(true); }
+    if (b.hasAttribute('data-funnel-new')) {
+      const nm = await askConfirm('이동 경로를 하나 더 만듭니다. 이름을 정한 뒤 단계를 적어 저장하세요.', { title: '이동 경로 추가', ok: '다음', input: { label: '이름 (예: 결제 흐름)', value: '', max: 30 } });
+      if (!nm) return;
+      X.funnel = String(nm).trim(); X.editing = true; renderPaths(); $('wFunnelText').value = ''; $('wFunnelText').focus();
+      return;
+    }
+    if (b.hasAttribute('data-funnel-del')) {
+      const nm = X.paths && X.paths.funnel;
+      if (!nm || !(await askConfirm(`"${nm}" 이동 경로를 지울까요?\n정해 둔 단계만 지워지고, 수집된 방문 기록은 그대로 남습니다.`, { title: '이동 경로 지우기', ok: '지우기', danger: true }))) return;
+      X.funnel = nm; await saveFunnel([]); X.funnel = '';
+      loadWebExtra(true);
+    }
+  });
   $('wFunnel').addEventListener('click', (e) => { const b = e.target.closest('button[data-sid]'); if (b) openVisit(b.dataset.sid); });
 
   // ---------- 배포 버전별 비교 ----------

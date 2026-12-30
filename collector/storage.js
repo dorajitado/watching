@@ -18,6 +18,9 @@ const DIR = process.env.WATCHING_DATA || path.join(__dirname, 'data');
 const FILE = path.join(DIR, 'watching.db');
 const KEEP_MS = Number(process.env.WATCHING_KEEP_DAYS || 7) * 86400000;
 const KEEP_TX_MS = Number(process.env.WATCHING_KEEP_TX_HOURS || 6) * 3600000;
+// 장기 보관: 서버·애플리케이션 지표를 5분 평균으로 줄여 오래 둔다 (WATCHING_KEEP_LONG_DAYS, 기본 400일). 1년 전 같은 날과 비교할 수 있다.
+const KEEP_LONG_MS = Math.max(KEEP_MS, Number(process.env.WATCHING_KEEP_LONG_DAYS || 400) * 86400000);
+const ROLL = 300000;
 const SLOW_MS = 300;
 
 fs.mkdirSync(DIR, { recursive: true });
@@ -30,9 +33,15 @@ db.exec(`
   CREATE TABLE IF NOT EXISTS server_samples (name TEXT, t REAL, cpu REAL, mem REAL, rx REAL, tx REAL, json TEXT);
   CREATE INDEX IF NOT EXISTS server_samples_i ON server_samples (name, t);
   CREATE TABLE IF NOT EXISTS app_stats (name TEXT, t REAL, tps REAL, avg REAL, err REAL, active REAL);
+  CREATE TABLE IF NOT EXISTS server_roll (name TEXT, t REAL, cpu REAL, mem REAL, rx REAL, tx REAL, gpu REAL, gpuMem REAL, cpuMax REAL, n REAL, PRIMARY KEY (name, t));
+  CREATE TABLE IF NOT EXISTS app_roll (name TEXT, t REAL, reqs REAL, wsum REAL, err REAL, active REAL, secs REAL, PRIMARY KEY (name, t));
   CREATE INDEX IF NOT EXISTS app_stats_i ON app_stats (name, t);
   CREATE TABLE IF NOT EXISTS tx (id TEXT PRIMARY KEY, name TEXT, t_end REAL, elapsed REAL, error TEXT, service TEXT, sql_time REAL, api_time REAL, json TEXT);
   CREATE INDEX IF NOT EXISTS tx_i ON tx (name, t_end);
+  CREATE TABLE IF NOT EXISTS app_rt (name TEXT, t REAL, heap REAL, heap_total REAL, rss REAL, lag REAL, lag_max REAL, gc_ms REAL, gc_n REAL, cpu REAL, threads REAL, json TEXT);
+  CREATE INDEX IF NOT EXISTS app_rt_i ON app_rt (name, t);
+  CREATE TABLE IF NOT EXISTS diag (id TEXT PRIMARY KEY, app TEXT, t REAL, kind TEXT, status TEXT, by_user TEXT, json TEXT);
+  CREATE INDEX IF NOT EXISTS diag_i ON diag (app, t);
   CREATE TABLE IF NOT EXISTS _mig (k TEXT PRIMARY KEY);
   CREATE TABLE IF NOT EXISTS sql_stats (name TEXT, minute REAL, sql TEXT, target TEXT, n REAL, total REAL, mx REAL, PRIMARY KEY (name, minute, sql));
   CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, json TEXT);
@@ -58,6 +67,8 @@ db.exec(`
 `);
 const KEEP_REPLAY_MS = 3 * 24 * 3600 * 1000; // 화면 다시 보기는 3일
 const REPLAY_CAP = 300 * 1024 * 1024; // 전체 300MB 를 넘으면 오래된 것부터 지운다
+for (const col of ['trace', 'parent']) { try { db.exec(`ALTER TABLE tx ADD COLUMN ${col} TEXT`); } catch {} } // 여러 서비스를 거친 요청을 잇는 번호
+db.exec('CREATE INDEX IF NOT EXISTS tx_trace ON tx (trace)');
 for (const col of ['err_key', 'err_title', 'err_at']) { try { db.exec(`ALTER TABLE tx ADD COLUMN ${col} TEXT`); } catch {} } // 같은 예외끼리 묶기 위한 열
 const S = {
   target: db.prepare(`INSERT INTO targets VALUES (?, ?, ?, ?, ?, ?)
@@ -65,7 +76,7 @@ const S = {
   event: db.prepare('INSERT OR REPLACE INTO events VALUES (?, ?, ?, ?, ?, ?, ?)'),
   sample: db.prepare('INSERT INTO server_samples VALUES (?, ?, ?, ?, ?, ?, ?)'),
   stat: db.prepare('INSERT INTO app_stats VALUES (?, ?, ?, ?, ?, ?)'),
-  tx: db.prepare('INSERT OR REPLACE INTO tx (id, name, t_end, elapsed, error, service, sql_time, api_time, json, err_key, err_title, err_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)'),
+  tx: db.prepare('INSERT OR REPLACE INTO tx (id, name, t_end, elapsed, error, service, sql_time, api_time, json, err_key, err_title, err_at, trace, parent) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)'),
   sql: db.prepare(`INSERT INTO sql_stats VALUES (?, ?, ?, ?, ?, ?, ?)
     ON CONFLICT (name, minute, sql) DO UPDATE SET n = n + excluded.n, total = total + excluded.total, mx = max(mx, excluded.mx)`),
   series: db.prepare('INSERT INTO game_series VALUES (?, ?, ?)'),
@@ -100,9 +111,9 @@ const api = {
   sample: (m) => put(S.sample, m.agent, m.t, m.cpu, m.memTotal ? (m.memUsed / m.memTotal) * 100 : 0, m.netRx, m.netTx, JSON.stringify(m)),
   stat: (name, s) => put(S.stat, name, s.t, s.tps, s.avg, s.err, s.active),
   tx(name, x) {
-    const detail = x.error || x.elapsed >= SLOW_MS || x.rum || Math.random() < 0.1; // 브라우저와 이어진 요청은 상세를 남긴다
+    const detail = x.error || x.elapsed >= SLOW_MS || x.rum || x.trace || Math.random() < 0.1; // 다른 서비스와 이어진 요청도 상세를 남긴다 // 브라우저와 이어진 요청은 상세를 남긴다
     const ek = errKey(x);
-    put(S.tx, x.id, name, x.end, x.elapsed, x.error || null, x.service, x.sqlTime, x.apiTime, detail ? JSON.stringify(x) : null, ek && ek.key, ek && ek.title, ek && ek.at);
+    put(S.tx, x.id, name, x.end, x.elapsed, x.error || null, x.service, x.sqlTime, x.apiTime, detail ? JSON.stringify(x) : null, ek && ek.key, ek && ek.title, ek && ek.at, x.trace || null, x.parent || null);
     const minute = Math.floor(x.end / 60000) * 60000;
     for (const st of x.steps) {
       if (st.t !== 'sql') continue;
@@ -193,14 +204,40 @@ const api = {
     }
   },
 
+  // 5분 평균으로 줄여 두기. 끝난 5분 구간만 만들고, 어디까지 만들었는지 기억해 이어서 한다(처음 켤 때는 남아 있는 원본 전체를 줄인다).
+  rollup() {
+    const upto = Math.floor(Date.now() / ROLL) * ROLL; // 이 시각 앞까지가 "끝난 구간"
+    const since = Number((db.prepare("SELECT json FROM settings WHERE key = 'rollTo'").get() || {}).json) || 0;
+    if (upto <= since) return 0;
+    api.flush(); // 아직 쓰지 않은 것까지 넣고 줄인다
+    db.exec('BEGIN');
+    try {
+      const a = db.prepare(`INSERT OR REPLACE INTO server_roll (name, t, cpu, mem, rx, tx, gpu, gpuMem, cpuMax, n)
+        SELECT name, CAST(t / ${ROLL} AS INTEGER) * ${ROLL}, avg(cpu), avg(mem), avg(rx), avg(tx), avg(json_extract(json, '$.gpu[0].util')),
+          avg(json_extract(json, '$.gpu[0].memUsed') * 100.0 / nullif(json_extract(json, '$.gpu[0].memTotal'), 0)), max(cpu), count(*)
+        FROM server_samples WHERE t >= ? AND t < ? GROUP BY 1, 2`).run(since, upto);
+      const b = db.prepare(`INSERT OR REPLACE INTO app_roll (name, t, reqs, wsum, err, active, secs)
+        SELECT name, CAST(t / ${ROLL} AS INTEGER) * ${ROLL}, sum(tps), sum(avg * tps), sum(err), avg(active), count(*)
+        FROM app_stats WHERE t >= ? AND t < ? GROUP BY 1, 2`).run(since, upto);
+      db.prepare("INSERT OR REPLACE INTO settings (key, json) VALUES ('rollTo', ?)").run(String(upto));
+      db.exec('COMMIT');
+      return Number(a.changes) + Number(b.changes);
+    } catch (e) { db.exec('ROLLBACK'); console.error('장기 보관용 요약 실패: ' + e.message); return 0; }
+  },
+
   // 보관 기간이 지난 데이터를 지운다
   purge() {
+    api.rollup(); // 지우기 전에 먼저 줄여 둔다
+    db.prepare('DELETE FROM server_roll WHERE t < ?').run(Date.now() - KEEP_LONG_MS);
+    db.prepare('DELETE FROM app_roll WHERE t < ?').run(Date.now() - KEEP_LONG_MS);
     const cut = Date.now() - KEEP_MS;
     const cutTx = Date.now() - KEEP_TX_MS;
     db.exec('BEGIN');
     db.prepare('DELETE FROM events WHERE t < ?').run(cut);
     db.prepare('DELETE FROM server_samples WHERE t < ?').run(cut);
     db.prepare('DELETE FROM app_stats WHERE t < ?').run(cut);
+    db.prepare('DELETE FROM app_rt WHERE t < ?').run(cut);
+    db.prepare('DELETE FROM diag WHERE t < ?').run(cut);
     db.prepare('DELETE FROM sql_stats WHERE minute < ?').run(cut);
     db.prepare('DELETE FROM game_series WHERE t < ?').run(cut);
     db.prepare('DELETE FROM url_checks WHERE t < ?').run(cut);
@@ -241,6 +278,52 @@ const api = {
     };
   },
 
+  // 런타임 지표 (힙 · GC · 이벤트 루프/스레드) 와 커넥션 풀
+  rt(name, t, r, pools) {
+    db.prepare('INSERT INTO app_rt VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)').run(name, t, r.heap || 0, r.heapTotal || 0, r.rss || 0, r.lag || 0, r.lagMax || 0, r.gcMs || 0, r.gcN || 0, r.cpu || 0, r.threads == null ? null : r.threads, JSON.stringify({ rt: r, pools: pools || [] }));
+  },
+  rtRows(name, from, to) {
+    const bucket = Math.max(5000, Math.ceil((to - from) / 360 / 5000) * 5000);
+    return db
+      .prepare(`SELECT CAST(t / ? AS INTEGER) * ? AS t, avg(heap) AS heap, max(heap_total) AS heapTotal, avg(rss) AS rss, avg(lag) AS lag, max(lag_max) AS lagMax,
+        sum(gc_ms) * 1000.0 / ? AS gcMs, sum(gc_n) AS gcN, avg(cpu) AS cpu, avg(threads) AS threads FROM app_rt WHERE name = ? AND t BETWEEN ? AND ? GROUP BY 1 ORDER BY 1`)
+      .all(bucket, bucket, bucket, name, from, to);
+  },
+  // 풀별 추이: 사용 중 · 대기 · 획득 대기 시간
+  rtPools(name, from, to) {
+    const rows = db.prepare('SELECT t, json FROM app_rt WHERE name = ? AND t BETWEEN ? AND ? ORDER BY t').all(name, from, to);
+    const step = Math.max(1, Math.ceil(rows.length / 360));
+    const out = {};
+    rows.forEach((r, i) => {
+      let pools = [];
+      try { pools = JSON.parse(r.json).pools || []; } catch {}
+      for (const p of pools) {
+        const a = out[p.name] || (out[p.name] = { name: p.name, max: p.max, points: [], waitMax: 0, peakUse: 0, peakWaiting: 0 });
+        const use = Math.max(0, (p.total || 0) - (p.idle || 0));
+        a.max = p.max;
+        a.waitMax = Math.max(a.waitMax, p.acqMax || 0);
+        a.peakUse = Math.max(a.peakUse, use);
+        a.peakWaiting = Math.max(a.peakWaiting, p.waiting || 0);
+        if (i % step === 0) a.points.push({ t: r.t, use, waiting: p.waiting || 0, wait: p.acqAvg || 0 });
+      }
+    });
+    return Object.values(out);
+  },
+  rtLast(name) {
+    const r = db.prepare('SELECT t, json FROM app_rt WHERE name = ? ORDER BY t DESC LIMIT 1').get(name);
+    if (!r) return null;
+    try { return { t: r.t, ...JSON.parse(r.json) }; } catch { return null; }
+  },
+  diagPut: (d) => db.prepare('INSERT OR REPLACE INTO diag VALUES (?, ?, ?, ?, ?, ?, ?)').run(d.id, d.app, d.t, d.kind, d.status, d.by || '', JSON.stringify(d.data || {})),
+  diagList: (app) => db.prepare('SELECT id, app, t, kind, status, by_user AS by FROM diag WHERE app = ? ORDER BY t DESC LIMIT 30').all(app),
+  diagOne(id) {
+    const r = db.prepare('SELECT * FROM diag WHERE id = ?').get(id);
+    return r ? { id: r.id, app: r.app, t: r.t, kind: r.kind, status: r.status, by: r.by_user, data: JSON.parse(r.json || '{}') } : null;
+  },
+
+  // 추적 번호 하나에 묶인 요청들 (여러 서비스를 거친 흐름)
+  traceRows: (trace) => db.prepare('SELECT id, name AS app, service, t_end - elapsed AS start, t_end AS end, elapsed, error, parent FROM tx WHERE trace = ? ORDER BY start LIMIT 300').all(trace),
+
   txById(id) {
     const r = db.prepare('SELECT * FROM tx WHERE id = ?').get(id);
     if (!r) return null;
@@ -266,6 +349,14 @@ const api = {
       return db
         .prepare('SELECT CAST(t / ? AS INTEGER) * ? AS t, avg(ms) AS ms, avg(ok) * 100 AS up FROM url_checks WHERE name = ? AND t BETWEEN ? AND ? GROUP BY 1 ORDER BY 1')
         .all(b, b, name, from, to);
+    }
+    // 원본(초 단위)이 지워진 옛 구간이 걸쳐 있으면 5분 평균으로 줄여 둔 표에서 읽는다
+    const old = from < Date.now() - KEEP_MS + ROLL;
+    if (old && (kind === 'server' || kind === 'app')) {
+      const b = Math.max(ROLL, bucket);
+      return kind === 'server'
+        ? db.prepare('SELECT CAST(t / ? AS INTEGER) * ? AS t, sum(cpu * n) / sum(n) AS cpu, sum(mem * n) / sum(n) AS mem, sum(rx * n) / sum(n) AS rx, sum(tx * n) / sum(n) AS tx, avg(gpu) AS gpu, avg(gpuMem) AS gpuMem FROM server_roll WHERE name = ? AND t BETWEEN ? AND ? GROUP BY 1 ORDER BY 1').all(b, b, name, from, to)
+        : db.prepare('SELECT CAST(t / ? AS INTEGER) * ? AS t, sum(reqs) * 1.0 / sum(secs) AS tps, CASE WHEN sum(reqs) > 0 THEN sum(wsum) / sum(reqs) END AS avg, sum(err) AS err FROM app_roll WHERE name = ? AND t BETWEEN ? AND ? GROUP BY 1 ORDER BY 1').all(b, b, name, from, to);
     }
     if (kind === 'server') {
       return db
@@ -365,6 +456,8 @@ const api = {
       size,
       keepDays: KEEP_MS / 86400000,
       keepTxHours: KEEP_TX_MS / 3600000,
+      keepLongDays: KEEP_LONG_MS / 86400000,
+      oldestLong: one('SELECT min(t) AS t FROM (SELECT min(t) AS t FROM server_roll UNION ALL SELECT min(t) FROM app_roll)').t,
       oldest: one('SELECT min(t) AS t FROM (SELECT min(t) AS t FROM server_samples UNION ALL SELECT min(t) FROM app_stats)').t,
       tx: one('SELECT count(*) AS n FROM tx').n,
       samples: one('SELECT count(*) AS n FROM server_samples').n,
@@ -374,4 +467,7 @@ const api = {
   maxEventId: () => db.prepare('SELECT max(id) AS id FROM events').get().id || 0,
 };
 
+api.rollup();
+setInterval(() => api.rollup(), ROLL).unref();
+api.db = db; // 따로 떨어진 모듈(로그 등)이 자기 테이블을 만들 때 쓴다
 module.exports = api;

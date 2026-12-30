@@ -83,10 +83,14 @@ const routes = {
       if (p.rows[0].stock < qty) await db.query('UPDATE products SET stock = 500 WHERE id = $1', [id]); // 재입고
       const amount = p.rows[0].price * qty;
       const pay = await fetch(`${PAYMENT}/v1/payments`, { method: 'POST', body: JSON.stringify({ amount }) });
-      if (!pay.ok) throw Object.assign(new Error('결제 승인 실패'), { code: 502 });
+      if (!pay.ok) {
+        console.error(`결제 승인 실패: 결제사 응답 ${pay.status} · 상품 ${id} · 금액 ${amount}원`);
+        throw Object.assign(new Error('결제 승인 실패'), { code: 502 });
+      }
       await db.query('UPDATE products SET stock = stock - $2 WHERE id = $1', [id, qty]);
       const o = await db.query('INSERT INTO orders (product_id, qty, amount) VALUES ($1, $2, $3) RETURNING id, created_at', [id, qty, amount]);
       await db.query('COMMIT');
+      console.log(`주문 완료: 주문번호 ${o.rows[0].id} · 상품 ${id} × ${qty} · ${amount}원`);
       return [201, o.rows[0]];
     } catch (e) {
       await db.query('ROLLBACK');
@@ -139,6 +143,7 @@ http
         [status, body] = await handler(url.searchParams, m && Number(m[1]));
       } catch (e) {
         status = e.code > 0 && e.code < 600 ? e.code : 500;
+        if (status >= 500) console.warn(`요청 실패 ${req.method} ${url.pathname} → ${status}: ${e.message}`);
         body = { error: e.message };
       }
     }

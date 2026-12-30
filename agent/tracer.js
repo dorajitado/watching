@@ -30,15 +30,148 @@ function callCollector(url, { method = 'GET', headers = {}, body } = {}) {
   });
 }
 
+// ---------- 런타임 지표 (힙 · GC · 이벤트 루프) ----------
+// Node.js 는 스레드 하나(이벤트 루프)가 모든 요청을 돌아가며 처리한다. 그래서 JVM 의 "스레드 수" 대신
+// "이벤트 루프 지연"(한 작업이 오래 붙잡고 있어 다른 요청이 기다린 시간)을 본다.
+const perf = require('node:perf_hooks');
+const v8 = require('node:v8');
+const loopLag = perf.monitorEventLoopDelay({ resolution: 20 });
+loopLag.enable();
+const gcAcc = { n: 0, ms: 0, major: 0 };
+try {
+  new perf.PerformanceObserver((list) => {
+    for (const e of list.getEntries()) {
+      gcAcc.n++;
+      gcAcc.ms += e.duration;
+      if (((e.detail && e.detail.kind) || e.kind) === perf.constants.NODE_PERFORMANCE_GC_MAJOR) gcAcc.major++;
+    }
+  }).observe({ entryTypes: ['gc'] });
+} catch {}
+let cpuPrev = process.cpuUsage();
+let cpuAt = Date.now();
+function runtimeSample() {
+  const m = process.memoryUsage();
+  const hs = v8.getHeapStatistics();
+  const now = Date.now();
+  const cu = process.cpuUsage();
+  const cpu = ((cu.user - cpuPrev.user + cu.system - cpuPrev.system) / 1000 / Math.max(1, now - cpuAt)) * 100; // 코어 하나 기준 %
+  cpuPrev = cu;
+  cpuAt = now;
+  const r = {
+    lang: 'node',
+    heap: m.heapUsed, heapTotal: m.heapTotal, heapMax: hs.heap_size_limit, rss: m.rss, ext: m.external,
+    lag: loopLag.mean / 1e6 || 0, lagMax: loopLag.max / 1e6 || 0, // ms
+    gcN: gcAcc.n, gcMs: gcAcc.ms, gcMajor: gcAcc.major,
+    cpu,
+    handles: typeof process._getActiveHandles === 'function' ? process._getActiveHandles().length : 0,
+    up: process.uptime(),
+  };
+  loopLag.reset();
+  gcAcc.n = 0; gcAcc.ms = 0; gcAcc.major = 0;
+  return r;
+}
+const runtimeInfo = () => ({ lang: 'node', version: process.version, pid: process.pid, arch: process.arch, platform: process.platform, v8: process.versions.v8, entry: process.argv[1] || '' });
+
+// ---------- 원격 진단 (스냅샷 · CPU 프로파일 · 힙 덤프) ----------
+// 수집 서버가 전송 응답에 실어 보낸 요청을 실행하고 결과를 돌려준다. WATCHING_DIAG=0 이면 받지 않는다.
+const DIAG_ON = process.env.WATCHING_DIAG !== '0';
+async function runDiag(cmd, activeList) {
+  if (cmd.kind === 'snapshot') {
+    // 지금 이 순간: 처리 중인 요청과 멈춰 있는 위치, 실행 중인 자바스크립트 스택, 열려 있는 핸들
+    let report = null;
+    try { report = process.report && process.report.getReport(); } catch {}
+    const handles = {};
+    if (report) for (const h of report.libuv || []) handles[h.type] = (handles[h.type] || 0) + 1;
+    return {
+      active: activeList(),
+      stack: report && report.javascriptStack ? [report.javascriptStack.message, ...(report.javascriptStack.stack || [])].slice(0, 40) : [],
+      handles,
+      runtime: runtimeSample(),
+      heapSpaces: v8.getHeapSpaceStatistics().map((s) => ({ name: s.space_name, used: s.space_used_size, size: s.space_size })),
+    };
+  }
+  if (cmd.kind === 'cpu') {
+    // 몇 초 동안 어떤 함수가 CPU 를 썼는지 (자기 시간 기준 상위)
+    const sec = Math.min(30, Math.max(2, Number(cmd.sec) || 10));
+    const { Session } = require('node:inspector');
+    const session = new Session();
+    session.connect();
+    const post = (m, p) => new Promise((ok, no) => session.post(m, p, (e, r) => (e ? no(e) : ok(r))));
+    try {
+      await post('Profiler.enable');
+      await post('Profiler.start');
+      await new Promise((r) => setTimeout(r, sec * 1000));
+      const { profile } = await post('Profiler.stop');
+      const self = new Map();
+      const dt = profile.timeDeltas || [];
+      const byId = new Map(profile.nodes.map((n) => [n.id, n]));
+      let total = 0;
+      (profile.samples || []).forEach((id, i) => {
+        const n = byId.get(id);
+        const us = dt[i] || 0;
+        total += us;
+        if (!n) return;
+        const f = n.callFrame;
+        const key = `${f.functionName || '(이름 없는 함수)'}|${f.url}|${f.lineNumber + 1}`;
+        self.set(key, (self.get(key) || 0) + us);
+      });
+      const top = [...self.entries()].sort((a, b) => b[1] - a[1]).slice(0, 40).map(([k, us]) => {
+        const [fn, url, line] = k.split('|');
+        return { fn, file: url.replace(/^file:\/\/\//, ''), line: Number(line), ms: us / 1000, pct: total ? (us / total) * 100 : 0 };
+      });
+      return { sec, totalMs: total / 1000, top };
+    } finally {
+      session.disconnect();
+    }
+  }
+  if (cmd.kind === 'heap') {
+    // 힙 덤프는 메모리 내용(개인정보 포함 가능)이 들어 있어 수집 서버로 보내지 않고, 그 서버의 디스크에만 남긴다
+    const file = require('node:path').join(os.tmpdir(), `watching-${process.pid}-${Date.now()}.heapsnapshot`);
+    const t0 = Date.now();
+    v8.writeHeapSnapshot(file);
+    return { file, bytes: require('node:fs').statSync(file).size, tookMs: Date.now() - t0, host: os.hostname(), heapSpaces: v8.getHeapSpaceStatistics().map((s) => ({ name: s.space_name, used: s.space_used_size, size: s.space_size })) };
+  }
+  throw new Error('모르는 진단 종류: ' + cmd.kind);
+}
+
 // key: 수집 서버의 프로젝트 키. 수집 서버와 다른 서버에서 보낼 때 필요하다.
 function createTracer({ agent, collector = 'http://127.0.0.1:7700', key = '' }) {
   const active = new Map(); // 진행 중인 트랜잭션
+  const pools = new Map(); // DB 커넥션 풀: 이름 → { stat(), n, sum, max } (획득 대기 시간 누적)
+  let tick = 0;
+  const running = new Set(); // 실행 중인 진단 요청
+  // 느린 요청이 몰리면 CPU 프로파일을 스스로 떠 둔다 (코드에 표시하지 않아도 어떤 함수가 시간을 썼는지 남는다).
+  // WATCHING_AUTO_PROFILE_MS: 이 시간(기본 3000ms)을 넘긴 요청이 1분 안에 3건이면 10초 동안 뜬다. 한 번 뜨면 10분은 쉰다. 0 이면 끈다.
+  const AUTO_MS = process.env.WATCHING_AUTO_PROFILE_MS === undefined ? 3000 : Number(process.env.WATCHING_AUTO_PROFILE_MS) || 0;
+  const AUTO_REST = Number(process.env.WATCHING_AUTO_PROFILE_REST_MS) || 600000;
+  const slowAt = [];
+  let autoLast = 0;
+  function autoProfile(elapsed, service) {
+    if (!AUTO_MS || !DIAG_ON || elapsed < AUTO_MS) return;
+    const now = Date.now();
+    slowAt.push(now);
+    while (slowAt.length && slowAt[0] < now - 60000) slowAt.shift();
+    if (slowAt.length < 3 || now - autoLast < AUTO_REST || running.has('auto')) return;
+    autoLast = now;
+    running.add('auto');
+    const why = `${AUTO_MS / 1000}초를 넘긴 요청이 1분 안에 ${slowAt.length}건 (마지막: ${service})`;
+    runDiag({ kind: 'cpu', sec: 10 }, activeList)
+      .then((result) => callCollector(`${collector}/ingest`, { method: 'POST', headers: { 'content-type': 'application/json', 'x-watching-key': key }, body: JSON.stringify({ type: 'diag', agent, auto: true, kind: 'cpu', ok: true, why, result }) }))
+      .catch(() => {})
+      .finally(() => running.delete('auto'));
+  }
+  const activeList = (now = Date.now()) => [...active.values()].map((t) => ({ id: t.id, service: t.service, elapsed: now - t.start, step: t.current ? `${t.current.t}: ${t.current.name}` : '' }));
   let finished = []; // 아직 보내지 않은 종료 트랜잭션
 
   // HTTP 요청 하나를 트랜잭션으로 감싼다.
   // rum: 브라우저 에이전트가 요청에 실어 보낸 번호(x-watching-rum 헤더). 있으면 브라우저 화면과 이어 볼 수 있다.
-  async function transaction(service, handler, rum) {
+  // parent: 호출한 쪽 서비스가 요청에 실어 보낸 traceparent 헤더(W3C 표준). 있으면 같은 추적 번호를 이어받는다.
+  async function transaction(service, handler, rum, parent) {
+    const up = /^00-([0-9a-f]{32})-([0-9a-f]{16})-/.exec(String(parent || '').trim().toLowerCase());
     const tx = {
+      trace: up ? up[1] : crypto.randomBytes(16).toString('hex'), // 여러 서비스를 거치는 요청 전체에 붙는 번호
+      parent: up ? up[2] : undefined, // 호출한 쪽의 (요청 ID 12자리 + 구간 번호 4자리)
+      out: false, // 다른 서비스를 부르며 번호를 넘겼는가
       rum: rum ? String(rum).slice(0, 32) : undefined,
       id: crypto.randomBytes(6).toString('hex'),
       service,
@@ -59,8 +192,11 @@ function createTracer({ agent, collector = 'http://127.0.0.1:7700', key = '' }) 
     } finally {
       active.delete(tx.id);
       const end = Date.now();
+      autoProfile(end - tx.start, tx.service);
       finished.push({
         id: tx.id,
+        trace: tx.parent || tx.out ? tx.trace : undefined,
+        parent: tx.parent,
         rum: tx.rum,
         service: tx.service,
         start: tx.start,
@@ -102,6 +238,10 @@ function createTracer({ agent, collector = 'http://127.0.0.1:7700', key = '' }) 
     }
   }
 
+  // 배포 버전: WATCHING_RELEASE, 없으면 실행한 폴더의 package.json version
+  let RELEASE = String(process.env.WATCHING_RELEASE || '').slice(0, 60);
+  if (!RELEASE) { try { RELEASE = String(JSON.parse(require('fs').readFileSync(require('path').join(process.cwd(), 'package.json'), 'utf8')).version || '').slice(0, 60); } catch {} }
+  const logBuf = [];
   setInterval(() => {
     const now = Date.now();
     const batch = finished;
@@ -109,25 +249,73 @@ function createTracer({ agent, collector = 'http://127.0.0.1:7700', key = '' }) 
     const payload = {
       type: 'app',
       agent,
+      ...(logBuf.length ? { logs: logBuf.splice(0, 500) } : {}),
       host: os.hostname(), // 어느 서버에서 돌고 있는지 (서버 화면과 연결하는 데 쓴다)
+      ...(RELEASE ? { rel: RELEASE } : {}), // 배포 버전 (바뀐 시각을 기준으로 전후를 견준다)
       tx: batch,
-      active: [...active.values()].map((t) => ({
-        id: t.id,
-        service: t.service,
-        elapsed: now - t.start,
-        step: t.current ? `${t.current.t}: ${t.current.name}` : '',
-      })),
+      active: activeList(now),
     };
+    // 5초마다 런타임 지표와 커넥션 풀 상태를 함께 보낸다
+    if (tick++ % 5 === 0) {
+      payload.rt = runtimeSample();
+      if (tick === 1 || tick % 60 === 1) payload.rtInfo = runtimeInfo();
+      payload.pools = [...pools.entries()].map(([name, p]) => {
+        let st = {};
+        try { st = p.stat() || {}; } catch {}
+        const o = { name, ...st, acqN: p.n, acqAvg: p.n ? p.sum / p.n : 0, acqMax: p.max };
+        p.n = 0; p.sum = 0; p.max = 0;
+        return o;
+      });
+    }
     callCollector(`${collector}/ingest`, {
       method: 'POST',
       headers: { 'content-type': 'application/json', 'x-watching-key': key },
       body: JSON.stringify(payload),
-    }).catch(() => {});
+    })
+      .then(async (res) => {
+        if (!DIAG_ON || res.status !== 200) return;
+        const cmds = (JSON.parse(await res.text()).cmd || []).slice(0, 3);
+        for (const cmd of cmds) {
+          if (running.has(cmd.id)) continue;
+          running.add(cmd.id);
+          const done = (body) =>
+            callCollector(`${collector}/ingest`, { method: 'POST', headers: { 'content-type': 'application/json', 'x-watching-key': key }, body: JSON.stringify({ type: 'diag', agent, id: cmd.id, ...body }) }).catch(() => {});
+          runDiag(cmd, activeList).then((result) => done({ ok: true, result }), (e) => done({ ok: false, error: e.message || String(e) })).finally(() => setTimeout(() => running.delete(cmd.id), 60000));
+        }
+      })
+      .catch(() => {});
   }, 1000).unref();
 
   return {
     transaction,
     current: () => als.getStore(), // 지금 흐름이 속한 트랜잭션 (없으면 undefined)
+    txId: () => { const t = als.getStore(); return t ? t.id : null; }, // 로그 파일에 찍어 두면 그 줄이 요청과 이어진다
+    // 로그 한 줄을 수집 서버로 보낸다. 요청을 처리하는 중이면 그 요청 번호가 함께 붙는다.
+    log(lv, msg) {
+      if (logBuf.length >= 2000) return; // 쏟아질 때는 버린다 (애플리케이션 메모리를 지킨다)
+      const tx = als.getStore();
+      logBuf.push({ t: Date.now(), lv, msg: String(msg).slice(0, 2000), ...(tx ? { tx: tx.id } : {}) });
+    },
+    // 다른 서비스를 부를 때 요청에 실을 traceparent 헤더 값. rec 는 그 호출의 구간 기록.
+    traceHeader(rec) {
+      const tx = als.getStore();
+      if (!tx) return '';
+      tx.out = true;
+      const i = Math.max(0, tx.steps.indexOf(rec));
+      return `00-${tx.trace}-${tx.id}${i.toString(16).padStart(4, '0').slice(-4)}-01`;
+    },
+    // DB 커넥션 풀 등록. stat() 은 { max, total, idle, waiting } 을 돌려준다.
+    pool(name, stat) {
+      if (!pools.has(name) && pools.size < 20) pools.set(name, { stat, n: 0, sum: 0, max: 0 });
+    },
+    // 커넥션을 받기까지 기다린 시간(ms)을 적는다
+    poolWait(name, ms) {
+      const p = pools.get(name);
+      if (!p) return;
+      p.n++;
+      p.sum += ms;
+      p.max = Math.max(p.max, ms);
+    },
     method: (name, fn) => step('method', name, null, fn),
     sql: (target, query, fn) => step('sql', query, target, fn),
     api: (target, url, fn) => step('api', url, target, fn),
