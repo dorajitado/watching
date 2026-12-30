@@ -141,7 +141,7 @@ module.exports = function createMwmon(S) {
         for (const k of L.hold.keys()) if (k.startsWith(a.id + '|') && !set.has(k.slice(a.id.length + 1))) L.hold.delete(k);
         const ripe = bad.filter((n) => held(`${a.id}|${n}`, true, a.for));
         on = ripe.length > 0 || (was && bad.length > 0);
-        setAlert(key, on, a.level, a.title, on ? `${list5(ripe.length ? ripe : bad)}${a.text ? ' · ' + a.text : ''}` : '지금은 해당하는 것이 없습니다', tg);
+        setAlert(key, on, a.level, a.title, on ? `${list5(ripe.length ? ripe : bad)}${a.text ? ' · ' + a.text : ''}` : '지금은 해당하는 것이 없습니다', tg, true);
         continue;
       } else if (a.gone) {
         if (r.partial) continue;
@@ -164,7 +164,7 @@ module.exports = function createMwmon(S) {
         }
       }
       const ripe = held(a.id, on, a.for);
-      setAlert(key, on && (ripe || was), a.level, a.title, detail, tg);
+      setAlert(key, on && (ripe || was), a.level, a.title, detail, tg, a.id !== 'down' && a.op !== 'drop');
     }
   }
   const firingOf = (name, list) => list.filter((a) => alertState.get(keyOf(name, a.id))).map((a) => ({ id: a.id, title: a.title, level: a.level, detail: (firing.get(keyOf(name, a.id)) || {}).detail || '' }));

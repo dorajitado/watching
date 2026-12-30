@@ -6,7 +6,7 @@ const os = require('node:os');
 const path = require('node:path');
 const http = require('node:http');
 const { spawn, spawnSync } = require('node:child_process');
-const { ROOT, until, sleep, freePort, start } = require('./helper');
+const { ROOT, pyLib, until, sleep, freePort, start } = require('./helper');
 
 const FIX = path.join(__dirname, 'fixtures');
 const stops = [];
@@ -51,9 +51,16 @@ test('Node: 안쪽 서버로 넘긴 요청은 한 번만 세고, 한글 주소�
   for (const q of live) q.destroy();
 });
 
+test('Node cluster: 요청을 받지 않는 관리용 프로세스는 나눠 받는 수에 넣지 않는다', async () => {
+  const a = await app(process.execPath, ['--require', path.join(ROOT, 'agent', 'auto.js'), path.join(FIX, 'busy', 'cluster.js')], 'edge-cluster');
+  await a.limit({ max: 2 });
+  assert.equal((await a.view()).insts.length, 2, '관리용 프로세스까지 셌다');
+  assert.ok(await a.burst(12, '/slow') <= 4, '프로세스마다 2건, 모두 4건까지여야 한다');
+});
+
 const py = process.platform === 'win32' ? 'python' : 'python3';
 const hasPy = spawnSync(py, ['--version']).status === 0;
-const LIB = [path.join(__dirname, 'lib-python', 'Lib', 'site-packages'), path.join(__dirname, 'lib-python')].find((d) => fs.existsSync(path.join(d, 'fastapi')));
+const LIB = pyLib('fastapi');
 const pyApp = (kind, name) => app(py, [path.join(FIX, 'python', 'app_edge.py'), kind], name, { PYTHONPATH: [path.join(ROOT, 'agent', 'python', 'auto'), kind === 'asgi' && LIB].filter(Boolean).join(path.delimiter) });
 
 test('Python WSGI: 잘못된 응답(None)을 돌려준 요청도 자리를 돌려준다', { skip: !hasPy && 'Python 이 없습니다' }, async () => {

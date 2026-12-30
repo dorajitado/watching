@@ -230,7 +230,7 @@ module.exports = function createAdminRoutes(S) {
         const id = dec(url.pathname.slice(13));
         S.watches = S.watches.filter((w) => w.id !== id);
         storage.setSetting('watches', S.watches);
-        alertState.delete(`watch:${id}`);
+        S.hushAlert(`watch:${id}`);
         return sendJson(res, 200, {});
       }
       if (url.pathname.startsWith('/api/targets/') && req.method === 'DELETE') {

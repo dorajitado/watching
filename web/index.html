@@ -172,7 +172,9 @@
   .ctRule > .note, .ctRule > .chip { flex: none; }
   .ctFrame { width: 100%; height: 380px; border: 1px solid var(--border); border-radius: 8px; display: block; }
   .ctBars { display: flex; align-items: flex-end; gap: 2px; height: 90px; border-bottom: 1px solid var(--axis); }
-  .dbSql { max-width: 520px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .rules td.dbSql { width: 46%; white-space: normal; overflow-wrap: anywhere; cursor: pointer; }
+  .dbSql > div { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; overflow: hidden; }
+  .dbSql > div.on { display: block; white-space: pre-wrap; }
   #systemBox > .panel + .panel, #systemBox .panel + .panel { margin-top: 12px; }
   #systemBox .mono { overflow-wrap: anywhere; }
   .haPair { display: flex; align-items: stretch; gap: 12px; margin: 12px 0; }
@@ -415,6 +417,7 @@
   .evl { display: grid; grid-template-columns: 58px 56px 1fr; gap: 8px; padding: 5px 0; border-bottom: 1px solid #242424; font-size: 12px; }
   .evl > :last-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
+  .mlab { display: none; }
   /* 휴대폰: 글이 주인공인 표는 한 줄에 다 넣지 않고, 짧은 것들 아래에 내용을 온전히 적는다 */
   @media (max-width: 640px) {
     .mstack table, .mstack tbody { display: block; }
@@ -423,8 +426,11 @@
     .mstack tr { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; padding: 9px 0; border-bottom: 1px solid var(--grid); }
     .mstack td { display: block; width: auto; max-width: none; padding: 0; border: 0; white-space: normal; overflow: visible; overflow-wrap: anywhere; }
     .mstack td.full { flex-basis: 100%; }
-    .mstack td.dbSql { max-height: 4.6em; overflow: hidden; }
+    .mstack td.dbSql { width: auto; }
     .mstack td.end { margin-left: auto; }
+    .mlab { display: inline; color: var(--ink-2); }
+    #ruleRows td.cond { flex: 1 1 calc(100% - 40px); }
+    #ruleRows td.own { flex-basis: 100%; }
     /* 로그 · 스레드 한 줄: 시각과 등급을 위에, 글은 아래 줄에 넓게 */
     .rk > summary { grid-template-columns: 22px minmax(0, 1fr) auto 12px !important; }
     .ctF { grid-template-columns: minmax(0, 1fr); }
@@ -1178,12 +1184,12 @@
     <!-- ===== 공통 ===== -->
     <section class="page" data-page="alerts">
       <div class="panel">
-        <h2 data-help="조건이 '지속 시간' 동안 계속될 때 '발생' 알림이 남고, 정상으로 돌아오면 '해소'가 남습니다. 지속 시간 0은 넘는 즉시 알린다는 뜻입니다. 화면의 정상·주의·문제 표시도 같은 기준을 씁니다.">알림 기준 <span class="note">넘으면 "발생", 돌아오면 "해소"가 알림 기록에 남습니다</span></h2>
+        <h2 data-help="조건이 '지속 시간' 동안 계속될 때 '발생' 알림이 남고, 정상으로 돌아와 30초 동안 이어지면 '해소'가 남습니다. 기준 근처에서 오르내리는 값 때문에 알림이 되풀이되지 않게 하기 위해서입니다. 지속 시간 0은 넘는 즉시 알린다는 뜻입니다. 화면의 정상·주의·문제 표시도 같은 기준을 씁니다.">알림 기준 <span class="note">넘으면 "발생", 돌아와서 30초 동안 정상이면 "해소"가 알림 기록에 남습니다</span></h2>
         <div class="quick" style="margin-bottom:10px"><span class="note">어느 대상의 기준을 정할까요?</span>
           <select class="inp" id="ruleScope" aria-label="기준을 정할 대상"></select>
           <span class="note" id="ruleScopeNote"></span>
         </div>
-        <table class="rules"><thead id="ruleHead"></thead><tbody id="ruleRows"></tbody></table>
+        <div class="mstack"><table class="rules"><thead id="ruleHead"></thead><tbody id="ruleRows"></tbody></table></div>
       </div>
       <div class="panel">
         <h2 data-help="위 표에 없는 조건을 직접 만듭니다. 예: 초당 처리량이 0 이하로 60초(요청이 끊김), 네트워크 송신이 50000KB/s 이상(이상 트래픽), 실행 중인 프로그램 수가 500개 이상.">직접 만든 조건 <span class="note">지표 · 방향 · 기준값 · 지속 시간 · 등급을 골라 만듭니다 · 서버와 애플리케이션</span></h2>

@@ -6,6 +6,7 @@
   let killMsg = null; // 세션 끊기·쿼리 취소의 결과 문구
   let openSql = null; // 펼쳐 둔 느린 쿼리(문장 모양)
   const plans = new Map(); // 문장 → 실행 계획 결과
+  const sqlOpen = new Set(); // 쿼리를 펼쳐 둔 세션 번호 (5초마다 다시 그려도 유지한다)
   const admin = () => typeof ME !== 'undefined' && ME && ME.role === 'admin';
   const here = (p) => cur.kind === 'db' && showing(`db-${p || cur.page}`);
   const box = (p) => document.querySelector(`section[data-page="db-${p}"] .dbBox`);
@@ -351,7 +352,7 @@
             const st = STATE[x.state] || STATE.idle;
             return `<tr><td><span class="st ${st[0]}">${st[1]}</span></td><td class="mono">#${x.id}</td><td>${esc(x.user)}<div class="note">${esc(x.client)}${x.app ? ' · ' + esc(x.app) : ''}</div></td>` +
               `<td class="end">${x.state === 'idle' ? '–' : x.state === 'idle-tx' ? fmtMs(x.xactMs) : fmtMs(x.runMs)}${x.wait && x.state !== 'idle' ? `<div class="note">${esc(x.wait)}</div>` : ''}</td>` +
-              `<td class="mono full dbSql" title="${esc(x.sql)}">${esc(x.sql || '')}</td><td style="white-space:nowrap">${x.state === 'idle' ? '' : kill(x)}</td></tr>`;
+              `<td class="mono full dbSql" data-sid="${esc(x.id)}" title="누르면 전체를 펼칩니다"><div class="${sqlOpen.has(String(x.id)) ? 'on' : ''}">${esc(x.sql || '')}</div></td><td style="white-space:nowrap">${x.state === 'idle' ? '' : kill(x)}</td></tr>`;
           }).join('') + '</tbody></table></div>'
         : '<div class="empty">다른 세션이 없습니다.</div>') +
       (then ? '</div>' : (admin() ? (s.control ? '' : '<div class="note" style="margin-top:8px">쿼리 취소 · 세션 끊기는 DB 에이전트 설정(WATCHING_DB_CONTROL=0)으로 막혀 있습니다.</div>') : '<div class="note" style="margin-top:8px">보기 전용 계정은 쿼리를 취소하거나 세션을 끊을 수 없습니다.</div>') +
@@ -438,6 +439,8 @@
       if (here('slow')) renderSlow();
       return;
     }
+    const cell = e.target.closest('.dbSql');
+    if (cell && !String(getSelection())) { const id = cell.dataset.sid, on = !sqlOpen.has(id); if (on) sqlOpen.add(id); else sqlOpen.delete(id); cell.firstElementChild.classList.toggle('on', on); return; }
     const srow = e.target.closest('.dbStmt');
     if (srow && !window.getSelection().toString()) {
       openStmt = openStmt === Number(srow.dataset.i) ? null : Number(srow.dataset.i);

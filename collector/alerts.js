@@ -16,6 +16,7 @@ module.exports = function createAlerts(S) {
   const heldSince = new Map();
   function held(key, on, forSec) {
     if (!on) { heldSince.delete(key); return false; }
+    if (alertState.get(key)) return true; // 이미 알린 문제는 잠깐 내려갔다 다시 넘어도 이어지는 것으로 본다
     if (!heldSince.has(key)) heldSince.set(key, unchecked.has(key) ? 0 : Date.now()); // 다시 켜기 전부터 이어지던 문제는 처음부터 세지 않는다 ("해소"와 같은 알림이 잇달아 가지 않게)
     return Date.now() - heldSince.get(key) >= (forSec || 0) * 1000 - 500;
   }
@@ -139,6 +140,9 @@ module.exports = function createAlerts(S) {
   }
   // 상태가 바뀔 때만(발생 ↔ 해소) 이벤트를 남긴다.
   const alertState = new Map();
+  // 기준값 근처에서 오르내리는 수치는 "발생 ↔ 해소"가 몇 초마다 되풀이된다. 그래서 수치로 판단하는 알림은 이 시간 동안 계속 정상일 때만 해소로 본다 (알리는 것은 늦추지 않는다)
+  const CALM_MS = process.env.WATCHING_CALM_MS ? Number(process.env.WATCHING_CALM_MS) || 0 : 30000;
+  const calmSince = new Map(); // key → 기준 아래로 내려온 때
   // 수집 서버가 꺼져 있던 동안의 판단:
   //  · 수집 서버가 꺼지기 전에 이미 끊겨 있던 대상 → "이미 알린 것"으로 둔다 (켤 때마다 같은 알림이 다시 쏟아지지 않게). 데이터가 다시 오면 해소로 기록된다.
   //  · 수집 서버가 꺼질 때까지 살아 있던 대상 → 켠 뒤 정해 둔 시간 안에 돌아오지 않으면 "응답 없음"으로 알린다 (꺼져 있는 사이에 죽은 서버를 놓치지 않게).
@@ -168,10 +172,17 @@ module.exports = function createAlerts(S) {
     }
     unchecked.clear();
   }, 600000).unref();
-  function setAlert(key, on, level, title, detail, target) {
+  // calm: 수치로 판단하는 알림. 정상으로 돌아온 것이 이어질 때만 해소한다
+  function setAlert(key, on, level, title, detail, target, calm) {
     // 앱과 웹사이트는 최근 1분을 모아 판단하므로, 켠 직후의 빈 1분을 보고 "해소"라고 하지 않는다
     if (!on && unchecked.has(key) && target && (target.kind === 'app' || target.kind === 'web') && Date.now() - START_AT < 65000) return;
     if (unchecked.size) unchecked.delete(key);
+    if (on || !calm || !alertState.get(key)) calmSince.delete(key);
+    else {
+      if (!calmSince.has(key)) calmSince.set(key, Date.now());
+      if (Date.now() - calmSince.get(key) < CALM_MS) return;
+      calmSince.delete(key);
+    }
     if (on && firing.has(key)) { const f = firing.get(key); f.detail = detail; f.level = level; } // 다시 알릴 때 최신 수치를 쓴다
     if (on === (alertState.get(key) || false)) return;
     alertState.set(key, on);
@@ -180,6 +191,9 @@ module.exports = function createAlerts(S) {
     // 누가 맡아 보던 문제였는지를 해소 기록에 남긴다
     pushEvent(on ? level : 'ok', on ? title : `${title} 해소`, was && was.ack ? `${detail} · 확인: ${was.ack.owner || was.ack.by}` : detail, target);
   }
+
+  // 조건이나 감시를 지우면 그것으로 울리던 알림은 기록 없이 내린다 (남겨 두면 "켜져 있는 문제"에 계속 보이고 다시 알리기도 이어진다)
+  function hushAlert(key) { for (const m of [alertState, firing, heldSince, calmSince, unchecked]) m.delete(key); }
 
   // ---------- 알림 확인 · 담당자 ----------
   // "내가 보고 있다"는 표시. 확인한 문제는 풀릴 때까지 다시 알리지 않는다 (기록과 해소 알림은 그대로).
@@ -229,14 +243,14 @@ module.exports = function createAlerts(S) {
       const v = values[r.metric];
       const hit = v != null && isFinite(v) && (r.op === '<=' ? v <= r.value : v >= r.value);
       const key = customKey(r, name);
-      setAlert(key, held(key, hit, r.for), r.level, r.name, `${METRIC_LABEL[r.metric]} ${v == null ? '–' : Number(v.toFixed(1))}${METRIC_UNIT[r.metric]} (기준 ${r.value}${METRIC_UNIT[r.metric]} ${r.op === '<=' ? '이하' : '이상'})`, { kind, name });
+      setAlert(key, held(key, hit, r.for), r.level, r.name, `${METRIC_LABEL[r.metric]} ${v == null ? '–' : Number(v.toFixed(1))}${METRIC_UNIT[r.metric]} (기준 ${r.value}${METRIC_UNIT[r.metric]} ${r.op === '<=' ? '이하' : '이상'})`, { kind, name }, true);
     }
   }
   // 조건을 지우거나 바꾸면 그 조건으로 울리던 알림은 조용히 내린다
   function setCustomRules(list) {
     const next = cleanCustom(list);
     const keep = new Set(next.map((r) => JSON.stringify(r)));
-    for (const r of customRules) if (!keep.has(JSON.stringify(r))) for (const k of [...alertState.keys()]) if (k.startsWith(`custom:${r.id}:`)) { alertState.delete(k); heldSince.delete(k); }
+    for (const r of customRules) if (!keep.has(JSON.stringify(r))) for (const k of [...alertState.keys()]) if (k.startsWith(`custom:${r.id}:`)) hushAlert(k);
     customRules = next;
     storage.setSetting('customRules', customRules);
   }
@@ -256,5 +270,5 @@ module.exports = function createAlerts(S) {
     }
   }
 
-  Object.assign(S, { firingList, ackAlert, unackAlert, deliver, muteState, setMute, endMute, publicRules, ruleOf, heldSince, held, procKey, watchHit, checkWatches, LEVEL_LABEL, mailTo, queueMail, notify, pushEvent, alertState, START_AT, aliveUntil, firing, setAlert, CUSTOM_METRICS, METRIC_LABEL, METRIC_UNIT, cleanCustom, customKey, checkCustom, setCustomRules, customState, checkAlive });
+  Object.assign(S, { hushAlert, firingList, ackAlert, unackAlert, deliver, muteState, setMute, endMute, publicRules, ruleOf, heldSince, held, procKey, watchHit, checkWatches, LEVEL_LABEL, mailTo, queueMail, notify, pushEvent, alertState, START_AT, aliveUntil, firing, setAlert, CUSTOM_METRICS, METRIC_LABEL, METRIC_UNIT, cleanCustom, customKey, checkCustom, setCustomRules, customState, checkAlive });
 };

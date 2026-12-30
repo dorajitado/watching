@@ -283,6 +283,7 @@ function closeFunctions(tx, error) {
 function createTracer({ agent, collector: where = 'http://127.0.0.1:7700', key = '' }) {
   const urls = collectorList(where);
   const send = (body) => callCollector(`${urls.now()}/ingest`, { method: 'POST', headers: { 'content-type': 'application/json', 'x-watching-key': key }, body });
+  let took = false; // 이 프로세스가 요청을 받은 적이 있는가
   const active = new Map(); // 진행 중인 트랜잭션
   const pools = new Map(); // DB 커넥션 풀: 이름 → { stat(), n, sum, max } (획득 대기 시간 누적)
   let tick = 0;
@@ -349,7 +350,7 @@ function createTracer({ agent, collector: where = 'http://127.0.0.1:7700', key =
       fn: null, calls: 0, closed: false, failed: [], nodes: [], lastErr: null, top: { i: -1, kids: 0, last: null },
     };
     txOpen++;
-    active.set(tx.id, tx);
+    active.set(tx.id, tx); took = true;
     let error = null, thrown = null;
     try {
       return await als.run(tx, handler);
@@ -486,6 +487,7 @@ function createTracer({ agent, collector: where = 'http://127.0.0.1:7700', key =
   // Node 는 주소 찾기를 앱과 함께 쓰는 네 자리에서 처리하므로 앱이 다른 서비스를 부를 때까지 느려진다.
   // 실패하면 조금씩 더 쉰다(최대 4초). 그동안의 기록은 모아 두었다가 함께 보낸다.
   let sending = false, failed = 0, restUntil = 0;
+  const boss = () => { if (took) return false; const c = require('node:cluster'); return c.isPrimary && Object.keys(c.workers || {}).length > 0; }; // 일꾼만 띄우고 요청은 받지 않는 프로세스인가 (cluster)
   const flush = (round) => {
     const now = Date.now();
     if (sending || (!round && now < restUntil)) return;
@@ -502,6 +504,7 @@ function createTracer({ agent, collector: where = 'http://127.0.0.1:7700', key =
       tx: batch,
       active: activeList(now),
       ctl: CONTROL_ON ? (ctl ? ctl.v : 0) : -1, // 지금 따르는 "몰림 막기" 설정의 번호 (-1 = 받지 않는다)
+      ...(boss() ? { boss: true } : {}), // 몇 개의 프로세스가 나눠 받는지 셀 때 뺀다
     };
     const stopped = blocked;
     if (stopped.size) { payload.blocked = Object.fromEntries(stopped); blocked = new Map(); }

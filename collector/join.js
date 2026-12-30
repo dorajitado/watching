@@ -35,7 +35,7 @@ if (myUrl && !/^https?:\/\/[^\s,]+$/.test(myUrl)) die('--url 에는 http:// 또�
   if (!local && shut) console.log('이 서버가 다른 컴퓨터의 접속을 받도록 collector/project.json 의 "host" 를 "0.0.0.0" 으로 바꿨습니다.');
   fs.writeFileSync(cfg.KEY_FILE, JSON.stringify({ ...cfg.project, ...r.project, ...(local || (cfg.project.host && !shut) ? {} : { host: '0.0.0.0' }), ...(r.tls ? { tls: true } : {}) }, null, 2));
   net.save({ id, role: 'standby', epoch: r.epoch, secret: r.secret, peer: { id: r.id, url }, keepOld: fs.existsSync(path.join(net.DIR, 'watching.db')) });
-  console.log(`주 서버(${url})와 연결했습니다. 에이전트에게는 이 서버의 주소를 ${r.you} 로 알려 줍니다.${r.code !== net.codeId() ? '\n! 두 서버의 프로그램 버전이 다릅니다. 같은 버전으로 맞추는 것이 좋습니다.' : ''}${r.needTls ? '\n! 주 서버는 HTTPS 를 쓰는데 이 서버는 쓰지 않습니다. 이 서버에도 인증서를 넣어야 다른 PC 에서 화면을 열 수 있습니다 (README 의 HTTPS 참고).' : ''}\n이제 예비 서버로 켭니다. 다음부터는 평소처럼 node collector/server.js 로 켜면 됩니다.`);
+  console.log(`주 서버(${url})와 연결했습니다. 에이전트에게는 이 서버의 주소를 ${r.you} 로 알려 줍니다.${r.code !== net.codeId() ? '\n! 두 서버의 프로그램 버전이 다릅니다. 같은 버전으로 맞추는 것이 좋습니다.' : ''}${!r.needTls ? '' : r.tlsWhy === 'openssl' ? '\n! 주 서버 컴퓨터에 openssl 이 없어 이 서버의 인증서를 만들어 주지 못했습니다. 이대로는 HTTPS 를 쓰는 에이전트가 이 서버로 옮겨 오지 못합니다.\n  주 서버에 openssl 을 설치하고(리눅스: apt install openssl · 윈도우: Git for Windows) 화면에서 새 코드를 받아 이 명령을 --force 와 함께 다시 실행하세요.' : '\n! 주 서버는 HTTPS 를 쓰는데 이 서버는 쓰지 않습니다. 이 서버에도 인증서를 넣어야 에이전트가 옮겨 오고 다른 PC 에서 화면을 열 수 있습니다 (README 의 HTTPS 참고).'}\n이제 예비 서버로 켭니다. 다음부터는 평소처럼 node collector/server.js 로 켜면 됩니다.`);
   for (const k of Object.keys(require.cache)) delete require.cache[k]; // 방금 바꾼 설정으로 다시 읽는다
   process.argv.splice(1, process.argv.length, path.join(__dirname, 'server.js'));
   require('./server');

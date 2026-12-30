@@ -342,9 +342,9 @@ module.exports = function createRum({ storage, key, touch, broadcast, setAlert, 
       const R = (k) => ruleOf('web', name, k);
       const on = (k, cond) => held(`web:${k}:${name}`, R(k).on && cond, R(k).for);
       const failRate = stat.ajax ? (stat.ajaxFail / stat.ajax) * 100 : 0;
-      setAlert(`web:jsErr:${name}`, on('jsErr', stat.err >= R('jsErr').value), 'serious', '화면 에러 급증', `최근 1분 ${stat.err}건`, tg);
-      setAlert(`web:load:${name}`, on('load', loads.length >= 3 && stat.load >= R('load').value), 'warning', '페이지 로딩 지연', `최근 1분 평균 ${Math.round(stat.load)}ms`, tg);
-      setAlert(`web:ajaxFail:${name}`, on('ajaxFail', stat.ajax >= 10 && failRate >= R('ajaxFail').value), 'serious', '서버 호출 실패 증가', `최근 1분 ${stat.ajax}건 중 ${stat.ajaxFail}건 실패`, tg);
+      setAlert(`web:jsErr:${name}`, on('jsErr', stat.err >= R('jsErr').value), 'serious', '화면 에러 급증', `최근 1분 ${stat.err}건`, tg, R('jsErr').on);
+      setAlert(`web:load:${name}`, on('load', loads.length >= 3 && stat.load >= R('load').value), 'warning', '페이지 로딩 지연', `최근 1분 평균 ${Math.round(stat.load)}ms`, tg, R('load').on);
+      setAlert(`web:ajaxFail:${name}`, on('ajaxFail', stat.ajax >= 10 && failRate >= R('ajaxFail').value), 'serious', '서버 호출 실패 증가', `최근 1분 ${stat.ajax}건 중 ${stat.ajaxFail}건 실패`, tg, R('ajaxFail').on);
     }
   }
 

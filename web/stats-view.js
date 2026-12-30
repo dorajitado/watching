@@ -150,10 +150,12 @@
     if (!cv) return;
     const { g, w, h } = fit(cv);
     if (!w || !t) return;
-    const ls = lines(), B = { L: 46, T: 8, R: 10, B: 20, w, h }, win = t.to - t.from;
+    const ls = lines(), B = { L: 46, T: 8, R: 10, B: 20, w, h };
+    // 1분 칸은 기간이 시작되기 조금 전부터일 수 있다. 축을 그 칸에 맞춰, 선이 축 밖으로 나가지 않게 한다
+    const ts = ls.flatMap((l) => l.pts.map((p) => p.t)), from = Math.min(t.from, ...ts.map((x) => x - t.step / 2)), to = Math.max(t.to, ...ts), win = to - from;
     const yMax = niceCeil(Math.max(1, ...ls.flatMap((l) => l.pts.map((p) => p.v || 0))));
-    const X = (x) => B.L + ((x - t.from) / win) * (w - B.L - B.R), Y = (v) => B.T + (1 - v / yMax) * (h - B.T - B.B);
-    drawFrame(g, B, t.to, yMax, (v) => (st.metric === 'avg' && yMax >= 1000 ? (v / 1000).toFixed(1) + 's' : yMax >= 10 ? cnt(Math.round(v)) : v.toFixed(1)), win);
+    const X = (x) => B.L + ((x - from) / win) * (w - B.L - B.R), Y = (v) => B.T + (1 - v / yMax) * (h - B.T - B.B);
+    drawFrame(g, B, to, yMax, (v) => (st.metric === 'avg' && yMax >= 1000 ? (v / 1000).toFixed(1) + 's' : yMax >= 10 ? cnt(Math.round(v)) : v.toFixed(1)), win);
     for (const l of ls) {
       g.strokeStyle = g.fillStyle = COLORS[l.c]; g.lineWidth = 2; g.lineJoin = 'round';
       let prev = null;

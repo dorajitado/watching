@@ -34,8 +34,8 @@ module.exports = function createAnomaly({ storage, setAlert, targets }) {
         const label = basis === 'week' ? WEEK_LABEL : DAY_LABEL;
         const slow = !!(ready && cur.avg != null && cur.avg > bAvg.mean + 4 * bAvg.sd && cur.avg > bAvg.mean * 2 && cur.avg - bAvg.mean > 100);
         const drop = !!(ready && bTps.mean >= 1 && (cur.tps || 0) < bTps.mean - 4 * bTps.sd && (cur.tps || 0) < bTps.mean * 0.3);
-        setAlert(`anom:app:${t.name}:slow`, slow, 'warning', '평소와 다름 · 응답이 느려짐', slow ? `최근 3분 평균 ${Math.round(cur.avg)}ms — 평소(${label}) ${Math.round(bAvg.mean)}ms 의 ${(cur.avg / bAvg.mean).toFixed(1)}배` : '평소 수준으로 돌아옴', tg);
-        setAlert(`anom:app:${t.name}:drop`, drop, 'warning', '평소와 다름 · 요청이 크게 줄어듦', drop ? `최근 3분 1초에 ${(cur.tps || 0).toFixed(1)}건 — 평소(${label}) ${bTps.mean.toFixed(1)}건` : '평소 수준으로 돌아옴', tg);
+        setAlert(`anom:app:${t.name}:slow`, slow, 'warning', '평소와 다름 · 응답이 느려짐', slow ? `최근 3분 평균 ${Math.round(cur.avg)}ms — 평소(${label}) ${Math.round(bAvg.mean)}ms 의 ${(cur.avg / bAvg.mean).toFixed(1)}배` : '평소 수준으로 돌아옴', tg, true);
+        setAlert(`anom:app:${t.name}:drop`, drop, 'warning', '평소와 다름 · 요청이 크게 줄어듦', drop ? `최근 3분 1초에 ${(cur.tps || 0).toFixed(1)}건 — 평소(${label}) ${bTps.mean.toFixed(1)}건` : '평소 수준으로 돌아옴', tg, true);
         if (ready) out.push({ what: '평균 응답시간', unit: 'ms', usual: bAvg.mean, sd: bAvg.sd, now: cur.avg, odd: slow }, { what: '초당 요청', unit: '건', usual: bTps.mean, sd: bTps.sd, now: cur.tps || 0, odd: drop });
         state.set(`app:${t.name}`, { ready: !!ready, minutes: base.length, basis, label, items: out });
       } else if (t.kind === 'server') {
@@ -49,8 +49,8 @@ module.exports = function createAnomaly({ storage, setAlert, targets }) {
         const label = basis === 'week' ? WEEK_LABEL : DAY_LABEL;
         const cpu = !!(ready && cur.cpu != null && cur.cpu > bCpu.mean + 4 * bCpu.sd && cur.cpu - bCpu.mean > 25);
         const mem = !!(ready && cur.mem != null && cur.mem > bMem.mean + 4 * bMem.sd && cur.mem - bMem.mean > 15);
-        setAlert(`anom:server:${t.name}:cpu`, cpu, 'warning', '평소와 다름 · CPU 가 평소보다 높음', cpu ? `최근 3분 평균 ${cur.cpu.toFixed(0)}% — 평소(${label}) ${bCpu.mean.toFixed(0)}%` : '평소 수준으로 돌아옴', tg);
-        setAlert(`anom:server:${t.name}:mem`, mem, 'warning', '평소와 다름 · 메모리가 평소보다 높음', mem ? `최근 3분 평균 ${cur.mem.toFixed(0)}% — 평소(${label}) ${bMem.mean.toFixed(0)}%` : '평소 수준으로 돌아옴', tg);
+        setAlert(`anom:server:${t.name}:cpu`, cpu, 'warning', '평소와 다름 · CPU 가 평소보다 높음', cpu ? `최근 3분 평균 ${cur.cpu.toFixed(0)}% — 평소(${label}) ${bCpu.mean.toFixed(0)}%` : '평소 수준으로 돌아옴', tg, true);
+        setAlert(`anom:server:${t.name}:mem`, mem, 'warning', '평소와 다름 · 메모리가 평소보다 높음', mem ? `최근 3분 평균 ${cur.mem.toFixed(0)}% — 평소(${label}) ${bMem.mean.toFixed(0)}%` : '평소 수준으로 돌아옴', tg, true);
         if (ready) out.push({ what: 'CPU', unit: '%', usual: bCpu.mean, sd: bCpu.sd, now: cur.cpu, odd: cpu }, { what: '메모리', unit: '%', usual: bMem.mean, sd: bMem.sd, now: cur.mem, odd: mem });
         state.set(`server:${t.name}`, { ready: !!ready, minutes: base.length, basis, label, items: out });
       }

@@ -247,7 +247,7 @@ function lineChart(id, getData, opt) {
     // own: 그래프가 자기 데이터와 기간을 직접 들고 있는 경우 (런타임 화면)
     const own = opt.own ? opt.own() : null;
     const hist = own ? own.past : RANGE && HIST[id] && H.key === `${cur.kind}:${cur.name}`;
-    const win = own ? own.to - own.from : hist ? H.to - H.from : WINDOW;
+    const win = own ? own.to - own.from : hist ? H.to - Math.min(H.from, H.rows.length ? H.rows[0].t : H.from) : WINDOW; // 첫 칸이 기간보다 조금 먼저 시작하면 거기에 맞춘다
     const now = own ? own.to : hist ? H.to : Date.now();
     const box = { L: 40, T: 8, R: 10, B: 20, w, h };
     const data = own ? getData().filter((d) => d.v != null) : hist ? H.rows.map((r) => ({ t: r.t, v: HIST[id](r) })).filter((d) => d.v != null) : getData().filter((d) => d.t >= now - WINDOW);
@@ -1823,7 +1823,7 @@ function renderRuleRows() {
     const r = mine || base;
     const id = `${g}.${k}`;
     const dis = ruleScope && !mine ? 'disabled' : '';
-    return `<tr>${ruleScope ? `<td class="fit"><input type="checkbox" data-own="${id}" ${mine ? 'checked' : ''} aria-label="${esc(label)} 이 대상만 따로 정함"></td>` : ''}<td class="fit"><input type="checkbox" data-rule="${id}" ${r.on ? 'checked' : ''} ${dis} aria-label="${esc(label)} 알림 사용"></td><td>${ruleScope ? '' : `<span class="note">${RULE_GROUP[g]}</span> · `}${esc(label)}</td><td><input class="inp" type="number" min="0" data-value="${id}" value="${r.value}" ${dis} aria-label="${esc(label)} 기준값"> <span class="note">${unit}</span></td><td>${hasFor ? `<input class="inp" type="number" min="0" max="3600" step="1" style="width:84px" data-for="${id}" value="${r.for || 0}" ${dis} aria-label="${esc(label)} 지속 시간"> <span class="note">초${(r.for || 0) === 0 ? ' (즉시)' : ''}</span>` : '<span class="note">–</span>'}</td></tr>`;
+    return `<tr>${ruleScope ? `<td class="fit own"><label><input type="checkbox" data-own="${id}" ${mine ? 'checked' : ''} aria-label="${esc(label)} 이 대상만 따로 정함"> <span class="mlab">따로 정함</span></label></td>` : ''}<td class="fit"><input type="checkbox" data-rule="${id}" ${r.on ? 'checked' : ''} ${dis} aria-label="${esc(label)} 알림 사용"></td><td class="cond">${ruleScope ? '' : `<span class="note">${RULE_GROUP[g]}</span> · `}${esc(label)}</td><td><span class="mlab">기준</span> <input class="inp" type="number" min="0" data-value="${id}" value="${r.value}" ${dis} aria-label="${esc(label)} 기준값"> <span class="note">${unit}</span></td><td>${hasFor ? `<span class="mlab">지속</span> <input class="inp" type="number" min="0" max="3600" step="1" style="width:84px" data-for="${id}" value="${r.for || 0}" ${dis} aria-label="${esc(label)} 지속 시간"> <span class="note">초${(r.for || 0) === 0 ? ' (즉시)' : ''}</span>` : '<span class="note">–</span>'}</td></tr>`;
   }).join('');
 }
 // 화면에 적힌 값을 RULES 에 옮긴다 (대상을 바꾸거나 저장하기 직전에)

@@ -70,7 +70,7 @@ module.exports = function createControl(S) {
     if (typeof msg.ctl !== 'number') return null; // 이 기능을 모르는 옛 에이전트
     let m = seen.get(name);
     if (!m) seen.set(name, (m = new Map()));
-    m.set(String(msg.inst || '').slice(0, 120), { v: msg.ctl, t: now });
+    m.set(String(msg.inst || '').slice(0, 120), { v: msg.ctl, t: now, boss: msg.boss === true });
     if (m.size > 200) for (const [k, x] of m) if (now - x.t > MIN) m.delete(k);
     const q = recent.get(name) || [];
     if (msg.blocked && typeof msg.blocked === 'object') {
@@ -92,7 +92,8 @@ module.exports = function createControl(S) {
   function view(name, from, to) {
     const now = Date.now();
     const c = get(name);
-    const list = [...(seen.get(name) || [])].filter(([, x]) => now - x.t < 30000).map(([inst, x]) => ({ inst, off: x.v < 0, applied: x.v === c.v }));
+    const near = [...(seen.get(name) || [])].filter(([, x]) => now - x.t < 30000), work = near.filter(([, x]) => !x.boss); // 요청을 받는 프로세스만 센다 (gunicorn 의 관리용 프로세스 등은 빼고)
+    const list = (work.length ? work : near).map(([inst, x]) => ({ inst, off: x.v < 0, applied: x.v === c.v }));
     const app = apps.get(name);
     const alive = !!app && now - (app.active ? app.active.t : 0) < 30000;
     const peak = db.prepare('SELECT max(active) AS n, min(t) AS since FROM app_stats WHERE name = ?').get(name);

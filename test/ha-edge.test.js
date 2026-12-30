@@ -131,10 +131,12 @@ test('정전으로 마지막 몇 초를 잃은 주 서버가 다시 켜지면, �
   { const db = new DatabaseSync(path.join(a.dir, 'watching.db'), { readOnly: true }); db.prepare('VACUUM INTO ?').run(copy); db.close(); }
   await a.ingest({ type: 'app', agent: 'shop', tx: [tx({ service: 'GET /잃어버린' })] });
   assert.ok(await until(() => query(b.dir, "SELECT id FROM tx WHERE service = 'GET /잃어버린'").length === 1));
+  const alive = conf(a.dir).run; // 켜져 있는 동안의 표시. 제대로 끄면 지워지고, 정전이면 남는다
+  assert.ok(alive, '켜져 있는 동안의 표시가 없다');
   await a.stop({ keep: true, flush: false });
   for (const x of ['-wal', '-shm']) fs.rmSync(path.join(a.dir, 'watching.db' + x), { force: true });
   fs.copyFileSync(copy, path.join(a.dir, 'watching.db'));
-  conf(a.dir, (c) => { assert.ok(c.run, '켜져 있는 동안의 표시가 없다'); c.run = typeof c.run === 'number' ? c.run - 100000 : 'other-boot'; });
+  conf(a.dir, (c) => { c.run = typeof alive === 'number' ? alive - 100000 : 'other-boot'; });
   await a.boot(FAST);
   await a.ingest({ type: 'app', agent: 'shop', tx: [tx({ service: 'GET /다시켠뒤' })] });
   const list = (d) => query(d, 'SELECT service FROM tx ORDER BY id').map((x) => x.service).join();
@@ -150,4 +152,19 @@ test('길목에서 엿들은 물음을 되풀이해 보내도 받지 않는다',
   b.child = run(['collector/server.js'], b);
   assert.ok(await until(() => heard.length > 3, 10000)); await stop(b.child);
   for (const body of heard.slice(0, 4)) { const r = await fetch(a.base + '/ha/rpc', { method: 'POST', body }); assert.equal(r.status, 409); }
+});
+
+test('자리를 바꾼 뒤 바깥 프로세스만 갑자기 죽어도 안쪽 프로세스가 남지 않고, 바로 다시 켜면 이어서 따라간다', async () => {
+  const { a, b } = await pair();
+  assert.equal((await a.post('/api/ha', { do: 'switch' })).status, 200);
+  assert.ok(await until(async () => (await role(b.base)) === 'active' && ((await health(a.base)) || {}).phase === 'follow', 15000), b.child.log);
+  const li = await fetch(b.base + '/api/auth/login', { method: 'POST', headers: J, body: JSON.stringify({ name: a.admin.name, password: a.admin.password }) });
+  const cookie = (li.headers.get('set-cookie') || '').split(';')[0];
+  assert.equal((await fetch(b.base + '/api/ha', { method: 'POST', headers: { ...J, cookie }, body: JSON.stringify({ do: 'switch' }) })).status, 200);
+  assert.ok(await until(async () => (await role(a.base)) === 'active' && ((await health(b.base)) || {}).phase === 'follow', 15000), b.child.log);
+  await stop(b.child, 'SIGKILL'); // 서비스 관리자가 아는 것은 바깥 프로세스뿐이다
+  b.child = run(['collector/server.js'], b);
+  assert.ok(await until(async () => b.child.exitCode == null && /예비/.test(b.child.log) && ((await health(b.base)) || {}).phase === 'follow', 12000), `다시 켜지지 않았다 (${b.child.exitCode}): ${b.child.log.slice(-400)}`);
+  await stop(b.child, 'SIGKILL');
+  assert.ok(await until(async () => !(await health(b.base)), 5000), '끈 뒤에도 누군가 그 자리에서 답한다');
 });

@@ -17,7 +17,7 @@ module.exports = function createIngest(S) {
     // 항목 하나: 기준을 넘은 상태가 지속 시간만큼 이어지면 알린다
     const check = (k, value, level, title, detail, sub = '') => {
       const r = ruleOf('server', a, k);
-      setAlert(`${k}:${a}${sub}`, held(`${k}:${a}${sub}`, r.on && value >= r.value, r.for), level, title, detail, tg);
+      setAlert(`${k}:${a}${sub}`, held(`${k}:${a}${sub}`, r.on && value >= r.value, r.for), level, title, detail, tg, r.on);
     };
     check('cpu', m.cpu, 'warning', 'CPU 사용률 높음', `${m.cpu.toFixed(0)}%`);
     const memPct = (m.memUsed / m.memTotal) * 100;
@@ -59,9 +59,9 @@ module.exports = function createIngest(S) {
     const span = wide ? '최근 1분' : '최근 10초';
     const R = (k) => ruleOf('app', name, k);
     const on = (k, cond) => held(`${k === 'errRate' ? 'err' : k}:${name}`, R(k).on && cond, R(k).for);
-    setAlert(`err:${name}`, on('errRate', enough && (!wide || w.errs >= 3) && w.errRate >= R('errRate').value), 'critical', '에러율 급증', `${span} ${w.errRate.toFixed(1)}% (${w.count}건 중 ${w.errs}건 실패)`, tg);
-    setAlert(`slow:${name}`, on('slow', enough && w.avg >= R('slow').value), 'serious', '응답시간 지연', `${span} 평균 ${w.avg.toFixed(0)}ms (${w.count}건)`, tg);
-    setAlert(`active:${name}`, on('active', stat.active >= R('active').value), 'serious', '액티브 트랜잭션 적체', `${stat.active}건 진행 중`, tg);
+    setAlert(`err:${name}`, on('errRate', enough && (!wide || w.errs >= 3) && w.errRate >= R('errRate').value), 'critical', '에러율 급증', `${span} ${w.errRate.toFixed(1)}% (${w.count}건 중 ${w.errs}건 실패)`, tg, R('errRate').on);
+    setAlert(`slow:${name}`, on('slow', enough && w.avg >= R('slow').value), 'serious', '응답시간 지연', `${span} 평균 ${w.avg.toFixed(0)}ms (${w.count}건)`, tg, R('slow').on);
+    setAlert(`active:${name}`, on('active', stat.active >= R('active').value), 'serious', '액티브 트랜잭션 적체', `${stat.active}건 진행 중`, tg, R('active').on);
     checkCustom('app', name, { tps: recent.length ? count / recent.length : 0, avg, errRate, errs, active: stat.active });
   }
 

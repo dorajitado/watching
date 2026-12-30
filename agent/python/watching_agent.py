@@ -1672,6 +1672,8 @@ def _send_loop():
                     info_sent = True
             tick += 1
             msg['ctl'] = (_ctl[0].v if _ctl[0] else 0) if CFG.get('control', True) else -1  # 지금 따르는 "몰림 막기" 설정의 번호
+            if _role['forked'] and not _served[0]:
+                msg['boss'] = True  # 일꾼만 갈라내고 요청은 받지 않는 프로세스 (gunicorn 등): 몇 개가 나눠 받는지 셀 때 뺀다
             stopped = {}
             for k in list(_blocked):
                 stopped[k] = _blocked.pop(k, 0)

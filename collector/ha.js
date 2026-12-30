@@ -18,6 +18,7 @@ const LATE_MS = Number(process.env.WATCHING_HA_LATE_MS) || 60000; // 예비 서�
 // 자체 서명 인증서로 HTTPS 를 쓰고 있으면, 예비 서버의 인증서를 이 서버의 인증서로 발급해 준다.
 // 에이전트는 이 서버의 인증서를 믿도록 설치돼 있으므로, 따로 바꾸지 않아도 예비 서버에 접속할 수 있다.
 function issue(S, id, names) {
+  issue.why = '';
   if (!S.tlsFiles || !S.tlsInfo.selfSigned || !new crypto.X509Certificate(S.tlsFiles.cert).ca) return null;
   const dir = fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'watching-tls-')), f = (n) => path.join(dir, n);
   const clean = [...new Set(names)].filter((n) => typeof n === 'string' && /^[A-Za-z0-9.:_-]{1,100}$/.test(n)).slice(0, 40);
@@ -28,7 +29,7 @@ function issue(S, id, names) {
     run(['req', '-new', '-newkey', 'rsa:2048', '-nodes', '-sha256', '-keyout', f('key'), '-out', f('csr'), '-subj', `/CN=Watching Standby ${id}`]);
     run(['x509', '-req', '-in', f('csr'), '-CA', f('ca.crt'), '-CAkey', f('ca.key'), '-set_serial', '0x' + crypto.randomBytes(8).toString('hex').replace(/^./, '1'), '-days', '825', '-sha256', '-extfile', f('ext'), '-out', f('crt')]);
     return { cert: fs.readFileSync(f('crt'), 'utf8'), key: fs.readFileSync(f('key'), 'utf8'), ca: String(S.caPem) };
-  } catch (e) { console.error('[이중화] 예비 서버의 인증서를 만들지 못했습니다: ' + e.message.split('\n')[0]); return null; } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+  } catch (e) { issue.why = e.code === 'ENOENT' ? 'openssl' : 'error'; console.error('[이중화] 예비 서버의 인증서를 만들지 못했습니다: ' + (e.code === 'ENOENT' ? '이 컴퓨터에 openssl 이 없습니다' : e.message.split('\n')[0])); return null; } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 }
 
 module.exports = function createHa(S) {
@@ -78,7 +79,7 @@ module.exports = function createHa(S) {
     invite = null; seen = null;
     const tls = https ? null : issue(S, id, [...(Array.isArray(m.names) ? m.names : []), new URL(url).hostname.replace(/^\[|\]$/g, '')]);
     if (!tls && m.scheme !== 'https' && url.startsWith('https:') && !m.url) { conf.peer.url = url.replace('https:', 'http:'); save(); }
-    const out = net.seal(code, { tls, needTls: !!S.tlsFiles && !tls && !https, secret, id, epoch: log.epoch, you: conf.peer.url, project: { name: project.name, key: project.key, browserKey: project.browserKey }, code: net.codeId() }, 'joined');
+    const out = net.seal(code, { tls, needTls: !!S.tlsFiles && !tls && !https, tlsWhy: https ? '' : issue.why, secret, id, epoch: log.epoch, you: conf.peer.url, project: { name: project.name, key: project.key, browserKey: project.browserKey }, code: net.codeId() }, 'joined');
     res.writeHead(200, { 'content-type': 'application/octet-stream' }); res.end(out);
     S.ops.viewed({ name: '예비 서버', role: '' }, '이중화 연결', url, ip); // 감사 기록
     pushEvent('ok', '예비 서버를 연결했습니다', url);

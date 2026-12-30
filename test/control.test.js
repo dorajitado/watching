@@ -6,7 +6,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { spawn, spawnSync } = require('node:child_process');
-const { ROOT, until, sleep, freePort, start, fakeCollector } = require('./helper');
+const { ROOT, pyLib, until, sleep, freePort, start, fakeCollector } = require('./helper');
 
 const FIX = path.join(__dirname, 'fixtures');
 const stops = [];
@@ -31,7 +31,7 @@ const count = (list, code) => list.filter((r) => r.status === code).length;
 const hasJdk = spawnSync('javac', ['-version']).status === 0 && spawnSync('java', ['-version']).status === 0;
 const py = process.platform === 'win32' ? 'python' : 'python3';
 const hasPy = spawnSync(py, ['--version']).status === 0;
-const LIB = [path.join(__dirname, 'lib-python', 'Lib', 'site-packages'), path.join(__dirname, 'lib-python')].find((d) => fs.existsSync(path.join(d, 'fastapi')));
+const LIB = pyLib('fastapi');
 const pyEnv = (asgi) => ({ PYTHONPATH: [path.join(ROOT, 'agent', 'python', 'auto'), asgi && LIB].filter(Boolean).join(path.delimiter) });
 let classes;
 function javaDir() {

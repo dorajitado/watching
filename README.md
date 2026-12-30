@@ -41,7 +41,7 @@ npm test            # 전체 (약 1분 반)
 npm run test:quick  # 서버를 띄우지 않는 단위 테스트만 (1초)
 ```
 
-테스트는 실행할 때마다 빈 포트에 시험용 수집 서버를 따로 띄우고 임시 폴더에 저장합니다. 돌고 있는 수집 서버와 그 데이터 · 프로젝트 키는 건드리지 않습니다. 따로 설치할 것은 없습니다 (Node.js 내장 `node:test`).
+테스트는 실행할 때마다 빈 포트에 시험용 수집 서버를 따로 띄우고 임시 폴더에 저장합니다. 돌고 있는 수집 서버와 그 데이터 · 프로젝트 키는 건드리지 않습니다. 따로 설치할 것은 없습니다 (Node.js 내장 `node:test`). 윈도우와 리눅스(도커, JDK 21 · Python 3.14)에서 모두 돌려 봤습니다.
 
 | 파일 | 확인하는 것 |
 |---|---|
@@ -59,12 +59,13 @@ npm run test:quick  # 서버를 띄우지 않는 단위 테스트만 (1초)
 | `control.test.js` | 몰리는 요청 막기: 정한 수까지만 들여보내기, 끊기면 풀림, 수집 서버 주소가 둘일 때 (Node.js · Java · Python) |
 | `dbsnap.test.js` | 지난 시점의 DB 세션 |
 | `ha.test.js`, `ha-edge.test.js` | 이중화: 연결 · 따라 적기 · 이어받기 · 자리 바꾸기 · 끄기 / 네트워크만 끊김 · 오래된 기록 · 정전 · 함께 옮길 파일 |
-| `control-edge.test.js` | 몰림 막기의 까다로운 경우: 비동기 요청(실제 Tomcat · FastAPI), 이어 보내는 응답, 한글 주소 |
+| `control-edge.test.js` | 몰림 막기의 까다로운 경우: 비동기 요청(실제 Tomcat · FastAPI), 이어 보내는 응답, 한글 주소, 여러 프로세스로 도는 앱 |
 | `failover.test.js` | 에이전트가 예비 서버로 옮겨 가는지, 자체 서명 인증서를 쓰는 HTTPS 수집 서버에 붙는지 |
 | `profile.test.js` | 상시 프로파일링: 수집 서버의 합치기 · 권한, 실제 Node.js · JVM 프로세스에서 CPU 를 쓰는 함수 찾기 |
 | `python-agent.test.js` | Python 에이전트: 요청 · SQL · 외부 호출 · 프로파일. Python 이 없으면 건너뜀. Flask · FastAPI 는 아래 준비를 한 경우만 |
 | `java-real-libs.test.js` | 실제 OkHttp · Apache HttpClient 로 외부 호출 추적. 아래 준비를 한 경우만 |
 | `mw-templates.test.js` | 지표 글자 읽기와 계산, 기본 템플릿 전부를 제품별 가짜 페이지로 |
+| `alert-calm.test.js` | 기준 근처에서 오르내리는 값이 알림을 되풀이하지 않는지, 울리는 중에 지운 조건과 감시 |
 | `mw-alerts.test.js` | 미들웨어 알림: 지속 시간, 사라진 것, 줄어든 것 (시계를 흉내 냄) |
 | `middleware.test.js` | 추가 → 값 → 알림 → 해소, 권한, 직접 만든 템플릿, 재시작 뒤 유지 |
 
@@ -109,6 +110,12 @@ OkHttp · Apache HttpClient · Tomcat · Flask · FastAPI 로 확인하는 테�
 | `WATCHING_METHODS_IGNORE=...` | 적어 준 것은 뺍니다 |
 
 한계: Python 3.11 이하와 JDK 24 이상에서는 함수 흐름이 나오지 않습니다. Node.js 의 ESM(`import`) 앱은 22.15 이상이 필요합니다. Java 에서 다른 스레드로 넘긴 일(@Async, CompletableFuture)은 그 요청에 이어지지 않습니다. JDK 에 들어 있는 간이 서버(`com.sun.net.httpserver`)에서 답을 다른 스레드로 미루는 요청은 처음 스레드가 돌아온 때까지만 잽니다 (Tomcat · Jetty · Undertow 같은 서블릿 서버는 답이 나갈 때까지 잽니다).
+
+### 몰림 막기: 한꺼번에 처리할 수 정하기
+
+애플리케이션의 "몰림 막기" 메뉴에서 켭니다. 정한 수는 **프로세스 하나마다** 따로 셉니다. 프로세스가 3개이고 10건으로 정하면 모두 합쳐 30건까지 들어갑니다.
+
+gunicorn 의 기본 방식(sync)은 프로세스 하나가 한 번에 한 건만 처리하므로 2건 이상으로 정하면 걸릴 일이 없습니다. `--threads` 나 gevent · uvicorn 처럼 한 프로세스가 여러 건을 함께 처리할 때 쓸모가 있습니다.
 
 ## DB · 네트워크 장비
 

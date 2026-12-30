@@ -35,7 +35,7 @@ function launch(dir, port, env) {
   return new Promise((ok, no) => {
     const child = spawn(process.execPath, [path.join(ROOT, 'collector', 'server.js')], {
       cwd: ROOT,
-      env: { ...process.env, WATCHING_PORT: String(port), WATCHING_DATA: dir, WATCHING_PROJECT_FILE: path.join(dir, 'project.json'), WATCHING_HOST: '127.0.0.1', NODE_NO_WARNINGS: '1', ...env },
+      env: { ...process.env, WATCHING_PORT: String(port), WATCHING_DATA: dir, WATCHING_PROJECT_FILE: path.join(dir, 'project.json'), WATCHING_HOST: '127.0.0.1', NODE_NO_WARNINGS: '1', WATCHING_CALM_MS: '0', ...env }, // 해소를 기다리는 시간은 따로 시험한다 (alert-calm.test.js)
       stdio: ['ignore', 'pipe', 'pipe'],
     });
     let out = '';
@@ -170,4 +170,11 @@ function run(args, { env, cwd, ms = 20000 } = {}) {
   return done;
 }
 
-module.exports = { ROOT, start, sleep, until, sample, tx, fakeCollector, run, freePort };
+// 실제 Python 패키지를 받아 둔 폴더 (README 의 "테스트"). 가상 환경 안의 자리가 윈도우와 리눅스에서 다르다
+function pyLib(pkg) {
+  const v = path.join(__dirname, 'lib-python'), lib = path.join(v, 'lib');
+  const inLib = fs.existsSync(lib) ? fs.readdirSync(lib).filter((d) => d.startsWith('python')).map((d) => path.join(lib, d, 'site-packages')) : [];
+  return [path.join(v, 'Lib', 'site-packages'), ...inLib, v].find((d) => fs.existsSync(path.join(d, pkg)));
+}
+
+module.exports = { pyLib, ROOT, start, sleep, until, sample, tx, fakeCollector, run, freePort };

@@ -126,15 +126,15 @@ module.exports = function createDbmon({ storage, touch, broadcast, setAlert, hel
     setAlert(`db:${name}:down`, !!s.down, 'critical', 'DB 접속 불가', s.down || '', tg);
     if (!s.down) {
       const pct = m.maxConn ? (m.conn / m.maxConn) * 100 : 0;
-      setAlert(`db:${name}:conn`, held(`db:${name}:conn`, pct >= 90, 10), 'serious', 'DB 접속 수가 한도에 가까움', `${m.conn} / ${m.maxConn} (${pct.toFixed(0)}%)`, tg);
-      setAlert(`db:${name}:lock`, held(`db:${name}:lock`, sum.waiting > 0, 15), 'serious', 'DB 락 대기가 이어짐', `${sum.waiting}개 세션이 다른 세션을 기다리는 중`, tg);
+      setAlert(`db:${name}:conn`, held(`db:${name}:conn`, pct >= 90, 10), 'serious', 'DB 접속 수가 한도에 가까움', `${m.conn} / ${m.maxConn} (${pct.toFixed(0)}%)`, tg, true);
+      setAlert(`db:${name}:lock`, held(`db:${name}:lock`, sum.waiting > 0, 15), 'serious', 'DB 락 대기가 이어짐', `${sum.waiting}개 세션이 다른 세션을 기다리는 중`, tg, true);
       // 복제본일 때: 복제가 멈췄거나 원본보다 1분 넘게 뒤처진 채 이어지면 알린다
       const r = s.repl;
       const isRep = !!r && r.role === 'replica';
       const stopped = isRep && ((s.engine === 'mysql' && (r.io !== 'Yes' || r.sql !== 'Yes')) || (s.engine !== 'mysql' && r.io === 'stopped'));
       const lagging = isRep && !stopped && r.lagSec != null && r.lagSec >= 60;
       setAlert(`db:${name}:repl`, held(`db:${name}:repl`, stopped || lagging, 30), 'serious', stopped ? 'DB 복제가 멈춤' : 'DB 복제가 뒤처짐',
-        stopped ? `원본${r.source ? `(${r.source})` : ''}에서 변경을 받아 오지 못하고 있습니다${r.error ? ' — ' + r.error : ''}` : isRep ? `원본보다 ${Math.round(r.lagSec || 0)}초 늦습니다` : '', tg);
+        stopped ? `원본${r.source ? `(${r.source})` : ''}에서 변경을 받아 오지 못하고 있습니다${r.error ? ' — ' + r.error : ''}` : isRep ? `원본보다 ${Math.round(r.lagSec || 0)}초 늦습니다` : '', tg, true);
     }
   }
 
