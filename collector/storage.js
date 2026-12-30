@@ -183,6 +183,28 @@ const api = {
     return r ? JSON.parse(r.json) : null;
   },
   setSetting: (key, value) => db.prepare('INSERT OR REPLACE INTO settings VALUES (?, ?)').run(key, JSON.stringify(value)),
+  // 대상 하나의 기록을 모두 지운다 (목록에서 빼는 것은 dropTarget). 사용량 · 감사 기록은 남긴다.
+  dropData(kind, name) {
+    api.flush();
+    const T = {
+      server: [['server_samples', 'name'], ['server_roll', 'name']],
+      app: [['app_stats', 'name'], ['app_roll', 'name'], ['tx', 'name'], ['app_rt', 'name'], ['diag', 'app'], ['sql_stats', 'name'], ['tx_links', 'app'], ['app_rel', 'name'], ['otel_metric', 'name']],
+      web: [['rum', 'app'], ['rum_sessions', 'app'], ['sourcemaps', 'app'], ['replay', 'app']],
+      db: [['db_samples', 'name'], ['db_slow', 'name'], ['db_stats', 'name']],
+      net: [['net_samples', 'name'], ['net_health', 'name'], ['net_traps', 'name']],
+      game: [['game_series', 'name'], ['game_items', 'name']],
+      url: [['url_checks', 'name']],
+    }[kind] || [];
+    let rows = 0;
+    db.exec('BEGIN');
+    try {
+      for (const [table, col] of T) { try { rows += Number(db.prepare(`DELETE FROM ${table} WHERE ${col} = ?`).run(name).changes) || 0; } catch { /* 아직 만들어지지 않은 표 */ } }
+      try { rows += Number(db.prepare('DELETE FROM logs WHERE kind = ? AND name = ?').run(kind, name).changes) || 0; } catch { }
+      rows += Number(db.prepare('DELETE FROM events WHERE tkind = ? AND tname = ?').run(kind, name).changes) || 0;
+      db.exec('COMMIT');
+    } catch (e) { db.exec('ROLLBACK'); throw e; }
+    return rows;
+  },
   dropTarget(kind, name) {
     db.prepare('DELETE FROM targets WHERE kind = ? AND name = ?').run(kind, name);
     if (kind === 'url') db.prepare('DELETE FROM url_checks WHERE name = ?').run(name);
@@ -266,7 +288,8 @@ const api = {
     const lastItems = (kind) =>
       db.prepare('SELECT name, json FROM (SELECT name, t, json FROM game_items WHERE kind = ? ORDER BY t DESC LIMIT 300) ORDER BY t').all(kind).map((r) => ({ name: r.name, item: JSON.parse(r.json) }));
     return {
-      targets: db.prepare('SELECT * FROM targets WHERE last >= ?').all(since),
+      // 대상 목록은 데이터가 끊긴 것도 되살린다 (30일 안에 본 것). 꺼진 서버가 재시작 뒤 목록에서 조용히 사라지면 안 된다. 없애려면 화면에서 "이 대상 지우기"를 쓴다.
+      targets: db.prepare('SELECT * FROM targets WHERE last >= ?').all(Math.min(since, Date.now() - 30 * 86400000)),
       events: db
         .prepare('SELECT * FROM (SELECT * FROM events ORDER BY id DESC LIMIT 300) ORDER BY id')
         .all()

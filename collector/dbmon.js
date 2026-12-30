@@ -190,6 +190,7 @@ module.exports = function createDbmon({ storage, touch, broadcast, setAlert, hel
 
   return {
     ingest, take, request, result, view,
+    drop(name) { state.delete(name); stats.delete(name); waitLog.delete(name); queue.delete(name); },
     cmd: (id) => cmds.get(id) || null,
     snapshot: () => Object.fromEntries([...state.entries()].map(([name, s]) => [name, { last: summary(name, s), samples: [] }])),
     names: () => db.prepare('SELECT DISTINCT name FROM db_samples WHERE t >= ?').all(Date.now() - KEEP_MS).map((r) => r.name),

@@ -69,6 +69,7 @@ module.exports = function createOps({ storage }) {
     const f = LABEL[path];
     if (f) [action, detail] = f(body || {});
     else if (method === 'DELETE' && path.startsWith('/api/api-keys/')) { action = 'API 키 지우기'; detail = dec(path.slice(14)); }
+    else if (method === 'DELETE' && path.startsWith('/api/targets/')) { action = '대상 지우기 (기록 포함)'; detail = dec(path.slice(13)).replace('/', ' · '); }
     else if (method === 'DELETE') { action = '삭제'; detail = dec(path.replace(/^\/api\//, '')); }
     else { action = '변경'; detail = path; }
     ins.run(Date.now(), me.name, me.role, action, clean(detail, 300), clean(ip, 60), 1);

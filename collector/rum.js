@@ -465,6 +465,7 @@ module.exports = function createRum({ storage, key, touch, broadcast, setAlert, 
   }
 
   return {
+    drop(name) { webs.delete(name); },
     accept,
     tick,
     summary,

@@ -447,6 +447,8 @@ function pushEvent(level, title, detail, target) {
 }
 // 상태가 바뀔 때만(발생 ↔ 해소) 이벤트를 남긴다.
 const alertState = new Map();
+// 수집 서버를 켜기 전부터 끊겨 있던 대상은 "이미 알린 것"으로 둔다 (켤 때마다 응답 없음 알림이 다시 쏟아지지 않게). 데이터가 다시 오면 해소로 기록된다.
+for (const t of targets.values()) if (t.kind !== 'url' && t.kind !== 'web' && t.last && Date.now() - t.last > RETENTION_MS) alertState.set(`alive:${t.kind}:${t.name}`, true);
 const firing = new Map(); // 지금 이어지고 있는 알림: key → { level, title, detail, target, since, last }
 function setAlert(key, on, level, title, detail, target) {
   if (on && firing.has(key)) { const f = firing.get(key); f.detail = detail; f.level = level; } // 다시 알릴 때 최신 수치를 쓴다
@@ -791,6 +793,27 @@ setInterval(() => {
     checkUrl(u);
   }
 }, 1000);
+// 대상 지우기: 목록에서 빼고 그 대상의 기록을 모두 지운다. 에이전트가 아직 데이터를 보내고 있으면 다음 데이터가 올 때 새 대상으로 다시 생긴다.
+const DROP_KINDS = ['server', 'app', 'web', 'db', 'net', 'game', 'url'];
+function removeTarget(kind, name) {
+  const key = `${kind}:${name}`;
+  if (!DROP_KINDS.includes(kind) || !targets.has(key)) return null;
+  if (kind === 'url') { removeUrl(name); return { rows: storage.dropData(kind, name) }; }
+  const rows = storage.dropData(kind, name);
+  storage.dropTarget(kind, name);
+  targets.delete(key);
+  if (kind === 'server') servers.delete(name);
+  if (kind === 'app') { apps.delete(name); for (const [id, x] of txById) if (x && x.agent === name) txById.delete(id); rtInfo.delete(name); diagQueue.delete(name); autoDiagAt.delete(name); }
+  if (kind === 'game') games.delete(name);
+  if (kind === 'web') { rum.drop(name); if (webFunnels && webFunnels[name]) { delete webFunnels[name]; storage.setSetting('webFunnels', webFunnels); } }
+  if (kind === 'db') dbmon.drop(name);
+  if (kind === 'net') netmon.drop(name);
+  for (const [k, f] of firing) if (f && f.target && f.target.kind === kind && f.target.name === name) { firing.delete(k); alertState.delete(k); }
+  for (const k of [...heldSince.keys()]) if (String(k).includes(key)) heldSince.delete(k);
+  if (projTags && projTags[key]) { delete projTags[key]; storage.setSetting('targetProjects', projTags); }
+  broadcast('target-gone', { kind, name });
+  return { rows };
+}
 function removeUrl(name) {
   urls = urls.filter((u) => u.name !== name);
   storage.setSetting('urls', urls);
@@ -1328,6 +1351,11 @@ const handler = (req, res) => {
         storage.setSetting('watches', watches);
         alertState.delete(`watch:${id}`);
         return sendJson(res, 200, {});
+      }
+      if (url.pathname.startsWith('/api/targets/') && req.method === 'DELETE') {
+        const [k, ...rest] = url.pathname.slice(13).split('/');
+        const r = removeTarget(k, dec(rest.join('/')));
+        return r ? sendJson(res, 200, r) : sendJson(res, 404, { error: '없는 대상입니다' });
       }
       if (url.pathname.startsWith('/api/urls/') && req.method === 'DELETE') {
         removeUrl(dec(url.pathname.slice(10)));

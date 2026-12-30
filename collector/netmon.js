@@ -54,6 +54,7 @@ module.exports = function createNetmon({ storage, touch, broadcast, setAlert }) 
 
   return {
     names: () => db.prepare('SELECT DISTINCT name FROM net_samples').all().map((r) => r.name),
+    drop(name) { last.delete(name); wasUp.delete(name); trapRate.delete(name); },
     ingest(name, m) {
       if (!obj(m)) return;
       if (m.trap) return trapIn(name, m);

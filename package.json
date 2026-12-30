@@ -5,6 +5,7 @@
   "private": true,
   "scripts": {
     "start": "node start.js",
+    "start:no-demo": "node start.js --no-demo",
     "collector": "node collector/server.js",
     "agent": "node agent/server-agent.js",
     "demo-app": "node demo-app/app.js"

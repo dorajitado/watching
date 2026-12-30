@@ -2069,6 +2069,7 @@ function renderHead() {
   let link = '';
   if (t && t.kind === 'app') link = `<span class="note">실행 서버</span> ${hostCell(t)}`;
   if (t && t.kind === 'server') { const on = appsOn(t); link = `<span class="note">이 서버의 애플리케이션</span> ${on.length ? on.map(goChip).join(' ') : '<span class="note">없음</span>'}`; }
+  if (t && ME && ME.role === 'admin' && STORE[t.kind]) link += ` <button class="btn" type="button" data-deltarget style="margin-left:10px" title="이 대상을 목록에서 빼고 쌓인 기록을 지웁니다">이 대상 지우기</button>`;
   if ($('titleState').dataset.html !== link) { $('titleState').dataset.html = link; $('titleState').innerHTML = link; }
   const menu = MENUS[cur.kind] || [];
   $('menu').innerHTML = menu.map(([id, label]) => `<button data-page="${id}" aria-current="${cur.page === id}">${label}</button>`).join('');
@@ -2084,6 +2085,33 @@ function renderHead() {
   } else if (PAGE_DESC[cur.kind]) sum = `<div class="sum plain"><span class="txt">${PAGE_DESC[cur.kind]}</span></div>`;
   if ($('summary').dataset.html !== sum) { $('summary').dataset.html = sum; $('summary').innerHTML = sum; }
 }
+$('titleState').addEventListener('click', async (e) => {
+  if (!e.target.closest('button[data-deltarget]')) return;
+  const kind = cur.kind, name = cur.name, t = D.targets.get(`${kind}:${name}`);
+  if (!t) return;
+  const live = kind !== 'url' && kind !== 'web' && alive(t);
+  const ok = await askConfirm(
+    `"${name}" (${KIND[kind] || kind})을(를) 목록에서 빼고, 지금까지 쌓인 기록을 모두 지웁니다. 지운 기록은 되돌릴 수 없습니다.` +
+      (live ? '\n\n이 대상은 지금도 데이터를 보내고 있습니다. 에이전트(또는 스크립트)를 먼저 끄지 않으면 곧 새 대상으로 다시 나타납니다.' : kind === 'web' ? '\n\n사이트에 스크립트가 남아 있으면 다음 방문 때 다시 나타납니다.' : ''),
+    { title: '이 대상 지우기', ok: '지우기', danger: true },
+  );
+  if (!ok) return;
+  const res = await postJson(`/api/targets/${kind}/${encodeURIComponent(name)}`, {}, 'DELETE');
+  if (!res || res.error) return tell((res && res.error) || '지우지 못했습니다');
+});
+// 상세 패널 위에서 휠을 굴리면 패널 안만 움직인다. 패널이 끝에 닿았거나 스크롤할 것이 없을 때 뒤 화면이 대신 움직이지 않게 한다.
+$('drawer').addEventListener('wheel', (e) => {
+  if (e.ctrlKey) return; // 확대 · 축소는 그대로 둔다
+  const dy = e.deltaY, dx = e.deltaX;
+  for (let n = e.target; n && n !== document.body; n = n.parentElement) {
+    if (n.nodeType !== 1) continue;
+    const st = getComputedStyle(n);
+    if (dy && /auto|scroll/.test(st.overflowY) && n.scrollHeight > n.clientHeight + 1 && (dy < 0 ? n.scrollTop > 0 : n.scrollTop + n.clientHeight < n.scrollHeight - 1)) return;
+    if (dx && /auto|scroll/.test(st.overflowX) && n.scrollWidth > n.clientWidth + 1 && (dx < 0 ? n.scrollLeft > 0 : n.scrollLeft + n.clientWidth < n.scrollWidth - 1)) return;
+    if (n === $('drawer')) break;
+  }
+  e.preventDefault();
+}, { passive: false });
 $('summary').addEventListener('mousedown', (e) => {
   const b = e.target.closest('button[data-page]');
   if (b) go(cur.kind, cur.name, b.dataset.page);

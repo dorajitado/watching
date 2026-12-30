@@ -11,6 +11,8 @@ node start.js
 
 수집 서버(7700) + 이 PC의 서버 에이전트 + 데모 쇼핑몰(7701)이 함께 뜹니다. 브라우저로 http://localhost:7700 을 열어 관리자 계정을 만듭니다.
 
+데모 없이 켜려면 `node start.js --no-demo` 로 실행합니다. 늘 데모 없이 켜려면 `collector/project.json` 에 `"demo": false` 를 넣거나 환경 변수 `WATCHING_DEMO=0` 을 둡니다. 이미 목록에 생긴 데모 대상은 그 대상 화면의 "이 대상 지우기"로 지웁니다.
+
 처음 실행하면 `collector/project.json`(프로젝트 키)과 `collector/data/`(수집 데이터)가 만들어집니다. 둘 다 저장소에 올리지 않습니다.
 
 ## 문서
