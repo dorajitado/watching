@@ -179,6 +179,7 @@
     lastPath = p;
     pv = rid();
     crumb('page', p);
+    try { if (window.__watchingReplay && window.__watchingReplay.onRoute) window.__watchingReplay.onRoute(); } catch (e) {} // 화면 다시 보기에도 같은 순간에 남긴다
     vitals.lcp = 0; vitals.cls = 0; vitals.inp = 0; vitals.lt = 0; vitals.ltMs = 0; sentVitals = ''; // 새 화면의 값만 남긴다 (LCP 는 새로 연 화면에서만 잰다)
     push({ type: 'page', pv: pv, soft: true, page: p, lcp: 0, cls: 0 });
   }
@@ -285,7 +286,7 @@
     var chosen = ss('__w_rp');
     if (!chosen) { var rate = Number(me.getAttribute('data-replay-sample')); chosen = Math.random() * 100 < (rate >= 0 && me.hasAttribute('data-replay-sample') ? rate : 100) ? '1' : '0'; ss('__w_rp', chosen); }
     if (chosen === '1') {
-      window.__watchingReplay = { url: base + '/rum/replay?app=' + encodeURIComponent(app) + '&key=' + encodeURIComponent(key) + '&sid=' + sid, mask: replayMode === 'mask', canvas: me.getAttribute('data-replay-canvas') === 'on', pv: function () { return pv; }, fetch: nativeFetch };
+      window.__watchingReplay = { url: base + '/rum/replay?app=' + encodeURIComponent(app) + '&key=' + encodeURIComponent(key) + '&sid=' + sid, mask: replayMode === 'mask', canvas: me.getAttribute('data-replay-canvas') === 'on', path: pagePath, pv: function () { return pv; }, fetch: nativeFetch };
       var rs = document.createElement('script');
       rs.src = base + '/replay.js'; rs.async = true;
       (document.head || document.documentElement).appendChild(rs);

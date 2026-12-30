@@ -232,10 +232,13 @@
   document.addEventListener('visibilitychange', function () { if (document.visibilityState === 'hidden') send(true); });
 
   // ---------- 처음 화면 전체 ----------
-  var lastPath = location.pathname;
+  // 화면 이름은 browser.js 와 같은 규칙으로 만든다 (? 뒤는 버리고, 숫자는 :id 로, "#/" 로 나눈 화면도 화면으로 본다)
+  var curPath = function () { try { return cfg.path ? String(cfg.path()) : location.pathname; } catch (e) { return location.pathname; } };
+  var lastPath = curPath();
+  var pathCheck = function () { var p = curPath(); if (p !== lastPath) { lastPath = p; add([Date.now(), 8, p]); } };
   function snapshot() {
     var root = ser(document.documentElement);
-    var ev = [Date.now(), 0, { w: innerWidth, h: innerHeight, sx: Math.round(scrollX), sy: Math.round(scrollY), base: location.origin + location.pathname, path: location.pathname, dt: !!document.doctype, mask: cfg.mask ? 1 : 0, node: root }];
+    var ev = [Date.now(), 0, { w: innerWidth, h: innerHeight, sx: Math.round(scrollX), sy: Math.round(scrollY), base: location.origin + location.pathname, path: curPath(), dt: !!document.doctype, mask: cfg.mask ? 1 : 0, node: root }];
     if (JSON.stringify(ev).length > MAX_SNAPSHOT) { buf = []; bufSize = 0; add([Date.now(), 9, 'toobig']); send(false); stopped = true; return false; }
     add(ev);
     send(false);
@@ -294,7 +297,7 @@
     if (adds.length) ev.a = adds;
     if (at.length) ev.at = at;
     if (tx.length) ev.tx = tx;
-    if (location.pathname !== lastPath) { lastPath = location.pathname; add([Date.now(), 8, lastPath]); }
+    pathCheck();
     add([Date.now(), 1, ev]);
   }
 
@@ -306,9 +309,12 @@
     if (!b || near(b, '[data-private], .w-private, [data-noreplay]')) return '';
     return String(b.innerText || b.value || b.getAttribute('aria-label') || '').replace(/\s+/g, ' ').trim().slice(0, 40);
   };
+  // 화면 내용이 바뀌지 않는 이동도 놓치지 않는다 (pushState 로 옮긴 것은 browser.js 가 알려 준다)
+  cfg.onRoute = function () { if (!stopped) pathCheck(); };
+  ['popstate', 'hashchange'].forEach(function (k) { window.addEventListener(k, function () { setTimeout(function () { if (!stopped) pathCheck(); }, 0); }); });
   document.addEventListener('mousemove', function (e) { var t = Date.now(); if (t - lastMove < 60) return; lastMove = t; add([t, 2, e.clientX, e.clientY]); }, true);
   document.addEventListener('click', function (e) {
-    if (location.pathname !== lastPath) { lastPath = location.pathname; add([Date.now(), 8, lastPath]); }
+    pathCheck();
     add([Date.now(), 3, e.clientX, e.clientY, labelOf(e.target)]);
   }, true);
   document.addEventListener('touchstart', function (e) { var p = e.touches && e.touches[0]; if (p) add([Date.now(), 2, Math.round(p.clientX), Math.round(p.clientY)]); }, { capture: true, passive: true });

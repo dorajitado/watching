@@ -90,3 +90,11 @@ test('대상은 종류와 상관없이 지울 수 있다', async () => {
   }
   assert.deepEqual((await c.snapshot()).targets, []);
 });
+
+test('앱 런타임: 다시 켠 뒤 처음 온 지표만으로도 어떤 언어인지 안다', async () => {
+  // rtInfo(가끔만 온다) 없이 rt 만 온 경우: 화면은 rt.lang 으로 Java 인지 Node 인지 가른다
+  await c.ingest({ type: 'app', agent: 'jvm-app', tx: [], active: [], rt: { lang: 'java', heap: 1e6, heapMax: 2e6 } });
+  const r = (await c.get('/api/app/jvm-app/runtime')).json;
+  assert.equal(r.last.rt.lang, 'java');
+  assert.equal(r.last.rt.heap, 1e6);
+});

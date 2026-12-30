@@ -115,3 +115,10 @@ test('mergeRules: 화면이 비밀번호를 비워 보내면 저장된 것을 �
   assert.equal(r.mail.pass, 'kept-secret');
   assert.equal(mergeRules({ mail: { pass: 'new-one' } }, 'kept-secret').mail.pass, 'new-one');
 });
+
+test('strict: 런타임 지표의 언어 표시(lang)는 글자로 남긴다', () => {
+  const rt = C.strict({ lang: 'java', heap: 100, gc: 'G1', cpu: '<b>' });
+  assert.equal(rt.lang, 'java');
+  assert.equal(rt.heap, 100);
+  assert.equal(rt.cpu, null, '숫자 칸의 글자는 여전히 버린다');
+});
