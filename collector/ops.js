@@ -52,6 +52,7 @@ module.exports = function createOps({ storage }) {
     '/api/diag': (b) => ['원격 진단 실행', `${b.app} · ${b.kind}`],
     '/api/db-cmd': (b) => [b.kind === 'explain' ? 'DB 실행 계획 조회' : b.kind === 'terminate' ? 'DB 세션 끊기' : 'DB 쿼리 취소', `${b.name}${b.pid ? ' · 세션 ' + b.pid : ''}${b.sql ? ' · ' + clean(b.sql, 120) : ''}`],
     '/api/mail-test': () => ['시험 메일 보내기', ''],
+    '/api/ack': (b) => ['알림 확인 · 담당자 지정', `${clean(b.target, 60)} · ${clean(b.title, 80)}${b.owner ? ' · 담당 ' + clean(b.owner, 40) : ''}`],
     '/api/webhook-test': () => ['시험 웹훅 보내기', ''],
     '/api/urls': (b) => ['URL 대상 추가', `${b.name} · ${b.url}`],
     '/api/mw': (b) => [b.edit ? '미들웨어 설정 변경' : '미들웨어 추가', `${clean(b.name, 40)}${b.url ? ' · ' + clean(b.url, 200) : ''}`],

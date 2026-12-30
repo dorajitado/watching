@@ -25,7 +25,7 @@ public final class Hooks {
   private Hooks() { }
 
   // 계측 종류 (WatchingWeaver 가 끼워 넣는 코드의 첫 번째 인자)
-  public static final int SQL = 1, SERVLET = 2, EXCHANGE = 3, URLCONN = 4, HTTPCLIENT = 5, POOL = 6, HTTPASYNC = 7, OKHTTP = 8;
+  public static final int SQL = 1, SERVLET = 2, EXCHANGE = 3, URLCONN = 4, HTTPCLIENT = 5, POOL = 6, HTTPASYNC = 7, OKHTTP = 8, OKENQ = 9, OKCHAIN = 10, APACHE4 = 11, APACHE5 = 12;
 
   public static volatile boolean on = false; // 에이전트가 준비를 마치면 켠다
   public static volatile boolean sqlRaw = false; // WATCHING_SQL_RAW=1: SQL 원문도 함께 기록
@@ -59,7 +59,8 @@ public final class Hooks {
     String t, name, target, err, stack, raw;
     long off, el, t0, rows = -1;
     int status;
-    int via; // 0 보통, 1 OkHttp, 2 기다리지 않는 호출(끝나는 시각을 나중에 적는다)
+    int via; // 0 보통, 1 OkHttp, 2 기다리지 않는 호출(끝나는 시각을 나중에 적는다), 3 OkHttp enqueue, 4 Apache HttpClient 4, 5 Apache HttpClient 5
+    Pending pending; // via 3: 다른 스레드에서 응답이 올 때 마무리할 것
     Step outer;
     Object self;
   }
@@ -89,6 +90,9 @@ public final class Hooks {
           case HTTPCLIENT: return clientEnter(s, a0);
           case HTTPASYNC: { Object c = clientEnter(s, a0); if (c instanceof Step) ((Step) c).via = 2; return c; }
           case OKHTTP: return okEnter(s, self);
+          case OKENQ: { Object c = okEnter(s, self); if (c instanceof Step) { Step st = (Step) c; st.via = 3; st.pending = new Pending(st, s.tx); ASYNC.put(self, st.pending); } return c; }
+          case OKCHAIN: { Object p = ASYNC.get(self); return p instanceof Pending && !((Pending) p).done ? p : null; } // enqueue 로 보낸 호출만 (execute 는 따로 잰다)
+          case APACHE4: case APACHE5: return apacheEnter(s, kind, a0, a1);
           default: return null;
         }
       } finally {
@@ -103,6 +107,7 @@ public final class Hooks {
   public static void exit(Object ctx, Object result, Throwable t, long n) {
     if (ctx == null) return;
     if (ctx instanceof PoolCtx) { poolExit((PoolCtx) ctx, t); return; }
+    if (ctx instanceof Pending) { pendingDone((Pending) ctx, result, t); return; }
     try {
       State s = TL.get();
       if (ctx == NESTED_SQL) { if (s.sqlDepth > 0) s.sqlDepth--; return; }
@@ -288,6 +293,11 @@ public final class Hooks {
       st.stack = stack(t);
       return;
     }
+    if (st.via == 3) { // OkHttp enqueue: 응답은 다른 스레드에서 온다. 이미 왔으면 그때 적은 시간을 둔다
+      Pending p = st.pending;
+      if (p != null) synchronized (p) { p.counted = ns; if (p.done) { st.el = p.el; if (tx != null && p.ns > ns) tx.apiAsync.addAndGet(p.ns - ns); } }
+      return;
+    }
     if (st.via == 2 && result instanceof java.util.concurrent.CompletableFuture) { whenDone(st, tx, (java.util.concurrent.CompletableFuture<?>) result, ns); return; }
     if (sql) {
       if (n >= 0) st.rows = n; // executeUpdate 가 돌려준 행 수
@@ -299,6 +309,8 @@ public final class Hooks {
     try {
       if (self instanceof java.net.HttpURLConnection) code = ((java.net.HttpURLConnection) self).getResponseCode(); // 이미 받은 값을 돌려준다
       else if (st.via == 1) code = num(result, "code");
+      else if (st.via == 4) { Object c = callAny(callAny(result, "getStatusLine"), "getStatusCode"); if (c instanceof Number) code = ((Number) c).intValue(); }
+      else if (st.via == 5) { Object c = callAny(result, "getCode"); if (c instanceof Number) code = ((Number) c).intValue(); }
       else if (result != null) code = clientStatus(result);
     } catch (Throwable e) { }
     if (code > 0) st.status = code;
@@ -621,6 +633,68 @@ public final class Hooks {
     st.via = 1;
     s.apiDepth = 1;
     return st;
+  }
+
+  // OkHttp enqueue(): 메서드는 바로 돌아오고, 응답은 OkHttp 의 스레드에서 온다.
+  // 보낼 때 구간을 열어 두고(요청 객체 → 구간), 그 요청의 응답을 받아 오는 내부 메서드가 끝날 때 닫는다.
+  static final WeakMap ASYNC = new WeakMap();
+  static final class Pending {
+    final Step st; final Tx tx;
+    long counted = -1, ns, el; boolean done;
+    Pending(Step st, Tx tx) { this.st = st; this.tx = tx; }
+  }
+  static void pendingDone(Pending p, Object resp, Throwable t) {
+    try {
+      Step st = p.st;
+      synchronized (p) {
+        if (p.done) return;
+        p.done = true;
+        p.ns = System.nanoTime() - st.t0;
+        p.el = Math.round(p.ns / 1e6);
+        st.el = p.el;
+        if (p.counted >= 0 && p.tx != null && p.ns > p.counted) p.tx.apiAsync.addAndGet(p.ns - p.counted); // enqueue 가 이미 돌아갔으면 남은 시간을 더한다
+      }
+      if (t != null) { st.err = message(t); return; }
+      int code = num(resp, "code");
+      if (code > 0) st.status = code;
+      if (code >= 500) st.err = "HTTP " + code;
+    } catch (Throwable e) { }
+  }
+
+  // Apache HttpClient 4.x · 5.x: 모든 execute(...) 가 거쳐 가는 doExecute(대상, 요청, ...). 응답 머리글을 받을 때까지를 잰다.
+  static Object apacheEnter(State s, int kind, Object host, Object req) {
+    Tx tx = s.tx;
+    if (tx == null || req == null) return null;
+    if (s.apiDepth > 0) { s.apiDepth++; return NESTED_API; }
+    String name = "?", target = "?";
+    try {
+      String method, uri;
+      if (kind == APACHE4) { Object line = callAny(req, "getRequestLine"); method = String.valueOf(callAny(line, "getMethod")); uri = String.valueOf(callAny(line, "getUri")); }
+      else { method = String.valueOf(callAny(req, "getMethod")); uri = String.valueOf(callAny(req, "getRequestUri")); }
+      String h = null, scheme = null; int port = -1;
+      if (host != null) { h = String.valueOf(callAny(host, "getHostName")); scheme = String.valueOf(callAny(host, "getSchemeName")); Object p = callAny(host, "getPort"); if (p instanceof Number) port = ((Number) p).intValue(); }
+      String path = uri;
+      if (uri.contains("://")) { // 주소 전체가 들어 있는 요청
+        java.net.URI u = java.net.URI.create(uri);
+        path = u.getRawPath();
+        if (h == null) { h = u.getHost(); port = u.getPort(); scheme = u.getScheme(); }
+      } else { int q = uri.indexOf('?'); if (q >= 0) path = uri.substring(0, q); }
+      name = method + " " + route(path == null || path.isEmpty() ? "/" : path);
+      target = hostOf(h, port, scheme);
+    } catch (Throwable e) { }
+    Step st = begin(s, tx, "api", name, target);
+    st.via = kind == APACHE4 ? 4 : 5;
+    s.apiDepth = 1;
+    return st;
+  }
+  // 공개가 아닌 구현 클래스의 공개 메서드도 부른다 (인터페이스에서 찾는다)
+  static Object callAny(Object o, String m) {
+    if (o == null) return null;
+    Object v = call(o, m);
+    if (v != null) return v;
+    for (Class<?> c = o.getClass(); c != null; c = c.getSuperclass())
+      for (Class<?> i : c.getInterfaces()) { try { return i.getMethod(m).invoke(o); } catch (Throwable e) { } }
+    return null;
   }
 
   static int clientStatus(Object resp) throws Exception {

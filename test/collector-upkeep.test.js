@@ -229,3 +229,74 @@ test('URL: 정상 코드로 뜨는 "점검 중" 페이지와 느린 응답을 �
   assert.equal((await c.get('/api/settings')).json.urls.find((u) => u.name === 'slow').slow, 0);
   assert.equal((await c.post('/api/urls', { name: 'slow', url: rx.url + '/slow' })).status, 400, 'edit 없이 같은 이름은 거절');
 });
+
+test('알림 확인 · 담당자: 볼 수 있는 사람만 표시하고, 풀리면 해소 기록에 누가 맡았는지 남는다', async () => {
+  for (const n of ['ack-a', 'ack-b']) await c.ingest(full(n));
+  const list = await until(async () => { const r = await c.get('/api/firing'); const f = (r.json.firing || []).filter((x) => x.target && x.target.name.startsWith('ack-')); return f.length === 2 ? f : null; }, 5000);
+  assert.ok(list, '켜져 있는 문제 두 건이 보여야 한다');
+  assert.equal(list[0].ack, null);
+  const a = list.find((x) => x.target.name === 'ack-a'), b = list.find((x) => x.target.name === 'ack-b');
+  const v = await c.user('viewer', ['server:ack-a']);
+  const seen = (await c.get('/api/firing', v)).json.firing;
+  assert.deepEqual(seen.map((x) => x.target.name), ['ack-a'], '못 보는 대상의 문제는 주지 않는다');
+  assert.equal((await c.post('/api/ack', { key: b.key, owner: 'x' }, v)).status, 403, '못 보는 대상의 문제는 확인 처리할 수 없다');
+  assert.equal((await c.post('/api/ack', { key: 'no-such-key' }, v)).status, 404);
+  const r = await c.post('/api/ack', { key: a.key, owner: '김운영<b>', note: '디스크 정리 중' }, v);
+  assert.equal(r.status, 200, '보기 전용 계정도 볼 수 있는 대상은 확인할 수 있다');
+  assert.equal(r.json.ack.owner, '김운영<b>');
+  assert.equal(r.json.ack.by, v.name);
+  const after1 = (await c.get('/api/firing')).json.firing.find((x) => x.key === a.key);
+  assert.equal(after1.ack.note, '디스크 정리 중');
+  assert.equal((await c.del('/api/ack?key=' + encodeURIComponent(b.key))).status, 200);
+  await c.post('/api/ack', { key: a.key }, c.admin); // 담당자를 비우면 누른 사람
+  assert.equal((await c.get('/api/firing')).json.firing.find((x) => x.key === a.key).ack.owner, c.admin.name);
+  await c.ingest(sample('ack-a'));
+  const ok = await until(async () => (await c.get('/api/events?level=ok&q=ack-a')).json.events.find((e) => e.target.name === 'ack-a'), 5000);
+  assert.ok(ok && ok.detail.includes(`확인: ${c.admin.name}`), '해소 기록에 맡았던 사람이 남는다: ' + (ok && ok.detail));
+  assert.ok(!(await c.get('/api/firing')).json.firing.some((x) => x.key === a.key), '풀린 문제는 목록에서 사라진다');
+});
+
+test('예방 점검: 디스크가 차는 속도로 남은 날을 내고, 알림 받을 곳 · 백업이 없으면 조치 필요로 올린다', async () => {
+  const { slopePerDay } = require('../collector/checkup');
+  const DAY = 86400000, t0 = Date.now() - 6 * DAY;
+  // 하루에 2% 포인트씩 느는 디스크
+  const pts = Array.from({ length: 30 }, (_, i) => ({ t: t0 + (i * 6 * DAY) / 29, v: 70 + (2 * (i * 6)) / 29 }));
+  assert.ok(Math.abs(slopePerDay(pts) - 2) < 0.01);
+  assert.equal(slopePerDay(pts.slice(0, 3)), null, '점이 너무 적으면 추세를 말하지 않는다');
+  assert.equal(slopePerDay([{ t: 1, v: 1 }, { t: 2, v: 2 }, { t: 3, v: 3 }, { t: 4, v: 4 }, { t: 5, v: 5 }, { t: 6, v: 6 }]), null, '기간이 너무 짧으면 말하지 않는다');
+  assert.equal(slopePerDay(pts.map((p) => ({ t: t0 + (p.t - t0) / 6, v: p.v }))), null, '하루치 변화만으로는 남은 날을 말하지 않는다');
+
+  const c2 = await start();
+  try {
+    await c2.ingest({ type: 'server', agent: 'ck-full', cpu: 10, memUsed: 95, memTotal: 100, disks: [{ name: '/', used: 93, total: 100 }, { name: '/data', used: 10, total: 100 }] });
+    await c2.ingest({ type: 'server', agent: 'ck-fine', cpu: 5, memUsed: 30, memTotal: 100, disks: [{ name: 'C:', used: 40, total: 100 }] });
+    await c2.ingest({ type: 'app', agent: 'ck-app', tx: Array.from({ length: 40 }, (_, i) => tx({ error: i < 8 ? 'boom' : null })), active: [] });
+    // 초당 통계와 지표가 저장될 때까지 기다린다 (다른 테스트와 함께 돌면 늦어질 수 있어 시간을 정해 두지 않는다)
+    const r = await until(async () => { const x = (await c2.get('/api/checkup')).json; return x.items.some((i) => /요청 40건 중/.test(i.title)) && x.items.some((i) => /디스크\(\/\)/.test(i.title)) && x.items.some((i) => i.target && i.target.name === 'ck-fine' && /디스크/.test(i.title)) ? x : null; }, 15000, 300);
+    assert.ok(r, '점검 결과에 서버 · 애플리케이션 항목이 나와야 한다');
+    const find = (name, re) => r.items.find((i) => (name ? i.target && i.target.name === name : !i.target) && re.test(i.title));
+    assert.equal(find('ck-full', /디스크\(\/\)가 93% 찼습니다/).level, 'fail');
+    assert.ok(find('ck-full', /디스크/).todo, '무엇을 하면 되는지가 붙는다');
+    assert.equal(find('ck-full', /메모리/).level, 'fail');
+    assert.equal(find('ck-fine', /디스크 여유 충분/).level, 'ok');
+    assert.equal(find('ck-fine', /메모리 여유 충분/).level, 'ok');
+    assert.equal(find('ck-app', /요청 40건 중 20% 가 실패/).level, 'fail');
+    assert.equal(find(null, /알림을 받을 곳이 정해져 있지 않습니다/).level, 'fail');
+    assert.equal(find(null, /수집 서버가 죽었을 때 알려 줄 장치가 없습니다/).level, 'warn');
+    assert.ok(find(null, /백업이 하나도 없습니다/));
+    assert.equal(r.fail, r.items.filter((i) => i.level === 'fail').length);
+    assert.equal(r.items[0].level, 'fail', '조치가 필요한 것이 맨 위에 온다');
+    assert.ok(r.items.findIndex((i) => i.level === 'ok') > r.items.findIndex((i) => i.level === 'warn'));
+    // 일부 대상만 보는 계정: 자기 대상의 항목만, 모니터링 자체 항목은 없다
+    const v = await c2.user('viewer', ['server:ck-fine']);
+    const mine = (await c2.get('/api/checkup', v)).json;
+    assert.ok(mine.items.length > 0 && mine.items.every((i) => i.target && i.target.name === 'ck-fine'), JSON.stringify(mine.items.map((i) => i.title)));
+    // 알림 받을 곳을 정하면 그 항목이 정상으로 바뀐다
+    await c2.post('/api/settings', { rules: { webhook: { url: 'http://127.0.0.1:1/hook', levels: ['critical'] } } });
+    const after = (await c2.get('/api/checkup')).json;
+    assert.equal(after.items.find((i) => /알림 전송 설정됨/.test(i.title)).level, 'ok');
+    // 받을 곳이 있어도 보낼 등급이 다 꺼져 있으면 나가는 알림이 없다
+    await c2.post('/api/settings', { rules: { webhook: { url: 'http://127.0.0.1:1/hook', levels: [] } } });
+    assert.equal((await c2.get('/api/checkup')).json.items.find((i) => /보낼 등급이 모두 꺼져 있습니다/.test(i.title)).level, 'fail');
+  } finally { await c2.stop(); }
+});

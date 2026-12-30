@@ -131,8 +131,10 @@ module.exports = function createAgentRoutes(S) {
           res.end(data);
         });
       }
-      if (!['install.sh', 'install.ps1', 'server-agent.js', 'tracer.js', 'auto.js', 'db-agent.js', 'snmp-agent.js'].includes(name)) return res.writeHead(404).end();
-      fs.readFile(path.join(__dirname, '..', 'agent', name), 'utf8', (err, text) => {
+      // Python 에이전트: 파일 세 개 (sitecustomize.py 는 받는 쪽에서 auto/ 폴더에 둔다)
+      const PY = { 'python/watching_agent.py': 'python/watching_agent.py', 'python/watching_run.py': 'python/watching_run.py', 'python/sitecustomize.py': 'python/auto/sitecustomize.py' };
+      if (!PY[name] && !['install.sh', 'install.ps1', 'server-agent.js', 'tracer.js', 'auto.js', 'db-agent.js', 'snmp-agent.js'].includes(name)) return res.writeHead(404).end();
+      fs.readFile(path.join(__dirname, '..', 'agent', PY[name] || name), 'utf8', (err, text) => {
         if (err) return res.writeHead(404).end();
         // 설치 스크립트에는 "이 파일을 받은 주소"를 수집 서버 주소로 채워 준다
         const body = text.replace(/\r\n/g, '\n').replace('__URL__', `${SCHEME}://${req.headers.host}`);

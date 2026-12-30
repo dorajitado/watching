@@ -181,3 +181,37 @@ test('요청이 적은 서비스도 느려지면 알린다 (10초에 20건이 �
   await send('err-api', 6, { service: 'POST /pay', elapsed: 50, error: 'card declined' });
   assert.ok(await c.waitEvent((e) => e.title === '에러율 급증' && e.target.name === 'err-api', 8000));
 });
+
+test('서버의 연결 관계: 상대 주소를 아는 서버 이름으로 풀어 주고, 이상한 값은 버리며, 못 보는 서버의 이름은 감춘다', async () => {
+  await c.ingest({ type: 'server', agent: 'cn-web', cpu: 1, memUsed: 1, memTotal: 2, info: { ips: ['10.0.0.5'] } });
+  await c.ingest({ type: 'server', agent: 'cn-db', cpu: 1, memUsed: 1, memTotal: 2, info: { ips: ['10.0.0.9'] } });
+  assert.equal((await c.get('/api/server/cn-web/conns')).json.known, false, '아직 연결 정보를 보내지 않은 서버');
+  await c.ingest({ type: 'procs', agent: 'cn-web', list: [], conns: [
+    { dir: 'out', ip: '10.0.0.9', port: 5432, n: 8 }, { dir: 'out', ip: '8.8.8.8', port: 443, n: 2 }, { dir: 'in', ip: '127.0.0.1', port: 8080, n: 4 },
+    { dir: 'out', ip: '<img src=x onerror=1>', port: 1, n: 1 }, { dir: 'sideways', ip: '1.1.1.1', port: 1, n: 1 }, 'x', { dir: 'in', ip: '10.0.0.9', port: 'abc', n: -5 },
+  ] });
+  const r = (await c.get('/api/server/cn-web/conns')).json;
+  assert.equal(r.known, true);
+  assert.deepEqual(r.out, [{ dir: 'out', ip: '10.0.0.9', port: 5432, n: 8, self: false, server: 'cn-db', svc: 'PostgreSQL' }, { dir: 'out', ip: '8.8.8.8', port: 443, n: 2, self: false, svc: 'HTTPS' }]);
+  assert.deepEqual(r.in, [{ dir: 'in', ip: '127.0.0.1', port: 8080, n: 4, self: true, server: 'cn-web', svc: 'HTTP' }, { dir: 'in', ip: '10.0.0.9', port: 0, n: 1, self: false, server: 'cn-db' }]);
+  assert.equal((await c.get('/api/server/no-such/conns')).status, 404);
+  const v = await c.user('viewer', ['server:cn-web']);
+  const mine = await c.get('/api/server/cn-web/conns', v);
+  assert.equal(mine.status, 200);
+  assert.equal(mine.json.out[0].server, undefined, '볼 권한이 없는 서버는 이름 없이 주소만 나온다');
+  assert.equal((await c.get('/api/server/cn-db/conns', v)).status, 403);
+});
+
+test('지표 탐색용 기간 조회: 서버는 디스크 · 디스크 바쁨, 애플리케이션은 에러율 · 처리 중 요청이 함께 온다', async () => {
+  await c.ingest(sample('ex-sv', { disks: [{ name: '/', total: 100e9, used: 40e9 }, { name: '/data', total: 10e9, used: 9e9 }], io: { read: 0, write: 0, iops: 1, util: 35 } }));
+  const sv = await until(async () => { const r = await c.get('/api/history?kind=server&name=ex-sv'); return r.json && r.json.length ? r.json : null; }, 5000);
+  assert.ok(sv, '서버 기록이 조회돼야 한다');
+  assert.equal(Math.round(sv.at(-1).disk), 90, '가장 많이 찬 디스크의 사용률');
+  assert.equal(Math.round(sv.at(-1).ioUtil), 35);
+  const now = Date.now();
+  await c.ingest({ type: 'app', agent: 'ex-app', tx: [tx({ end: now, elapsed: 20 }), tx({ end: now, elapsed: 20 }), tx({ end: now, elapsed: 20 }), tx({ end: now, elapsed: 20, error: 'boom' })], active: [] });
+  const ap = await until(async () => { const r = await c.get('/api/history?kind=app&name=ex-app'); const row = r.json && r.json.find((x) => x.tps > 0); return row || null; }, 8000);
+  assert.ok(ap, '애플리케이션 기록이 조회돼야 한다');
+  assert.equal(Math.round(ap.errRate), 25, '4건 중 1건 실패 = 25%');
+  assert.ok('active' in ap);
+});

@@ -69,10 +69,67 @@ public class WatchingAgent {
       Thread t = new Thread(WatchingAgent::loop, "watching-agent");
       t.setDaemon(true);
       t.start();
+      if (diag && !"0".equals(conf("WATCHING_PROFILE", "watching.profile", "1"))) {
+        Thread p = new Thread(WatchingAgent::profLoop, "watching-profiler");
+        p.setDaemon(true);
+        p.setPriority(Thread.MIN_PRIORITY);
+        p.start();
+      }
       System.err.println("[watching] JVM 에이전트 시작: " + app + " → " + url + (tracing ? " · 요청 · SQL 추적 켜짐" : ""));
       if (!tracing) System.err.println("[watching] 요청 · SQL 추적은 하지 않고 런타임 지표만 보냅니다: " + why);
     } catch (Throwable e) {
       System.err.println("[watching] 에이전트를 시작하지 못했습니다(애플리케이션은 그대로 실행됩니다): " + e);
+    }
+  }
+
+  // ---------- 상시 프로파일링 ----------
+  // 0.2초마다 "실행 중"인 스레드가 어느 코드에 있는지 표본을 뜨고, 1분마다 호출 경로별로 합쳐 보낸다 (불꽃 그래프의 재료).
+  // WATCHING_PROFILE=0 이면 끈다. 간격은 WATCHING_PROFILE_STEP_MS(기본 200), 보내는 주기는 WATCHING_PROFILE_EVERY_MS(기본 60000).
+  static final Set<String> IDLE = new HashSet<String>(Arrays.asList("accept", "accept0", "socketAccept", "poll", "poll0", "epollWait", "wait", "wait0", "kevent", "read0", "socketRead0", "readBytes", "park", "sleep", "sleep0",
+      "waitForReferencePendingList", "getQueuedCompletionStatus", "connect0", "recv0", "receive0", "nioAccept", "implAccept", "timedAccept", "dequeue0"));
+  static long confLong(String env, String prop, long def, long min) { try { return Math.max(min, Long.parseLong(conf(env, prop, String.valueOf(def)))); } catch (Throwable e) { return def; } }
+  static void profLoop() {
+    final long step = confLong("WATCHING_PROFILE_STEP_MS", "watching.profile.step", 200, 20);
+    final long every = confLong("WATCHING_PROFILE_EVERY_MS", "watching.profile.every", 60000, 2000);
+    Map<String, long[]> acc = new HashMap<String, long[]>();
+    long total = 0, idle = 0, began = System.currentTimeMillis();
+    while (true) {
+      try { Thread.sleep(step); } catch (InterruptedException e) { return; }
+      try {
+        for (Map.Entry<Thread, StackTraceElement[]> en : Thread.getAllStackTraces().entrySet()) {
+          Thread th = en.getKey();
+          StackTraceElement[] st = en.getValue();
+          if (st.length == 0 || th.getState() != Thread.State.RUNNABLE || th.getName().startsWith("watching-")) continue;
+          total += step;
+          // "실행 중"으로 나오지만 실제로는 연결 · 입력을 기다리는 스레드는 쉬는 것으로 센다
+          if (st[0].isNativeMethod() && IDLE.contains(st[0].getMethodName())) { idle += step; continue; }
+          StringBuilder k = new StringBuilder();
+          for (int i = Math.min(st.length, 60) - 1; i >= 0; i--) { if (k.length() > 0) k.append('\n'); k.append(st[i].getClassName()).append('.').append(st[i].getMethodName()); }
+          long[] v = acc.get(k.toString());
+          if (v == null) { if (acc.size() >= 5000) continue; acc.put(k.toString(), v = new long[1]); }
+          v[0] += step;
+        }
+        long now = System.currentTimeMillis();
+        if (now - began < every) continue;
+        List<Map.Entry<String, long[]>> list = new ArrayList<Map.Entry<String, long[]>>(acc.entrySet());
+        Collections.sort(list, (a, b) -> Long.compare(b.getValue()[0], a.getValue()[0]));
+        StringBuilder s = new StringBuilder("{\"type\":\"profile\",\"agent\":").append(q(app)).append(",\"lang\":\"java\",\"inst\":").append(q(inst == null ? host() : inst))
+            .append(",\"sec\":").append((now - began) / 1000.0).append(",\"totalMs\":").append(total).append(",\"idleMs\":").append(idle).append(",\"stacks\":[");
+        int n = 0;
+        for (Map.Entry<String, long[]> e : list) {
+          if (n >= 200) break;
+          if (n++ > 0) s.append(',');
+          s.append("[[");
+          String[] fr = e.getKey().split("\n");
+          for (int i = 0; i < fr.length; i++) { if (i > 0) s.append(','); s.append(q(fr[i])); }
+          s.append("],").append(e.getValue()[0]).append(']');
+        }
+        s.append("]}");
+        acc.clear(); total = 0; idle = 0; began = now;
+        try { post(s.toString()); } catch (Throwable e) { /* 수집 서버가 꺼져 있으면 이번 것은 버린다 */ }
+      } catch (Throwable e) {
+        // 표본을 뜨다 난 문제는 애플리케이션에 영향을 주지 않는다
+      }
     }
   }
 

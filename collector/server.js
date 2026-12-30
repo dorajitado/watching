@@ -74,6 +74,7 @@ S.otelMore = require('./otel-more')({ storage, logs, touch, skip: (name) => badN
 // ---------- 데이터베이스 · 네트워크 장비 ----------
 const dbmon = (S.dbmon = require('./dbmon')({ storage, touch, broadcast, setAlert, held, pushEvent, checkCustom }));
 for (const n of dbmon.names()) if (!targets.has(`db:${n}`)) targets.set(`db:${n}`, { kind: 'db', name: n, first: Date.now(), last: 0 });
+S.profiles = require('./profiles')({ storage });
 const netmon = (S.netmon = require('./netmon')({ storage, touch, broadcast, setAlert }));
 for (const n of netmon.names()) if (!targets.has(`net:${n}`)) targets.set(`net:${n}`, { kind: 'net', name: n, first: Date.now(), last: 0 });
 
@@ -96,6 +97,7 @@ setInterval(() => rum.tick(), 5000);
 require('./ingest')(S);
 require('./urlmon')(S);
 require('./upkeep')(S);
+S.checkup = require('./checkup')(S);
 require('./mwmon')(S);
 
 // 대상 지우기: 목록에서 빼고 그 대상의 기록을 모두 지운다. 에이전트가 아직 데이터를 보내고 있으면 다음 데이터가 올 때 새 대상으로 다시 생긴다.

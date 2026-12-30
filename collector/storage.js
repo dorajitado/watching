@@ -188,7 +188,7 @@ const api = {
     api.flush();
     const T = {
       server: [['server_samples', 'name'], ['server_roll', 'name']],
-      app: [['app_stats', 'name'], ['app_roll', 'name'], ['tx', 'name'], ['app_rt', 'name'], ['diag', 'app'], ['sql_stats', 'name'], ['tx_links', 'app'], ['app_rel', 'name'], ['otel_metric', 'name']],
+      app: [['app_stats', 'name'], ['app_roll', 'name'], ['tx', 'name'], ['app_rt', 'name'], ['diag', 'app'], ['profiles', 'app'], ['sql_stats', 'name'], ['tx_links', 'app'], ['app_rel', 'name'], ['otel_metric', 'name']],
       web: [['rum', 'app'], ['rum_sessions', 'app'], ['sourcemaps', 'app'], ['replay', 'app']],
       db: [['db_samples', 'name'], ['db_slow', 'name'], ['db_stats', 'name']],
       net: [['net_samples', 'name'], ['net_health', 'name'], ['net_traps', 'name']],
@@ -397,12 +397,15 @@ const api = {
       return db
         .prepare(`SELECT CAST(t / ? AS INTEGER) * ? AS t, avg(cpu) AS cpu, avg(mem) AS mem, avg(rx) AS rx, avg(tx) AS tx,
           avg((SELECT max(json_extract(value, '$.util')) FROM json_each(server_samples.json, '$.gpu'))) AS gpu,
-          avg((SELECT max(json_extract(value, '$.memUsed') * 100.0 / nullif(json_extract(value, '$.memTotal'), 0)) FROM json_each(server_samples.json, '$.gpu'))) AS gpuMem
+          avg((SELECT max(json_extract(value, '$.memUsed') * 100.0 / nullif(json_extract(value, '$.memTotal'), 0)) FROM json_each(server_samples.json, '$.gpu'))) AS gpuMem,
+          avg((SELECT max(json_extract(value, '$.used') * 100.0 / nullif(json_extract(value, '$.total'), 0)) FROM json_each(server_samples.json, '$.disks'))) AS disk,
+          avg(json_extract(server_samples.json, '$.io.util')) AS ioUtil
           FROM server_samples WHERE name = ? AND t BETWEEN ? AND ? GROUP BY 1 ORDER BY 1`)
         .all(bucket, bucket, name, from, to);
     }
     return db
-      .prepare(`SELECT CAST(t / ? AS INTEGER) * ? AS t, avg(tps) AS tps, CASE WHEN sum(tps) > 0 THEN sum(avg * tps) / sum(tps) END AS avg, sum(err) AS err
+      .prepare(`SELECT CAST(t / ? AS INTEGER) * ? AS t, avg(tps) AS tps, CASE WHEN sum(tps) > 0 THEN sum(avg * tps) / sum(tps) END AS avg, sum(err) AS err,
+        CASE WHEN sum(tps) > 0 THEN sum(err) * 100.0 / sum(tps) END AS errRate, avg(active) AS active
         FROM app_stats WHERE name = ? AND t BETWEEN ? AND ? GROUP BY 1 ORDER BY 1`)
       .all(bucket, bucket, name, from, to);
   },

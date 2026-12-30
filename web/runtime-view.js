@@ -8,13 +8,14 @@
   const MB = 1048576;
   const mb = (v) => (v == null ? '–' : (v / MB >= 1024 ? (v / MB / 1024).toFixed(2) + ' GB' : Math.round(v / MB) + ' MB'));
   const isJava = () => !!(R && ((R.info && R.info.lang === 'java') || (R.last && R.last.rt && R.last.rt.lang === 'java')));
+  const isPy = () => !!(R && ((R.info && R.info.lang === 'python') || (R.last && R.last.rt && R.last.rt.lang === 'python')));
   const own = () => (R ? { from: R.from, to: R.to, past: R.past } : { from: Date.now() - 600000, to: Date.now(), past: false });
   const series = (f) => () => (R && R.name === cur.name ? R.rows.map((r) => ({ t: r.t, v: f(r) })) : []);
   const n1 = (v) => String(Math.round(v));
 
-  lineChart('cRtHeap', series((r) => r.heap / MB), { min: 50, fmt: n1, tip: (v) => `${v.toFixed(0)} MB 사용`, own });
-  lineChart('cRtLag', series((r) => (isJava() ? r.threads : r.lagMax)), { min: 20, fmt: n1, tip: (v) => (isJava() ? `스레드 ${Math.round(v)}개` : `가장 길게 ${v.toFixed(1)} ms 멈춤`), own });
-  lineChart('cRtGc', series((r) => r.gcMs), { min: 10, fmt: n1, tip: (v) => `1초에 ${v.toFixed(1)} ms`, own });
+  lineChart('cRtHeap', series((r) => (isPy() ? r.rss : r.heap) / MB), { min: 50, fmt: n1, tip: (v) => `${v.toFixed(0)} MB 사용`, own });
+  lineChart('cRtLag', series((r) => (isJava() || isPy() ? r.threads : r.lagMax)), { min: 20, fmt: n1, tip: (v) => (isJava() || isPy() ? `스레드 ${Math.round(v)}개` : `가장 길게 ${v.toFixed(1)} ms 멈춤`), own });
+  lineChart('cRtGc', series((r) => (isPy() ? r.gcN : r.gcMs)), { min: 10, fmt: n1, tip: (v) => (isPy() ? `${Math.round(v)}번` : `1초에 ${v.toFixed(1)} ms`), own });
   lineChart('cRtCpu', series((r) => r.cpu), { min: 100, fmt: n1, tip: (v) => `${v.toFixed(1)}%`, own });
 
   async function load() {
@@ -43,7 +44,7 @@
       else if ((p.acqMax || 0) >= 200) bad.push(`DB 커넥션 풀 <b>${esc(p.name)}</b> 에서 연결을 받는 데 최대 <b>${Math.round(p.acqMax)} ms</b> 걸렸습니다. 풀이 모자라거나 DB 접속이 느립니다.`);
     }
     if (bad.length) return `<span class="st warning">! 확인 필요</span> ${bad.join('<br>')}`;
-    return `<span class="st ok">✓ 정상</span> 메모리 · ${isJava() ? '스레드' : '이벤트 루프'} · GC · 커넥션 풀 모두 눈에 띄는 문제가 없습니다.`;
+    return `<span class="st ok">✓ 정상</span> 메모리 · ${isJava() || isPy() ? '스레드' : '이벤트 루프'} · GC · 커넥션 풀 모두 눈에 띄는 문제가 없습니다.`;
   }
 
   function poolRows(pools) {
@@ -75,6 +76,7 @@
     node: [['snapshot', '지금 무엇을 하고 있나', '처리 중인 요청, 실행 중인 코드 위치, 메모리 구역을 즉시 떠 봅니다'], ['cpu', 'CPU 프로파일 (10초)', '10초 동안 어떤 함수가 CPU 를 썼는지 순위로 봅니다'], ['heap', '힙 덤프', '메모리 전체를 그 서버의 파일로 저장합니다 (잠깐 멈출 수 있습니다)']],
     java: [['threads', '스레드 덤프', '모든 스레드가 지금 어디서 무엇을 기다리는지 떠 봅니다'], ['histo', '메모리를 많이 쓰는 클래스', '어떤 종류의 객체가 힙을 차지하는지 순위로 봅니다'], ['heap', '힙 덤프', '메모리 전체를 그 서버의 파일로 저장합니다 (잠깐 멈출 수 있습니다)']],
   };
+  DIAG.python = [];
   const KIND_NAME = { snapshot: '지금 상태 스냅샷', cpu: 'CPU 프로파일', heap: '힙 덤프', threads: '스레드 덤프', histo: '클래스별 메모리' };
   const STATUS = { wait: ['warning', '… 실행 중'], done: ['ok', '✓ 완료'], fail: ['critical', '✕ 실패'], timeout: ['critical', '✕ 응답 없음'] };
 
@@ -91,7 +93,13 @@
       $('rtLead').className = 'verdict';
       $('rtLead').innerHTML = stale ? `<span class="st critical">✕ 멈춤</span> 마지막 런타임 지표가 ${fmtTime(R.last.t)} 에 들어온 뒤로 끊겼습니다. 아래 숫자는 그때 값입니다.` : verdict(rt, pools);
       const heapPct = rt.heapMax ? (rt.heap / rt.heapMax) * 100 : 0;
-      $('rtKpis').innerHTML = kpiTiles([
+      if (isPy()) $('rtKpis').innerHTML = kpiTiles([
+        ['메모리 (RSS)', mb(rt.rss).split(' ')[0], mb(rt.rss).split(' ')[1], '운영체제가 본 이 프로세스의 메모리'],
+        ['스레드', rt.threads, '개', '계속 늘기만 하면 스레드가 새고 있는 것입니다'],
+        ['GC', rt.gcN || 0, '번', '최근 5초 동안 메모리 정리가 돈 횟수'],
+        ['프로세스 CPU', (rt.cpu || 0).toFixed(0), '%', '코어 하나를 다 쓰면 100%'],
+      ]);
+      else $('rtKpis').innerHTML = kpiTiles([
         ['힙 메모리', mb(rt.heap).split(' ')[0], mb(rt.heap).split(' ')[1], `한도 ${mb(rt.heapMax)} 의 ${heapPct.toFixed(0)}%`, over(heapPct, 85)],
         java ? ['스레드', rt.threads, '개', `가장 많았을 때 ${rt.threadsPeak || rt.threads}개${rt.deadlocked ? ` · 교착 ${rt.deadlocked}개` : ''}`, rt.deadlocked ? 'critical' : 'ok'] : ['이벤트 루프 지연', Math.round(rt.lagMax), 'ms', `최근 5초 중 가장 길게 멈춘 시간 · 평균 ${rt.lag.toFixed(1)}ms`, over(rt.lagMax, 200)],
         ['GC', Math.round((rt.gcMs || 0) / 5), 'ms/초', `최근 5초 동안 ${rt.gcN || 0}번${rt.gcMajor ? ` (큰 정리 ${rt.gcMajor}번)` : ''}`, over((rt.gcMs || 0) / 5, 100)],
@@ -99,19 +107,22 @@
         ['전체 메모리 (RSS)', mb(rt.rss).split(' ')[0], mb(rt.rss).split(' ')[1], '운영체제가 본 이 프로세스의 메모리'],
       ]);
     }
-    $('rtH2').innerHTML = java ? '스레드 수 <span class="note">개 · 계속 늘기만 하면 스레드가 새고 있는 것입니다</span>' : '이벤트 루프 지연 <span class="note">ms · 높으면 모든 요청이 함께 느려집니다</span>';
+    const py = isPy();
+    if ($('rtH1')) $('rtH1').innerHTML = py ? '메모리 (RSS) <span class="note">MB · 계속 오르기만 하면 메모리 누수를 의심합니다</span>' : '힙 메모리 <span class="note">MB · 계속 오르기만 하면 메모리 누수를 의심합니다</span>';
+    if ($('rtH3')) $('rtH3').innerHTML = py ? 'GC 횟수 <span class="note">번 · 메모리 정리가 돈 횟수</span>' : 'GC 에 쓴 시간 <span class="note">1초당 ms · 메모리 정리 때문에 멈춘 시간</span>';
+    $('rtH2').innerHTML = java || py ? '스레드 수 <span class="note">개 · 계속 늘기만 하면 스레드가 새고 있는 것입니다</span>' : '이벤트 루프 지연 <span class="note">ms · 높으면 모든 요청이 함께 느려집니다</span>';
     $('rtPools').innerHTML = poolRows(pools);
     const admin = typeof ME !== 'undefined' && ME && ME.role === 'admin';
     const busy = R.diags.some((d) => d.status === 'wait');
-    $('rtDiagBtns').innerHTML = DIAG[java ? 'java' : 'node'].map(([k, label, tip]) => `<button class="chip" data-diag="${k}" title="${esc(tip)}" ${admin && !busy && rt ? '' : 'disabled'}>${label}</button>`).join('') +
-      (admin ? '' : '<span class="note" style="align-self:center">보기 전용 계정은 실행할 수 없습니다</span>') + (busy ? '<span class="note" style="align-self:center">실행 중입니다…</span>' : '');
+    $('rtDiagBtns').innerHTML = DIAG[py ? 'python' : java ? 'java' : 'node'].map(([k, label, tip]) => `<button class="chip" data-diag="${k}" title="${esc(tip)}" ${admin && !busy && rt ? '' : 'disabled'}>${label}</button>`).join('') +
+      (py ? '<span class="note" style="align-self:center">Python 에이전트는 원격 진단 대신 "프로파일" 메뉴에서 시간을 쓴 코드를 상시로 보여 줍니다.</span>' : admin ? '' : '<span class="note" style="align-self:center">보기 전용 계정은 실행할 수 없습니다</span>') + (busy ? '<span class="note" style="align-self:center">실행 중입니다…</span>' : '');
     $('rtDiagList').innerHTML = R.diags.length
       ? '<table class="rules"><thead><tr><th>언제</th><th>종류</th><th>상태</th><th>실행한 사람</th><th></th></tr></thead><tbody>' +
         R.diags.map((d) => `<tr><td>${fmtStamp(d.t)}</td><td>${KIND_NAME[d.kind] || d.kind}</td><td><span class="st ${STATUS[d.status][0]}">${STATUS[d.status][1]}</span></td><td>${esc(d.by || '')}</td><td>${d.status === 'done' || d.status === 'fail' ? `<button class="chip" data-view="${d.id}">${openDiag === d.id ? '닫기' : '결과 보기'}</button>` : d.status === 'timeout' ? '<span class="note">에이전트가 답하지 않았습니다 (버전이 낮거나 WATCHING_DIAG=0)</span>' : ''}</td></tr>`).join('') + '</tbody></table>'
       : '<div class="note">아직 실행한 진단이 없습니다. 위 버튼을 누르면 몇 초 안에 결과가 여기에 나타납니다.</div>';
     const i = R.info;
     $('rtInfo').innerHTML = i
-      ? [['언어', i.lang === 'java' ? 'Java (JVM)' : 'Node.js'], ['버전', i.version], ['프로세스 ID', i.pid], ['실행 파일', i.entry], ['플랫폼', `${i.platform || ''} ${i.arch || ''}`], ['켜진 지', rt ? `${Math.floor(rt.up / 3600)}시간 ${Math.floor((rt.up % 3600) / 60)}분` : '–'], ...(i.vm ? [['JVM', i.vm]] : []), ...(i.gc ? [['GC 방식', i.gc]] : [])]
+      ? [['언어', i.lang === 'java' ? 'Java (JVM)' : i.lang === 'python' ? 'Python' : 'Node.js'], ['버전', i.version], ['프로세스 ID', i.pid], ['실행 파일', i.entry], ['플랫폼', `${i.platform || ''} ${i.arch || ''}`], ['켜진 지', rt ? `${Math.floor(rt.up / 3600)}시간 ${Math.floor((rt.up % 3600) / 60)}분` : '–'], ...(i.vm ? [['JVM', i.vm]] : []), ...(i.gc ? [['GC 방식', i.gc]] : [])]
         .filter(([, v]) => v !== undefined && v !== '').map(([k, v]) => `<div style="display:flex;gap:12px;padding:3px 0"><span class="note" style="width:110px">${k}</span><span class="mono">${esc(String(v))}</span></div>`).join('')
       : '<div class="note">실행 환경 정보는 에이전트가 시작한 뒤 1분 안에 들어옵니다.</div>';
   }

@@ -134,6 +134,54 @@ async function runDiag(cmd, activeList) {
   throw new Error('모르는 진단 종류: ' + cmd.kind);
 }
 
+// ---------- 상시 프로파일링 ----------
+// 평소에도 1분마다 몇 초씩 "어느 함수가 CPU 를 썼나"를 떠서 호출 경로별 시간으로 돌려준다 (불꽃 그래프의 재료).
+// 10ms 간격으로 표본만 뜨므로 애플리케이션이 느려지지 않는다.
+async function profileStacks(sec) {
+  const { Session } = require('node:inspector');
+  const session = new Session();
+  session.connect();
+  const post = (m, p) => new Promise((ok, no) => session.post(m, p, (e, r) => (e ? no(e) : ok(r))));
+  try {
+    await post('Profiler.enable');
+    await post('Profiler.setSamplingInterval', { interval: 10000 });
+    await post('Profiler.start');
+    await new Promise((r) => { const t = setTimeout(r, sec * 1000); if (t.unref) t.unref(); });
+    const { profile } = await post('Profiler.stop');
+    const byId = new Map(profile.nodes.map((n) => [n.id, n]));
+    const parent = new Map();
+    for (const n of profile.nodes) for (const c of n.children || []) parent.set(c, n.id);
+    // 라이브러리 코드는 node_modules 부터 남겨, 내 코드와 구분할 수 있게 한다
+    const short = (url) => { const u = String(url || '').replace(/^file:\/\/\/?/, '').replace(/\\/g, '/'); const i = u.lastIndexOf('node_modules/'); return i >= 0 ? u.slice(i).slice(0, 90) : u.split('/').slice(-2).join('/'); };
+    const label = (n) => { const f = n.callFrame; return f.url ? `${f.functionName || '(이름 없는 함수)'} (${short(f.url)}:${f.lineNumber + 1})` : f.functionName || '(이름 없는 함수)'; };
+    const paths = new Map(); // 노드 → 바깥에서 안쪽으로의 함수 이름 줄
+    const pathOf = (id) => {
+      if (paths.has(id)) return paths.get(id);
+      const out = [];
+      for (let cur = id, i = 0; cur != null && i < 200; cur = parent.get(cur), i++) { const n = byId.get(cur); if (n && n.callFrame.functionName !== '(root)') out.push(label(n)); }
+      out.reverse();
+      paths.set(id, out);
+      return out;
+    };
+    const acc = new Map();
+    const dt = profile.timeDeltas || [];
+    let total = 0, idle = 0;
+    (profile.samples || []).forEach((id, i) => {
+      const us = Math.max(0, dt[i] || 0);
+      total += us;
+      const n = byId.get(id);
+      if (!n) return;
+      if (n.callFrame.functionName === '(idle)') { idle += us; return; } // 쉬는 시간은 따로 센다
+      const key = pathOf(id).slice(-60).join('\n');
+      if (key) acc.set(key, (acc.get(key) || 0) + us);
+    });
+    const stacks = [...acc].sort((a, b) => b[1] - a[1]).slice(0, 200).map(([k, us]) => [k.split('\n'), Math.round(us / 10) / 100]);
+    return { sec, totalMs: total / 1000, idleMs: idle / 1000, stacks };
+  } finally {
+    session.disconnect();
+  }
+}
+
 // key: 수집 서버의 프로젝트 키. 수집 서버와 다른 서버에서 보낼 때 필요하다.
 function createTracer({ agent, collector = 'http://127.0.0.1:7700', key = '' }) {
   const active = new Map(); // 진행 중인 트랜잭션
@@ -159,6 +207,21 @@ function createTracer({ agent, collector = 'http://127.0.0.1:7700', key = '' }) 
       .then((result) => callCollector(`${collector}/ingest`, { method: 'POST', headers: { 'content-type': 'application/json', 'x-watching-key': key }, body: JSON.stringify({ type: 'diag', agent, auto: true, kind: 'cpu', ok: true, why, result }) }))
       .catch(() => {})
       .finally(() => running.delete('auto'));
+  }
+  // 상시 프로파일링: WATCHING_PROFILE=0 이면 끈다. WATCHING_PROFILE_EVERY_MS(기본 60초)마다 WATCHING_PROFILE_SEC(기본 5초)씩 뜬다.
+  const PROF_ON = process.env.WATCHING_PROFILE !== '0' && DIAG_ON;
+  const PROF_EVERY = Math.max(5000, Number(process.env.WATCHING_PROFILE_EVERY_MS) || 60000);
+  const PROF_SEC = Math.min(30, Math.max(1, Number(process.env.WATCHING_PROFILE_SEC) || 5));
+  if (PROF_ON) {
+    const timer = setInterval(() => {
+      if (running.size) return; // 다른 진단(직접 뜨는 CPU 프로파일 등)이 도는 동안은 건너뛴다
+      running.add('profile');
+      profileStacks(Math.min(PROF_SEC, PROF_EVERY / 1000 / 2))
+        .then((r) => callCollector(`${collector}/ingest`, { method: 'POST', headers: { 'content-type': 'application/json', 'x-watching-key': key }, body: JSON.stringify({ type: 'profile', agent, inst: INST, lang: 'node', ...r }) }))
+        .catch(() => {})
+        .finally(() => running.delete('profile'));
+    }, PROF_EVERY);
+    if (timer.unref) timer.unref();
   }
   const activeList = (now = Date.now()) => [...active.values()].map((t) => ({ id: t.id, service: t.service, elapsed: now - t.start, step: t.current ? `${t.current.t}: ${t.current.name}` : '' }));
   let finished = []; // 아직 보내지 않은 종료 트랜잭션

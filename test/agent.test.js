@@ -99,7 +99,7 @@ test('ESM(import) 방식 앱에서도 SQL 과 외부 호출을 기록하고, 값
 test('서버 에이전트: 이 PC 의 지표와 프로세스 목록이 수집 서버에 도착한다', async () => {
   const c = await start();
   try {
-    const agent = run([path.join(ROOT, 'agent', 'server-agent.js')], { env: { WATCHING_URL: c.base, WATCHING_AGENT: 'e2e-agent', WATCHING_KEY: c.key, WATCHING_AUTO_UPDATE: '0' }, ms: 25000 });
+    const agent = run([path.join(ROOT, 'agent', 'server-agent.js')], { env: { WATCHING_URL: c.base, WATCHING_AGENT: 'e2e-agent', WATCHING_KEY: c.key, WATCHING_AUTO_UPDATE: '0' }, ms: 100000 });
     const sv = await until(async () => { const s = (await c.snapshot()).servers['e2e-agent']; return s && s.samples.length >= 2 && s.procs.list.length ? s : null; }, 24000, 500);
     assert.ok(sv, '지표와 프로세스 목록이 와야 한다');
     const m = sv.samples.at(-1);
@@ -111,6 +111,16 @@ test('서버 에이전트: 이 PC 의 지표와 프로세스 목록이 수집 �
     assert.ok(sv.procs.names && Object.keys(sv.procs.names).length > 0, '실행 중인 프로그램 이름이 와야 감시를 걸 수 있다');
     const t = (await c.snapshot()).targets.find((x) => x.name === 'e2e-agent');
     assert.ok(t.os, '운영체제 이름이 등록돼야 한다');
+    // 연결 관계: 에이전트가 수집 서버(이 PC 안)에 걸어 둔 연결처럼, 실제로 맺어져 있는 연결이 잡혀야 한다
+    const net = require('node:net');
+    const srv = net.createServer(() => {}); await new Promise((r) => srv.listen(0, '127.0.0.1', r));
+    const socks = [1, 2, 3].map(() => net.connect(srv.address().port, '127.0.0.1'));
+    try {
+      const found = await until(async () => { const r = (await c.get('/api/server/e2e-agent/conns')).json; const o = r.known && r.out.find((x) => x.port === srv.address().port); const i = r.known && r.in.find((x) => x.port === srv.address().port); return o && i && o.n >= 3 ? { r, o, i } : null; }, 70000, 1000);
+      assert.ok(found, '열어 둔 연결 3개가 나가는 쪽 · 들어오는 쪽에 모두 잡혀야 한다');
+      assert.equal(found.o.self, true, '이 PC 안의 연결로 표시된다');
+      assert.equal(found.i.n >= 3, true);
+    } finally { for (const s of socks) s.destroy(); srv.close(); agent.kill(); }
     await c.stop();
     await agent;
   } catch (e) { await c.stop(); throw e; }

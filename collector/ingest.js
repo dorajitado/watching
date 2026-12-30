@@ -5,7 +5,7 @@ const { badName, strict, numKeys, num, cleanTx, shapeServer, shapeProcs } = requ
 module.exports = function createIngest(S) {
   const { foreign, storage, servers, apps, games, txById, newServer, newApp, newGame, getOr, touch, broadcast, txPoint, ruleOf, held, checkWatches, pushEvent, setAlert, traceRoot, logs, releases, dbmon, netmon, checkCustom } = S;
 
-  const USAGE_KIND = { server: 'server', procs: 'server', log: 'server', app: 'app', diag: 'app', db: 'db', 'db-result': 'db', game: 'game', snmp: 'net' };
+  const USAGE_KIND = { server: 'server', procs: 'server', log: 'server', app: 'app', diag: 'app', profile: 'app', db: 'db', 'db-result': 'db', game: 'game', snmp: 'net' };
 
   // 대상 → 자동 프로파일을 마지막으로 받은 시각
   const autoDiagAt = new Map();
@@ -219,7 +219,7 @@ module.exports = function createIngest(S) {
       }
       case 'procs':
         touch('server', name);
-        getOr(servers, name, newServer).procs = { t: now, list: msg.list || [], names: msg.names, cmds: msg.cmds, ports: msg.ports };
+        getOr(servers, name, newServer).procs = { t: now, list: msg.list || [], names: msg.names, cmds: msg.cmds, ports: msg.ports, conns: msg.conns };
         broadcast('procs', { agent: name, ...servers.get(name).procs });
         checkWatches(name);
         break;
@@ -305,6 +305,10 @@ module.exports = function createIngest(S) {
         logs.ingest('server', name, msg.lines);
         break;
       }
+      case 'profile':
+        // 상시 프로파일링: 에이전트가 주기적으로 떠서 보낸 호출 경로별 CPU 시간
+        if (S.profiles.ingest(name, msg)) touch('app', name, {});
+        break;
       case 'diag': {
         // 에이전트가 돌려준 진단 결과
         // 느린 요청이 몰려 에이전트가 스스로 뜬 CPU 프로파일 (대상마다 5분에 한 번만 받는다)

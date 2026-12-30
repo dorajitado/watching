@@ -11,7 +11,7 @@ const trustedLocal = (req) => isLocal(req) && !fromWebPage(req);
 const badName = (n) => typeof n !== 'string' || !n || n in Object.prototype;
 // 에이전트가 보낸 수치 묶음을 믿을 수 있는 모양으로 다듬는다: 글자가 올 자리(strKeys)가 아닌 곳의 글자는 숫자로 바꾸고, 바꿀 수 없으면 버린다.
 // (숫자 자리에 넣은 HTML 이 화면에 그대로 들어가지 않게 한다. soft 면 글자를 남기되 < > 를 지운다.)
-const STR_KEYS = new Set(['type', 'agent', 'lang', 'os', 'name', 'host', 'release', 'arch', 'cpuModel', 'ips', 'cmds', 'cmd', 'mount', 'fs', 'kernel', 'user', 'model', 'dev', 'id', 'version', 'distro', 'driver', 'kind', 'state', 'vendor', 'runtime', 'gc']);
+const STR_KEYS = new Set(['dir', 'ip', 'type', 'agent', 'lang', 'os', 'name', 'host', 'release', 'arch', 'cpuModel', 'ips', 'cmds', 'cmd', 'mount', 'fs', 'kernel', 'user', 'model', 'dev', 'id', 'version', 'distro', 'driver', 'kind', 'state', 'vendor', 'runtime', 'gc']);
 function strict(v, soft, okStr, depth = 0) {
   if (v == null || typeof v === 'boolean') return v;
   if (typeof v === 'number') return Number.isFinite(v) ? v : null;
@@ -72,6 +72,11 @@ function shapeProcs(msg) {
   if (msg.names != null && !o(msg.names)) msg.names = undefined;
   if (msg.cmds != null) msg.cmds = Array.isArray(msg.cmds) ? msg.cmds.filter((c) => typeof c === 'string').slice(0, 500) : undefined;
   if (msg.ports != null && !Array.isArray(msg.ports)) msg.ports = undefined;
+  // 맺어져 있는 연결: { dir: 'in' | 'out', ip, port, n }
+  msg.conns = Array.isArray(msg.conns)
+    ? msg.conns.filter((c) => o(c) && (c.dir === 'in' || c.dir === 'out') && typeof c.ip === 'string' && /^[0-9a-fA-F:.]{2,45}$/.test(c.ip)).slice(0, 200)
+      .map((c) => ({ dir: c.dir, ip: c.ip, port: Math.min(65535, Math.max(0, Math.round(num(c.port)))), n: Math.max(1, Math.round(num(c.n, 1))) }))
+    : undefined;
   return msg;
 }
 

@@ -28,8 +28,8 @@ const KIND = { net: '네트워크 장비', server: '서버', app: '애플리케�
 const KIND_ORDER = ['server', 'net', 'app', 'db', 'mw', 'web', 'url', 'game']; // 화면에 늘어놓는 순서
 // 대상 종류별 전용 메뉴
 const MENUS = {
-  app: [['dash', '한눈에 보기'], ['tx', '요청 찾기'], ['stats', '통계'], ['err', '에러'], ['map', '호출 관계도'], ['logs', '로그'], ['runtime', '런타임 · 진단'], ['rel', '배포 비교']],
-  server: [['dash', '한눈에 보기'], ['proc', '프로세스'], ['watch', '감시'], ['disk', '디스크 · 네트워크'], ['logs', '로그']],
+  app: [['dash', '한눈에 보기'], ['tx', '요청 찾기'], ['stats', '통계'], ['err', '에러'], ['map', '호출 관계도'], ['logs', '로그'], ['runtime', '런타임 · 진단'], ['prof', '프로파일'], ['rel', '배포 비교']],
+  server: [['dash', '한눈에 보기'], ['proc', '프로세스'], ['watch', '감시'], ['disk', '디스크 · 네트워크'], ['conns', '연결'], ['logs', '로그']],
   game: [['dash', '한눈에 보기'], ['spike', '끊김 분석'], ['span', '구간 기록'], ['log', '에러 로그']],
   url: [['dash', '한눈에 보기']],
   db: [['dash', '한눈에 보기'], ['sessions', '세션 · 락'], ['slow', '느린 쿼리']],
@@ -53,6 +53,7 @@ const MENU_HINT = {
     proc: '프로세스 — 이 서버에서 CPU와 메모리를 많이 쓰는 프로그램 순위입니다.',
     watch: '감시 — 꼭 떠 있어야 하는 프로그램과 포트를 올려 두면, 꺼지거나 닫혔을 때 알려 줍니다.',
     disk: '디스크 · 네트워크 — 저장 공간이 얼마나 남았는지, 데이터가 얼마나 오가는지입니다.',
+    conns: '연결 — 이 서버가 지금 누구와 연결을 맺고 있는지입니다. 이 서버가 부르는 곳(DB · 다른 서버)과 이 서버를 부르는 쪽을 나눠 봅니다.',
     logs: '로그 — 이 서버의 로그 파일에 새로 붙는 줄을 찾아봅니다. 정해 둔 말이 나오면 알려 줍니다.',
   },
   game: {
@@ -1445,13 +1446,16 @@ function renderAdd() {
       `<li>수집 서버에 새 에이전트가 올라오면 스스로 교체하게 하려면 <span class="mono">--auto-update</span> (윈도우는 <span class="mono">-AutoUpdate</span>)를 붙입니다. 기본은 꺼져 있습니다.</li>` +
       `<li>삭제는 같은 명령 끝에 <span class="mono">--uninstall</span> (윈도우는 <span class="mono">-Uninstall</span>)입니다.</li>${done}</ol>${ext}`,
     app:
-      `<h2>애플리케이션 추가 <span class="note">Node.js 는 요청·SQL 추적까지, Java 는 런타임 지표와 진단을 지원합니다</span></h2>` +
+      `<h2>애플리케이션 추가 <span class="note">Node.js · Java · Python 모두 코드를 고치지 않고 실행 옵션으로 붙입니다</span></h2>` +
       `<p><b>Node.js · 방법 1 · 자동 부착 (코드 수정 없음)</b> — HTTP 요청, SQL(PostgreSQL · MySQL · SQL Server · Oracle), 외부 호출, 여러 서비스를 거치는 흐름, 런타임 지표, DB 커넥션 풀을 자동으로 수집합니다.</p><ol>` +
       `<li><span class="mono">agent/auto.js</span> 와 <span class="mono">agent/tracer.js</span> 를 애플리케이션 서버로 복사합니다.</li>` +
       `<li>실행 명령에 옵션 하나를 추가합니다.<pre>${esc(`WATCHING_APP=<애플리케이션 이름> WATCHING_URL=${url} WATCHING_KEY=${p.key} \\\n  node --require ./auto.js app.js`)}</pre></li></ol>` +
-      `<p><b>Java (JVM)</b> — 실행 옵션 하나로 힙 · GC · 스레드 · CPU 와 HikariCP 커넥션 풀을 수집하고, 화면에서 스레드 덤프 · 클래스별 메모리 · 힙 덤프를 뜰 수 있습니다. 요청 · SQL 추적은 아직 없습니다.</p><ol>` +
+      `<p><b>Java (JVM)</b> — 실행 옵션 하나로 요청 · SQL(JDBC) · 외부 호출(JDK HttpClient · HttpURLConnection · OkHttp · Apache HttpClient) · 런타임 지표 · 커넥션 풀 · 상시 프로파일을 수집하고, 화면에서 스레드 덤프 · 클래스별 메모리 · 힙 덤프를 뜰 수 있습니다.</p><ol>` +
       `<li>에이전트 파일을 받습니다.<pre>${esc(`curl -fsSL -H "x-watching-key: ${p.key}" ${url}/install/watching-agent.jar -o watching-agent.jar`)}</pre></li>` +
       `<li>실행 명령에 옵션을 추가합니다 (Java 11 이상).<pre>${esc(`WATCHING_APP=<애플리케이션 이름> WATCHING_URL=${url} WATCHING_KEY=${p.key} \\\n  java -javaagent:watching-agent.jar -jar <내 서비스>.jar`)}</pre></li></ol>` +
+      `<p><b>Python</b> — 요청(Flask · Django · FastAPI · http.server), SQL(sqlite3 · PyMySQL · psycopg), 외부 호출(requests · urllib), 예외, 런타임 지표, 상시 프로파일을 수집합니다 (Python 3.8 이상, 추가 패키지 설치 없음).</p><ol>` +
+      `<li>에이전트 파일 세 개를 받습니다.<pre>${esc(`mkdir -p watching/auto && cd watching\nfor f in watching_agent.py watching_run.py; do curl -fsSL -H "x-watching-key: ${p.key}" ${url}/install/python/$f -o $f; done\ncurl -fsSL -H "x-watching-key: ${p.key}" ${url}/install/python/sitecustomize.py -o auto/sitecustomize.py`)}</pre></li>` +
+      `<li>실행할 때 <span class="mono">PYTHONPATH</span> 에 <span class="mono">watching/auto</span> 폴더를 넣습니다. 실행 명령은 평소 그대로입니다 (gunicorn · uvicorn · flask run · python app.py).<pre>${esc(`WATCHING_APP=<애플리케이션 이름> WATCHING_URL=${url} WATCHING_KEY=${p.key} \\\n  PYTHONPATH=<받은 곳>/watching/auto gunicorn app:app`)}</pre></li></ol>` +
       `<p><b>Node.js · 방법 2 · 직접 표시</b> — 자동으로 잡히지 않는 구간을 코드에서 직접 감쌉니다.</p><ol>` +
       `<li><span class="mono">agent/tracer.js</span> 파일을 애플리케이션 프로젝트로 복사합니다.</li>` +
       `<li>시작할 때 트레이서를 만듭니다. <span class="mono">agent</span> 에 적은 이름이 왼쪽 목록에 나오는 이름입니다.<pre>${esc(
@@ -2112,6 +2116,7 @@ const SIDE_ICON = {
   home: 'M2.5 7.5 8 3l5.5 4.5v6h-11z',
   boards: 'M2.5 2.5H7V7H2.5zM9 2.5h4.5V7H9zM2.5 9H7v4.5H2.5zM9 9h4.5v4.5H9z',
   report: 'M3.5 2.5h6l3 3v8h-9zM5.8 8h4.4M5.8 10.6h4.4',
+  explore: 'M2.5 13.5h11M2.5 13.5v-11M4.5 10.5l3-3.5 2.5 2 3.5-5',
   events: 'M8 2.5A3.5 3.5 0 0 1 11.5 6c0 2.8.8 3.8 1.5 4.6H3C3.7 9.8 4.5 8.8 4.5 6A3.5 3.5 0 0 1 8 2.5zM6.6 12.8a1.5 1.5 0 0 0 2.8 0',
   add: 'M8 3v10M3 8h10',
   admin: 'M2.5 5h5M11 5h2.5M2.5 11H5M8.5 11h5M9.25 3.25a1.75 1.75 0 1 0 .01 0zM6.75 9.25a1.75 1.75 0 1 0 .01 0z',
@@ -2126,7 +2131,7 @@ function renderSide() {
   const projPick = projs.length > 1 ? `<label class="note" style="display:block;padding:2px 8px 8px">프로젝트<select class="inp" id="projSel" style="width:100%;margin-top:3px"><option value="">전체</option>${projs.map((p) => `<option value="${esc(p.id)}" ${window.PROJECT === p.id ? 'selected' : ''}>${esc(p.name)}</option>`).join('')}</select></label>` : '';
   const recent = D.events.filter((e) => e.level !== 'ok' && e.t >= now - WINDOW).length;
   let html = projPick;
-  for (const [k, label] of [['home', '전체 현황'], ['boards', '내 대시보드'], ['report', '보고서'], ['events', '알림 기록']]) {
+  for (const [k, label] of [['home', '전체 현황'], ['boards', '내 대시보드'], ['explore', '지표 탐색'], ['report', '보고서'], ['events', '알림 기록']]) {
     if (canOpen(k)) html += sideRow(k, k, label, cur.kind === k, k === 'events' && recent ? `<span class="tag cnt" title="최근 5분 동안 난 알림">${recent}건</span>` : '');
   }
   html += '<div class="sep"></div>';
@@ -2164,7 +2169,7 @@ document.addEventListener('keydown', (e) => {
   e.target.dispatchEvent(new MouseEvent('mousedown', { bubbles: true }));
 });
 
-const PAGE_TITLE = { api: 'API 연동', boards: '내 대시보드', report: '보고서', usage: '사용량', audit: '감사 기록', system: '수집 서버 관리', home: '전체 현황', users: '사용자', roadmap: '개발 항목', alerts: '알림 설정', events: '알림 기록', add: '대상 추가', none: '대상 없음' };
+const PAGE_TITLE = { api: 'API 연동', boards: '내 대시보드', explore: '지표 탐색', report: '보고서', usage: '사용량', audit: '감사 기록', system: '수집 서버 관리', home: '전체 현황', users: '사용자', roadmap: '개발 항목', alerts: '알림 설정', events: '알림 기록', add: '대상 추가', none: '대상 없음' };
 const PAGE_DESC = {
   events: '알림 기준을 넘은 순간(발생)과 정상으로 돌아온 순간(해소)이 시간순으로 남습니다.',
   alerts: '어느 수치를 넘으면 문제로 볼지 정합니다. 여기서 정한 기준이 화면의 정상 · 주의 · 문제 표시에도 그대로 쓰입니다.',
@@ -2393,7 +2398,7 @@ function redraw() {
 // 처음 열 때: 주소에 적힌 자리, 없으면 첫 애플리케이션 → 첫 서버 → 첫 게임
 function pickInitial() {
   const [kind, name, page] = location.hash.replace(/^#\//, '').split('/').map(decodeURIComponent);
-  if (['events', 'add', 'roadmap', 'alerts', 'users', 'usage', 'audit', 'system', 'boards', 'report', 'api'].includes(kind)) return go(kind, '');
+  if (['events', 'add', 'roadmap', 'alerts', 'users', 'usage', 'audit', 'system', 'boards', 'explore', 'report', 'api'].includes(kind)) return go(kind, '');
   if (MENUS[kind] && D.targets.has(`${kind}:${name}`)) return go(kind, name, page);
   go('home', '');
 }

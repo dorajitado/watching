@@ -40,6 +40,8 @@ module.exports = function createReadRoutes(S) {
       }
       return sendJson(res, 200, { events: out, more });
     }
+    // 지금 켜져 있는 문제와 누가 확인했는지 (볼 수 있는 대상의 것만)
+    if (url.pathname === '/api/firing' && req.method === 'GET') return sendJson(res, 200, { firing: S.firingList().filter((f) => (f.target ? can(me, f.target.kind, f.target.name) : !scoped(me))) });
     if (url.pathname === '/api/mute' && req.method === 'GET') return sendJson(res, 200, { mute: S.muteState() });
     if (url.pathname === '/api/upkeep' && req.method === 'GET') return me.role === 'admin' && !me.api ? sendJson(res, 200, S.upkeep.view()) : sendJson(res, 403, { error: '관리자만 볼 수 있습니다' });
     if (url.pathname === '/api/custom-rules' && req.method === 'GET') return sendJson(res, 200, { rules: customState() });
@@ -61,6 +63,11 @@ module.exports = function createReadRoutes(S) {
       const to = Number(url.searchParams.get('to')) || Date.now();
       const v = S.mwmon.view(dec(url.pathname.slice(8)), Number(url.searchParams.get('from')) || to - 1800000, to);
       return v ? sendJson(res, 200, v) : sendJson(res, 404, { error: '없는 대상입니다' });
+    }
+    // 예방 점검: 최근 7일의 추세로 앞으로 문제가 될 것을 찾는다. 일부 대상만 보는 계정에게는 그 대상의 항목만 준다.
+    if (url.pathname === '/api/checkup' && req.method === 'GET') {
+      const all = !scoped(me);
+      return sendJson(res, 200, S.checkup.build(Date.now(), (k, n) => (k === '*' ? all : can(me, k, n))));
     }
     if (url.pathname === '/api/report' && req.method === 'GET') {
       const to = Number(url.searchParams.get('to')) || Date.now();
@@ -114,6 +121,29 @@ module.exports = function createReadRoutes(S) {
       return;
     }
 
+    // 서버의 연결 관계: 이 서버가 지금 누구와 TCP 연결을 맺고 있는가. 상대 주소가 아는 서버면 그 이름을 붙인다.
+    const cm = /^\/api\/server\/([^/]+)\/conns$/.exec(url.pathname);
+    if (cm) {
+      const name = dec(cm[1]);
+      const sv = servers.get(name);
+      if (!sv) return sendJson(res, 404, { error: 'not found' });
+      const byIp = new Map(); // 주소 → 서버 이름
+      for (const [n, s] of servers) { const last = s.samples.slice(-5).reverse().find((x) => x.info && Array.isArray(x.info.ips)); for (const ip of (last && last.info && Array.isArray(last.info.ips) ? last.info.ips : [])) if (!byIp.has(ip)) byIp.set(ip, n); }
+      const WELL = { 22: 'SSH', 25: '메일(SMTP)', 53: 'DNS', 80: 'HTTP', 443: 'HTTPS', 1433: 'SQL Server', 1521: 'Oracle', 3306: 'MySQL', 3389: '원격 데스크톱', 5432: 'PostgreSQL', 5672: 'RabbitMQ', 6379: 'Redis', 8080: 'HTTP', 8443: 'HTTPS', 9092: 'Kafka', 9200: 'Elasticsearch', 11211: 'Memcached', 27017: 'MongoDB', [PORT]: 'Watching 수집 서버' };
+      const local = (ip) => ip === '::1' || ip.startsWith('127.') || byIp.get(ip) === name;
+      const p = sv.procs || {};
+      const rows = (p.conns || []).map((c) => {
+        const peer = local(c.ip) ? name : byIp.get(c.ip);
+        return { dir: c.dir, ip: c.ip, port: c.port, n: c.n, self: local(c.ip), server: peer && can(me, 'server', peer) ? peer : undefined, svc: WELL[c.port] };
+      });
+      return sendJson(res, 200, { t: p.t || 0, known: Array.isArray(p.conns), out: rows.filter((r) => r.dir === 'out'), in: rows.filter((r) => r.dir === 'in') });
+    }
+    // 상시 프로파일링: 고른 기간에 CPU 를 쓴 호출 경로
+    const pm = /^\/api\/app\/([^/]+)\/profile$/.exec(url.pathname);
+    if (pm) {
+      const to = Number(url.searchParams.get('to')) || Date.now();
+      return sendJson(res, 200, S.profiles.view(dec(pm[1]), Number(url.searchParams.get('from')) || to - 1800000, to));
+    }
     // 런타임 지표 · 커넥션 풀 · 진단 목록
     const rm = /^\/api\/app\/([^/]+)\/runtime$/.exec(url.pathname);
     if (rm) {

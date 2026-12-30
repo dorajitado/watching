@@ -29,7 +29,7 @@ node start.js
 |---|---|
 | `collector/` | 수집 서버 (수신 · 저장 · 알림 · 로그인 · 대시보드 제공) |
 | `test/` | 자동 테스트 (`npm test`) |
-| `agent/` | 서버 에이전트, 애플리케이션 자동 추적(Node.js), JVM 에이전트(`java/`), DB 에이전트(`db-agent.js` · PostgreSQL · MySQL), 네트워크 장비 에이전트(`snmp-agent.js` · SNMP v2c), 브라우저 스크립트, 설치 스크립트 |
+| `agent/` | 서버 에이전트, 애플리케이션 자동 추적(Node.js), JVM 에이전트(`java/`), Python 에이전트(`python/`), DB 에이전트(`db-agent.js` · PostgreSQL · MySQL), 네트워크 장비 에이전트(`snmp-agent.js` · SNMP v2c), 브라우저 스크립트, 설치 스크립트 |
 | `web/` | 대시보드 화면 |
 | `demo-app/` | 데모 쇼핑몰 |
 | `vserver/`, `docker-compose.yml` | Docker 로 띄우는 연습용 가상 서버 (`.env.example` 을 `.env` 로 복사해 키를 넣음) |
@@ -37,7 +37,7 @@ node start.js
 ## 테스트
 
 ```
-npm test            # 전체 (약 1분)
+npm test            # 전체 (약 1분 반)
 npm run test:quick  # 서버를 띄우지 않는 단위 테스트만 (1초)
 ```
 
@@ -54,9 +54,33 @@ npm run test:quick  # 서버를 띄우지 않는 단위 테스트만 (1초)
 | `agent.test.js` | SQL 값 가리기, 에이전트가 붙은 앱의 예외 전달, ESM 앱, 서버 에이전트 |
 | `java-agent.test.js` | Java 에이전트의 외부 호출 추적 (send · sendAsync · OkHttp). JDK 가 없으면 건너뜀 |
 | `collector-upkeep.test.js` | 알림 재전송, 알림 잠시 끄기, 다시 켠 뒤의 "해소", 상태 확인 주소, 살아 있다는 신호, 백업, 알림 기록 조회, 시계 차이 · 늦은 기록, URL 내용 · 느림 확인 |
+| `profile.test.js` | 상시 프로파일링: 수집 서버의 합치기 · 권한, 실제 Node.js · JVM 프로세스에서 CPU 를 쓰는 함수 찾기 |
+| `python-agent.test.js` | Python 에이전트: 요청 · SQL · 외부 호출 · 프로파일. Python 이 없으면 건너뜀. Flask · FastAPI 는 아래 준비를 한 경우만 |
+| `java-real-libs.test.js` | 실제 OkHttp · Apache HttpClient 로 외부 호출 추적. 아래 준비를 한 경우만 |
 | `mw-templates.test.js` | 지표 글자 읽기와 계산, 기본 템플릿 전부를 제품별 가짜 페이지로 |
 | `mw-alerts.test.js` | 미들웨어 알림: 지속 시간, 사라진 것, 줄어든 것 (시계를 흉내 냄) |
 | `middleware.test.js` | 추가 → 값 → 알림 → 해소, 권한, 직접 만든 템플릿, 재시작 뒤 유지 |
+
+### 실제 라이브러리로 하는 테스트 (선택)
+
+OkHttp · Apache HttpClient · Flask · FastAPI 로 확인하는 테스트는 라이브러리가 있을 때만 돌고, 없으면 건너뜁니다. 저장소에는 라이브러리를 넣지 않습니다.
+
+- **Java**: `test/lib-java/` 폴더에 Maven Central 의 jar 를 둡니다 — `okhttp-4.12.0`, `okio-jvm-3.6.0`, `kotlin-stdlib-1.9.10`, `okhttp-3.14.9`, `okio-1.17.2`, `httpclient-4.5.14`, `httpcore-4.4.16`, `commons-logging-1.2`, `commons-codec-1.11`, `httpclient5-5.3.1`, `httpcore5-5.2.4`, `httpcore5-h2-5.2.4`, `slf4j-api-1.7.36`
+- **Python**: `python -m venv test/lib-python` 으로 가상 환경을 만들고 그 안에 `pip install flask requests fastapi uvicorn`
+
+## Python 애플리케이션 붙이기
+
+추가 설치 없이 표준 라이브러리만 씁니다. 수집 서버의 "대상 추가 → 애플리케이션" 화면에서 파일을 내려받는 방법도 안내합니다.
+
+```
+set WATCHING_URL=http://수집서버:7700
+set WATCHING_KEY=프로젝트 키
+set WATCHING_APP=내-앱-이름
+set PYTHONPATH=<이 저장소>\agent\python\auto
+python app.py
+```
+
+실제로 돌려 확인한 것: 표준 `http.server`, `wsgiref`, Flask, FastAPI(Starlette), `sqlite3`, `http.client` · `urllib` · `requests`, 프로파일. Django · PyMySQL · psycopg 는 코드만 있고 실행해 보지 못했습니다.
 
 ## 수집 서버의 구성
 

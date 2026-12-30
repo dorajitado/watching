@@ -35,6 +35,17 @@ module.exports = function createAdminRoutes(S) {
       if (!me) return sendJson(res, 401, { error: '로그인이 필요합니다' });
       // 나만 보는 대시보드는 보기 전용 계정도 자기 것을 저장할 수 있다
       if (url.pathname === '/api/my-dashboards' && req.method === 'POST') return sendJson(res, 200, { boards: report.setMyBoards(me.name, body.boards) });
+      // 알림 확인 · 담당자: 보기 전용 계정도 자기가 볼 수 있는 대상의 문제는 "내가 보고 있다"고 표시할 수 있다 (API 키로는 안 된다)
+      if (url.pathname === '/api/ack' && (req.method === 'POST' || req.method === 'DELETE')) {
+        if (me.api) return sendJson(res, 403, { error: 'API 키로는 알림을 확인 처리할 수 없습니다' });
+        const key = String(req.method === 'DELETE' ? url.searchParams.get('key') || '' : body.key || '');
+        const f = S.firingList().find((x) => x.key === key);
+        if (!f) return sendJson(res, 404, { error: '이미 해소됐거나 없는 알림입니다' });
+        if (f.target ? !S.can(me, f.target.kind, f.target.name) : S.scoped(me)) return sendJson(res, 403, { error: '이 대상을 볼 권한이 없습니다' });
+        ops.request(me, req.method, url.pathname, { key, title: f.title, target: f.target && f.target.name, owner: body.owner }, req.socket.remoteAddress);
+        if (req.method === 'DELETE') { S.unackAlert(key); return sendJson(res, 200, { ok: true, ack: null }); }
+        return sendJson(res, 200, { ok: true, ack: S.ackAlert(key, me.name, body.owner, body.note) });
+      }
       if (me.role !== 'admin') return sendJson(res, 403, { error: '보기 전용 계정은 설정을 바꿀 수 없습니다' });
       ops.request(me, req.method, url.pathname, body, req.socket.remoteAddress);
       if (url.pathname === '/api/projects' && req.method === 'POST') {

@@ -646,6 +646,7 @@
     <section class="page" data-page="app-logs"><div class="logsBox"></div></section>
     <section class="page" data-page="server-logs"><div class="logsBox"></div></section>
     <section class="page" data-page="app-rel"><div id="appRelBox"></div></section>
+    <section class="page" data-page="app-prof"><div id="profBox"></div></section>
     <section class="page" data-page="app-runtime">
       <div class="lead" id="rtLead"></div>
       <div class="row kpis" id="rtKpis"></div>
@@ -654,7 +655,7 @@
         <div class="panel"><h2 id="rtH2">이벤트 루프 지연 <span class="note">ms · 높으면 모든 요청이 함께 느려집니다</span></h2><canvas id="cRtLag" class="line"></canvas></div>
       </div>
       <div class="row c2">
-        <div class="panel"><h2>GC 에 쓴 시간 <span class="note">1초당 ms · 메모리 정리 때문에 멈춘 시간</span></h2><canvas id="cRtGc" class="line"></canvas></div>
+        <div class="panel"><h2 id="rtH3">GC 에 쓴 시간 <span class="note">1초당 ms · 메모리 정리 때문에 멈춘 시간</span></h2><canvas id="cRtGc" class="line"></canvas></div>
         <div class="panel"><h2>프로세스 CPU <span class="note">% · 코어 하나 = 100%</span></h2><canvas id="cRtCpu" class="line"></canvas></div>
       </div>
       <div class="panel" style="margin-bottom:12px">
@@ -718,6 +719,7 @@
       </div>
     </section>
 
+    <section class="page" data-page="server-conns"><div id="connsBox"></div></section>
     <section class="page" data-page="server-watch">
       <div class="verdict" id="watchVerdict"></div>
       <div class="panel">
@@ -1007,6 +1009,7 @@
     </section>
 
     <section class="page" data-page="events">
+      <div id="firingBox"></div>
       <div class="panel">
         <h2>알림 기록 <span class="note">모든 대상 · 대상 이름을 누르면 그 대상으로 이동합니다</span></h2>
         <div class="quick" id="evBar" style="margin-bottom:10px">
@@ -1072,7 +1075,11 @@
     </section>
 
     <section class="page" data-page="boards"><div id="boardsBox"></div></section>
-    <section class="page" data-page="report"><div id="reportBox"></div></section>
+    <section class="page" data-page="explore"><div id="exploreBox"></div></section>
+    <section class="page" data-page="report">
+      <div id="reportTabs" class="noprint" style="display:flex;gap:6px;align-items:center;margin-bottom:10px"><button class="chip" data-rtab="report" aria-pressed="true">기간 보고서 <span class="note">지난 기간에 있었던 일</span></button><button class="chip" data-rtab="checkup" aria-pressed="false">예방 점검 <span class="note">앞으로 문제가 될 것</span></button><span style="flex:1"></span><button class="btn" data-ckprint>인쇄 · PDF 저장</button></div>
+      <div id="reportBox"></div><div id="checkupBox" style="display:none"></div>
+    </section>
     <section class="page" data-page="usage"><div id="usageBox"></div></section>
     <section class="page" data-page="audit"><div id="auditBox"></div></section>
     <section class="page" data-page="system"><div id="systemBox"></div></section>
@@ -1123,6 +1130,10 @@
 <script src="project-view.js"></script>
 <script src="notify-view.js"></script>
 <script src="boards-view.js"></script>
+<script src="explore-view.js"></script>
+<script src="profile-view.js"></script>
+<script src="conns-view.js"></script>
+<script src="checkup-view.js"></script>
 <script src="net-view.js"></script>
 <script src="mw-view.js"></script>
 <script src="replay-player.js"></script>

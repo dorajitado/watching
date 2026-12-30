@@ -49,6 +49,16 @@ final class WatchingWeaver implements ClassFileTransformer {
     // OkHttp (4.x · 5.x 와 3.x): 기다리는 호출 execute()
     { "okhttp3/internal/connection/RealCall", Hooks.OKHTTP, "execute", "()" },
     { "okhttp3/RealCall", Hooks.OKHTTP, "execute", "()" },
+    // OkHttp 의 기다리지 않는 호출 enqueue(): 보낼 때 구간을 열고, 응답을 받아 오는 내부 메서드가 끝날 때 닫는다
+    { "okhttp3/internal/connection/RealCall", Hooks.OKENQ, "enqueue", "(Lokhttp3/Callback;)" },
+    { "okhttp3/RealCall", Hooks.OKENQ, "enqueue", "(Lokhttp3/Callback;)" },
+    { "okhttp3/internal/connection/RealCall", Hooks.OKCHAIN, "getResponseWithInterceptorChain$okhttp", "()" },
+    { "okhttp3/RealCall", Hooks.OKCHAIN, "getResponseWithInterceptorChain", "()" },
+    // Apache HttpClient 4.x · 5.x (Spring 의 RestTemplate 이 흔히 쓴다): 모든 execute 가 거쳐 가는 doExecute
+    { "org/apache/http/impl/client/InternalHttpClient", Hooks.APACHE4, "doExecute", "(Lorg/apache/http/HttpHost;Lorg/apache/http/HttpRequest;Lorg/apache/http/protocol/HttpContext;)" },
+    { "org/apache/http/impl/client/MinimalHttpClient", Hooks.APACHE4, "doExecute", "(Lorg/apache/http/HttpHost;Lorg/apache/http/HttpRequest;Lorg/apache/http/protocol/HttpContext;)" },
+    { "org/apache/hc/client5/http/impl/classic/InternalHttpClient", Hooks.APACHE5, "doExecute", "(Lorg/apache/hc/core5/http/HttpHost;Lorg/apache/hc/core5/http/ClassicHttpRequest;Lorg/apache/hc/core5/http/protocol/HttpContext;)" },
+    { "org/apache/hc/client5/http/impl/classic/MinimalHttpClient", Hooks.APACHE5, "doExecute", "(Lorg/apache/hc/core5/http/HttpHost;Lorg/apache/hc/core5/http/ClassicHttpRequest;Lorg/apache/hc/core5/http/protocol/HttpContext;)" },
     // DB 커넥션 풀: 풀에서 연결을 받는 메서드 (받기까지 걸린 시간을 잰다)
     { "com/zaxxer/hikari/HikariDataSource", Hooks.POOL, "getConnection", "()" },
     { "org/apache/tomcat/jdbc/pool/DataSourceProxy", Hooks.POOL, "getConnection", "()" },

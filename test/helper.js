@@ -157,14 +157,17 @@ function fakeCollector() {
 
 // 프로그램 하나를 실행하고 끝날 때까지 기다린다
 function run(args, { env, cwd, ms = 20000 } = {}) {
-  return new Promise((ok) => {
-    const child = spawn(process.execPath, args, { cwd: cwd || ROOT, env: { ...process.env, NODE_NO_WARNINGS: '1', ...env }, stdio: ['ignore', 'pipe', 'pipe'] });
+  let child; // 돌려주는 약속에 kill() 을 붙여, 볼일이 끝나면 시간을 다 채우지 않고 끝낼 수 있게 한다
+  const done = new Promise((ok) => {
+    child = spawn(process.execPath, args, { cwd: cwd || ROOT, env: { ...process.env, NODE_NO_WARNINGS: '1', ...env }, stdio: ['ignore', 'pipe', 'pipe'] });
     let out = '';
     child.stdout.on('data', (d) => (out += d));
     child.stderr.on('data', (d) => (out += d));
     const timer = setTimeout(() => child.kill(), ms);
     child.once('exit', (code) => { clearTimeout(timer); ok({ code, out }); });
   });
+  done.kill = () => child.kill();
+  return done;
 }
 
 module.exports = { ROOT, start, sleep, until, sample, tx, fakeCollector, run, freePort };

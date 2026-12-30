@@ -173,9 +173,23 @@ module.exports = function createAlerts(S) {
     if (on && firing.has(key)) { const f = firing.get(key); f.detail = detail; f.level = level; } // 다시 알릴 때 최신 수치를 쓴다
     if (on === (alertState.get(key) || false)) return;
     alertState.set(key, on);
+    const was = on ? null : firing.get(key);
     if (on) firing.set(key, { level, title, detail, target, since: Date.now(), last: Date.now(), ...(muted(target) ? { heldBack: true } : {}) }); else firing.delete(key);
-    pushEvent(on ? level : 'ok', on ? title : `${title} 해소`, detail, target);
+    // 누가 맡아 보던 문제였는지를 해소 기록에 남긴다
+    pushEvent(on ? level : 'ok', on ? title : `${title} 해소`, was && was.ack ? `${detail} · 확인: ${was.ack.owner || was.ack.by}` : detail, target);
   }
+
+  // ---------- 알림 확인 · 담당자 ----------
+  // "내가 보고 있다"는 표시. 확인한 문제는 풀릴 때까지 다시 알리지 않는다 (기록과 해소 알림은 그대로).
+  const text = (v, n) => String(v == null ? '' : v).replace(/[\u0000-\u001f]/g, ' ').trim().slice(0, n);
+  const firingList = () => [...firing].map(([key, f]) => ({ key, level: f.level, title: f.title, detail: f.detail, target: f.target, since: f.since, ack: f.ack || null })).sort((a, b) => b.since - a.since);
+  function ackAlert(key, by, owner, note) {
+    const f = firing.get(String(key));
+    if (!f) return null;
+    f.ack = { by: text(by, 40), owner: text(owner, 40) || text(by, 40), note: text(note, 200), at: Date.now() };
+    return f.ack;
+  }
+  function unackAlert(key) { const f = firing.get(String(key)); if (!f) return false; delete f.ack; f.last = Date.now(); return true; }
 
   // 다시 알리기: 문제가 풀리지 않은 채 정해 둔 시간이 지나면 한 번 더 보낸다 (알림 기록에는 남기지 않고 전송만)
   setInterval(() => {
@@ -184,7 +198,7 @@ module.exports = function createAlerts(S) {
     const now = Date.now();
     for (const [k, f] of firing) {
       if (f.target && f.target.kind && !targets.has(`${f.target.kind}:${f.target.name}`)) { firing.delete(k); alertState.delete(k); continue; } // 지운 대상의 알림은 다시 보내지 않는다
-      if (now - f.last < every || muted(f.target)) continue;
+      if (now - f.last < every || muted(f.target) || f.ack) continue; // 확인한 문제는 다시 알리지 않는다
       f.last = now;
       notify({ t: now, level: f.level, title: `${f.title} (${Math.round((now - f.since) / 60000)}분째 계속)`, detail: f.detail, target: f.target, repeat: true });
     }
@@ -240,5 +254,5 @@ module.exports = function createAlerts(S) {
     }
   }
 
-  Object.assign(S, { deliver, muteState, setMute, endMute, publicRules, ruleOf, heldSince, held, procKey, watchHit, checkWatches, LEVEL_LABEL, mailTo, queueMail, notify, pushEvent, alertState, START_AT, aliveUntil, firing, setAlert, CUSTOM_METRICS, METRIC_LABEL, METRIC_UNIT, cleanCustom, customKey, checkCustom, setCustomRules, customState, checkAlive });
+  Object.assign(S, { firingList, ackAlert, unackAlert, deliver, muteState, setMute, endMute, publicRules, ruleOf, heldSince, held, procKey, watchHit, checkWatches, LEVEL_LABEL, mailTo, queueMail, notify, pushEvent, alertState, START_AT, aliveUntil, firing, setAlert, CUSTOM_METRICS, METRIC_LABEL, METRIC_UNIT, cleanCustom, customKey, checkCustom, setCustomRules, customState, checkAlive });
 };

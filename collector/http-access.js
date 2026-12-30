@@ -46,7 +46,7 @@ module.exports = function createAccess(S) {
     // 일부 대상만 보는 계정: 주소에서 대상을 알아내 허용된 것만 통과시킨다. 전체를 합쳐 보여 주는 화면(보고서 · 사용량 · 이상 탐지)은 막는다.
     if (scoped(me)) {
       const q = url.searchParams, p = url.pathname;
-      const pm = /^\/api\/(app|web|db|net|mw)\/([^/]+)/.exec(p);
+      const pm = /^\/api\/(app|web|db|net|mw|server)\/([^/]+)/.exec(p);
       let tg = null;
       if (pm) tg = { kind: pm[1], name: dec(pm[2]) };
       else if (p === '/api/history') tg = { kind: ['server', 'url', 'web'].includes(q.get('kind')) ? q.get('kind') : 'app', name: q.get('name') || '' }; // 아래 처리와 같은 방식으로 종류를 정한다

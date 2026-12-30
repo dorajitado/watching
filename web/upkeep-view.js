@@ -169,4 +169,51 @@
   let was = false;
   setInterval(() => { const on = showing('system'); if (on && !was) loadSystem(true); was = on; }, 300);
   setInterval(() => loadSystem(false), 15000);
+
+  // ---------- 지금 켜져 있는 문제: 확인 표시와 담당자 ----------
+  // "누가 보고 있나"를 남긴다. 확인한 문제는 풀릴 때까지 다시 알리지 않는다.
+  const LV_KO = { warning: '주의', serious: '경고', critical: '심각' };
+  let firing = [], firingKey = '';
+  function renderFiring() {
+    const el = $('firingBox');
+    if (!el) return;
+    const mine = typeof ME !== 'undefined' && ME ? ME.name : '';
+    const open = firing.filter((f) => !f.ack).length;
+    const html = !firing.length ? '' :
+      '<div class="panel" style="margin-bottom:10px"><h2>지금 켜져 있는 문제 <span class="note">' + firing.length + '건' + (open ? ' · 아직 아무도 확인하지 않은 것 <b>' + open + '건</b>' : ' · 모두 확인됨') + '</span></h2>' +
+      '<div class="note" style="margin-bottom:8px">"확인"을 누르면 내가 보고 있다는 표시가 남고, 풀릴 때까지 같은 알림을 다시 보내지 않습니다. 풀리면 목록에서 사라집니다.</div>' +
+      '<div style="overflow-x:auto"><table><thead><tr><th class="fit">등급</th><th>대상</th><th>내용</th><th class="fit">이어진 시간</th><th>누가 보고 있나</th><th></th></tr></thead><tbody>' +
+      firing.map((f, i) => '<tr><td class="fit"><span class="st ' + f.level + '">' + (f.level === 'critical' ? '✕' : '!') + ' ' + (LV_KO[f.level] || f.level) + '</span></td>' +
+        '<td>' + (f.target ? '<button class="chip" data-go="' + f.target.kind + '/' + encodeURIComponent(f.target.name) + '">' + (KIND[f.target.kind] || '') + ' · ' + esc(f.target.name) + '</button>' : '<span class="note">수집 서버</span>') + '</td>' +
+        '<td>' + esc(f.title) + ' <span class="note">' + esc(f.detail || '') + '</span></td><td class="fit">' + fmtAgo(f.since) + '째</td>' +
+        '<td>' + (f.ack ? '<b>' + esc(f.ack.owner) + '</b>' + (f.ack.by !== f.ack.owner ? ' <span class="note">(' + esc(f.ack.by) + ' 님이 지정)</span>' : '') + ' <span class="note">' + fmtAgo(f.ack.at) + ' 전' + (f.ack.note ? ' · ' + esc(f.ack.note) : '') + '</span>' : '<span class="note">아직 없음</span>') + '</td>' +
+        '<td class="fit" style="text-align:right">' + (f.ack ? '<button class="chip" data-ack="edit" data-i="' + i + '">바꾸기</button> <button class="chip" data-ack="off" data-i="' + i + '" title="확인 표시를 지웁니다. 다시 알림이 갑니다">확인 취소</button>' : '<button class="btn primary" data-ack="on" data-i="' + i + '"' + (mine ? '' : ' disabled') + '>확인</button>') + '</td></tr>').join('') +
+      '</tbody></table></div><div class="note" id="ackMsg" style="margin-top:6px"></div></div>';
+    if (el.dataset.html !== html) { el.dataset.html = html; el.innerHTML = html; }
+  }
+  async function loadFiring() {
+    const r = await fetch('/api/firing').then((x) => (x.ok ? x.json() : null)).catch(() => null);
+    if (!r) return;
+    firing = r.firing || [];
+    renderFiring();
+  }
+  document.addEventListener('click', async (e) => {
+    const b = e.target.closest('#firingBox [data-ack]');
+    if (!b) return;
+    const f = firing[Number(b.dataset.i)];
+    if (!f) return;
+    if (b.dataset.ack === 'off') { await fetch('/api/ack?key=' + encodeURIComponent(f.key), { method: 'DELETE', headers: { 'content-type': 'application/json' } }); return loadFiring(); }
+    const me = ME ? ME.name : '';
+    const v = await openForm('"' + f.title + '" 확인',
+      '<div class="note">' + (f.target ? esc(f.target.name) + ' · ' : '') + esc(f.detail || '') + '</div>' +
+      '<label class="note">담당자 · 누가 맡아 보나요<input class="inp" name="owner" data-first maxlength="40" value="' + esc(f.ack ? f.ack.owner : me) + '" style="width:100%;margin-top:4px"></label>' +
+      '<label class="note">메모 (선택) · 예: 디스크 정리 중, 30분 안에 끝남<input class="inp" name="note" maxlength="200" value="' + esc(f.ack ? f.ack.note : '') + '" style="width:100%;margin-top:4px"></label>', '확인');
+    if (!v) return;
+    const r = await postJson('/api/ack', { key: f.key, owner: v.owner, note: v.note });
+    await loadFiring();
+    if (!r.ok && $('ackMsg')) $('ackMsg').innerHTML = '<span class="st critical">✕ ' + esc(r.error || '저장하지 못했습니다') + '</span>';
+  });
+  let evWas = false;
+  setInterval(() => { const on = showing('events'); if (on && !evWas) loadFiring(); evWas = on; }, 300);
+  setInterval(() => { if (showing('events') && !document.querySelector('div[role=dialog]')) loadFiring(); }, 5000);
 })();

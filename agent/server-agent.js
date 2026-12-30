@@ -404,6 +404,34 @@ let prevNet = null;
 let prevProc = null; // {t, cpu: Map(pid -> 누적 CPU초)}
 
 // 수집한 원시값(누적 바이트, 프로세스별 누적 CPU초)을 증가분으로 바꿔 보낸다.
+// 맺어져 있는 TCP 연결을 "누구와 · 어느 포트로 · 어느 방향" 으로 묶는다 (연결 관계 화면의 재료).
+// 내 포트가 받는 중인 포트면 들어온 연결(in), 아니면 내가 건 연결(out)이다.
+function foldConns(list, listening) {
+  const acc = new Map();
+  const mine = new Set(['::1']);
+  for (const list2 of Object.values(os.networkInterfaces())) for (const i of list2 || []) mine.add(i.address);
+  for (const c of list) {
+    const dir = listening.has(c.lport) ? 'in' : 'out';
+    const port = dir === 'in' ? c.lport : c.rport;
+    // 이 서버 안에서 임시 포트끼리 맺은 연결(프로그램이 내부 통신용으로 만든 쌍)은 뺀다: 받는 포트가 없어 무엇인지 알 수 없는 잡음이다
+    if (dir === 'out' && !listening.has(c.rport) && (mine.has(c.rip) || c.rip.startsWith('127.'))) continue;
+    const k = dir + '|' + c.rip + '|' + port;
+    const e = acc.get(k);
+    if (e) e.n++; else acc.set(k, { dir, ip: c.rip, port, n: 1 });
+  }
+  return [...acc.values()].sort((a, b) => b.n - a.n).slice(0, 200);
+}
+// /proc/net/tcp 의 주소 (16진수, 4바이트씩 뒤집혀 있다) → 보통 쓰는 표기
+function procAddr(hex) {
+  const le = (h) => [6, 4, 2, 0].map((i) => parseInt(h.slice(i, i + 2), 16));
+  if (hex.length === 8) return le(hex).join('.');
+  if (hex.length !== 32) return '';
+  if (hex.slice(0, 24).toUpperCase() === '0000000000000000FFFF0000') return le(hex.slice(24)).join('.'); // IPv6 로 적힌 IPv4
+  const words = [0, 8, 16, 24].map((i) => le(hex.slice(i, i + 8)));
+  const groups = words.flatMap((w) => [((w[0] << 8) | w[1]).toString(16), ((w[2] << 8) | w[3]).toString(16)]);
+  return groups.join(':').replace(/\b(?:0:){2,}0\b|\b(?:0:)+0\b/, ':').replace(/:{3,}/, '::');
+}
+
 function report(now, rx, tx, procs, extra = {}) {
   if (prevNet) {
     const sec = (now - prevNet.t) / 1000;
@@ -445,7 +473,7 @@ function report(now, rx, tx, procs, extra = {}) {
   // 감시용: 실행 중인 프로그램 이름 전체(이름 -> 개수), 명령줄(리눅스), 열려 있는 포트
   const names = {};
   for (const g of all) names[g.name] = g.count;
-  send({ type: 'procs', list: top, names, cmds: extra.cmds, ports: extra.ports });
+  send({ type: 'procs', list: top, names, cmds: extra.cmds, ports: extra.ports, conns: extra.conns });
 }
 
 const PS_SCRIPT =
@@ -454,6 +482,8 @@ const PS_SCRIPT =
   // 프로그램별 GPU 사용률: 엔진별 값을 프로세스 번호로 합산한다. 엔진 종류별 합계 중 가장 큰 값이 전체 사용률(작업 관리자와 같은 방식).
   // 성능 카운터 읽기가 몇 초 걸리므로 $doGpu 일 때만(30초에 한 번) 읽는다. 메모리·이름은 NVIDIA가 아닐 때만 필요하다.
   '$l=$null;try{$l=@(Get-NetTCPConnection -State Listen -ErrorAction Stop|ForEach-Object{$_.LocalPort}|Sort-Object -Unique)}catch{};' +
+  // 맺어져 있는 연결: "내 주소|내 포트|상대 주소|상대 포트"
+  '$e=$null;try{$e=@(Get-NetTCPConnection -State Established -ErrorAction Stop|ForEach-Object{"$($_.LocalAddress)|$($_.LocalPort)|$($_.RemoteAddress)|$($_.RemotePort)"})}catch{};' +
   '$g=$null;$a=@{};$mm=@{};$v=@();if($doGpu){$g=@{};' +
   '$cs=(Get-Counter \'\\GPU Engine(*)\\Utilization Percentage\' -ErrorAction SilentlyContinue).CounterSamples;' +
   'foreach($c in $cs){if($c.InstanceName -match \'pid_(\\d+)_luid_(0x[0-9a-f]+_0x[0-9a-f]+)_.*engtype_(.+)$\'){$g[$matches[1]]+=$c.CookedValue;$k=$matches[2].ToLower();if(-not $a.ContainsKey($k)){$a[$k]=@{}};$a[$k][$matches[3]]+=$c.CookedValue}};' +
@@ -465,7 +495,7 @@ const PS_SCRIPT =
   '$ga=@($a.Keys|ForEach-Object{@{l=$_;u=($a[$_].Values|Measure-Object -Maximum).Maximum;m=$mm[$_]}});' +
   // 디스크별 읽기 · 쓰기 속도 (_Total 은 뺀다). 윈도우의 이 값에는 대기 시간이 초 단위로만 있어 쓰지 않는다.
   '$d=@(Get-CimInstance Win32_PerfFormattedData_PerfDisk_PhysicalDisk -ErrorAction SilentlyContinue|Where-Object{$_.Name -ne \'_Total\'}|Select-Object Name,DiskReadBytesPersec,DiskWriteBytesPersec,DiskTransfersPersec,PercentIdleTime);' +
-  '@{p=$p;n=$n;l=$l;g=$g;ga=$ga;gn=$v;gd=$doGpu;d=$d}|ConvertTo-Json -Compress -Depth 3';
+  '@{p=$p;n=$n;l=$l;e=$e;g=$g;ga=$ga;gn=$v;gd=$doGpu;d=$d}|ConvertTo-Json -Compress -Depth 3';
 
 let winRuns = 0;
 let procGpu = {}; // 프로세스 번호 -> GPU 사용률 (마지막으로 읽은 값)
@@ -491,7 +521,11 @@ function collectWindows() {
       const g = procGpu;
       if (data.gd && !nvidia) winGpus = { list: winAdapters(data.ga, data.gn), t: Date.now() };
       const procs = (data.p || []).map((p) => ({ pid: p.Id, name: p.ProcessName, cpuSec: p.CPU || 0, mem: p.WorkingSet64 || 0, gpu: Math.min(100, g[p.Id] || 0) }));
-      report(Date.now(), rx, tx, procs, { ports: Array.isArray(data.l) ? data.l : undefined });
+      let conns;
+      if (Array.isArray(data.e) && Array.isArray(data.l)) {
+        conns = foldConns(data.e.map((x) => String(x).split('|')).filter((p) => p.length === 4).map((p) => ({ lport: Number(p[1]), rip: p[2].replace(/^::ffff:/i, ''), rport: Number(p[3]) })), new Set(data.l.map(Number)));
+      }
+      report(Date.now(), rx, tx, procs, { ports: Array.isArray(data.l) ? data.l : undefined, conns });
     },
   );
 }
@@ -543,10 +577,16 @@ function collectLinux() {
   }
   // 받는 중(LISTEN)인 포트: /proc/net/tcp 의 상태 0A
   let ports;
+  const est = []; // 맺어져 있는 연결 (상태 01)
   for (const f of ['/proc/net/tcp', '/proc/net/tcp6']) {
     try {
       for (const line of fs.readFileSync(f, 'utf8').split('\n').slice(1)) {
         const c = line.trim().split(/\s+/);
+        if (c[3] === '01' && c[1] && c[2]) {
+          const li = c[1].lastIndexOf(':'), ri = c[2].lastIndexOf(':');
+          const rip = procAddr(c[2].slice(0, ri));
+          if (rip) est.push({ lport: parseInt(c[1].slice(li + 1), 16), rip, rport: parseInt(c[2].slice(ri + 1), 16) });
+        }
         if (c[3] !== '0A') continue;
         ports = ports || new Set();
         ports.add(parseInt(c[1].slice(c[1].lastIndexOf(':') + 1), 16));
@@ -556,7 +596,7 @@ function collectLinux() {
       /* 이 파일 없음 */
     }
   }
-  report(Date.now(), rx, tx, procs, { cmds: [...cmds], ports: ports ? [...ports].sort((a, b) => a - b) : undefined });
+  report(Date.now(), rx, tx, procs, { cmds: [...cmds], ports: ports ? [...ports].sort((a, b) => a - b) : undefined, conns: ports ? foldConns(est, ports) : undefined });
 }
 
 const collectProcesses = WINDOWS ? collectWindows : LINUX ? collectLinux : () => {};
