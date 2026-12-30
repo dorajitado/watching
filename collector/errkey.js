@@ -6,7 +6,7 @@ const norm = (m) =>
     .replace(/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f-]{20,}/gi, '?')
     .replace(/0x[0-9a-f]+/gi, '?')
     .replace(/(["'`])(?:(?!\1).){0,200}\1/g, '?')
-    .replace(/\d+(?:[.,:]\d+)*/g, '?')
+    .replace(/\bHTTP \d{3}\b|\d+(?:[.,:]\d+)*/g, (x) => (x.startsWith('HTTP') ? x : '?')) // "HTTP 500" 의 숫자는 값이 아니라 에러의 종류다
     .replace(/\s+/g, ' ')
     .trim()
     .slice(0, 200);
@@ -23,7 +23,7 @@ function errKey(x) {
     if (!m) continue;
     const file = m[2].replace(/\\/g, '/');
     // 라이브러리·Node 내부·모니터링 에이전트 자신의 줄은 건너뛴다
-    if (/node_modules\/|^node:|\/internal\/|agent\/(tracer|auto)\.js$|\/(tracer|auto)\.js$/.test(file)) continue;
+    if (/node_modules\/|^node:|\/internal\/|agent\/(tracer|auto)\.js$|\/(tracer|auto)\.js$|site-packages\/|\/lib\/python\d|\/watching_agent\.py$/.test(file)) continue;
     at = `${m[1] || '(이름 없는 함수)'} · ${file.split('/').slice(-2).join('/')}:${m[3]}`;
     break;
   }

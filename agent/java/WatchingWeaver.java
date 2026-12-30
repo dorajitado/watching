@@ -40,6 +40,9 @@ final class WatchingWeaver implements ClassFileTransformer {
   static final Object[][] FIXED = {
     { "javax/servlet/http/HttpServlet", Hooks.SERVLET, "service", "(Ljavax/servlet/http/HttpServletRequest;Ljavax/servlet/http/HttpServletResponse;)" },
     { "jakarta/servlet/http/HttpServlet", Hooks.SERVLET, "service", "(Ljakarta/servlet/http/HttpServletRequest;Ljakarta/servlet/http/HttpServletResponse;)" },
+    // JSP: 컴파일된 JSP 는 HttpServlet.service 를 덮어쓴 이 클래스로 바로 들어온다 (Tomcat · JBoss 의 Jasper)
+    { "org/apache/jasper/runtime/HttpJspBase", Hooks.SERVLET, "service", "(Ljavax/servlet/http/HttpServletRequest;Ljavax/servlet/http/HttpServletResponse;)" },
+    { "org/apache/jasper/runtime/HttpJspBase", Hooks.SERVLET, "service", "(Ljakarta/servlet/http/HttpServletRequest;Ljakarta/servlet/http/HttpServletResponse;)" },
     { "com/sun/net/httpserver/Filter$Chain", Hooks.EXCHANGE, "doFilter", "(Lcom/sun/net/httpserver/HttpExchange;)" },
     { "sun/net/www/protocol/http/HttpURLConnection", Hooks.URLCONN, "getInputStream", "()" },
     { "jdk/internal/net/http/HttpClientImpl", Hooks.HTTPCLIENT, "send", "(Ljava/net/http/HttpRequest;Ljava/net/http/HttpResponse$BodyHandler;)" },

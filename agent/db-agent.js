@@ -523,7 +523,9 @@ for (const db of LIST) {
       const why = /ECONNREFUSED/.test(`${e.code} ${raw}`) ? 'DB 가 접속을 받지 않습니다 (꺼져 있거나 주소 · 포트가 다릅니다)'
         : /ENOTFOUND|EAI_AGAIN/.test(`${e.code} ${raw}`) ? 'DB 주소를 찾을 수 없습니다'
         : /ETIMEDOUT|timeout/i.test(`${e.code} ${raw}`) ? 'DB 가 응답하지 않습니다 (시간 초과)'
+        : /Access denied for user .* to database|ER_DBACCESS_DENIED/i.test(`${e.code} ${raw}`) ? '비밀번호는 맞지만 이 계정에 그 DB 를 열 권한이 없습니다 (접속 주소 끝의 DB 이름을 지우면 됩니다)'
         : /password authentication failed|Access denied for user|ER_ACCESS_DENIED/i.test(`${e.code} ${raw}`) ? '계정 이름이나 비밀번호가 맞지 않습니다'
+        : /insecure transport/i.test(raw) ? '이 DB 는 암호화된 접속만 받습니다 (접속 주소 끝에 ?ssl={"rejectUnauthorized":false} 를 붙이세요)'
         : '';
       const msg = why ? `${why} — ${raw}` : raw;
       if (failed !== msg) { console.error(`[watching] ${db.name}: DB 에 접속하지 못했습니다 — ${msg}`); failed = msg; }

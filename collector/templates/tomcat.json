@@ -1,9 +1,10 @@
 {
-  "name": "Tomcat", "cat": "web", "how": "have",
+  "name": "Tomcat",
+  "cat": "web",
+  "how": "have",
   "desc": "요청 · SQL · 힙 메모리. Java 에이전트로 봅니다",
   "guide": {
-    "text": "Tomcat 은 따로 추가할 필요가 없습니다. 실행 옵션에 Java 에이전트를 붙이면 요청 · SQL · 힙 메모리가 \"애플리케이션\"으로 나옵니다. bin/setenv.sh 에 아래 줄을 넣고 다시 켜세요.",
-    "code": "export WATCHING_APP=<애플리케이션 이름>\nexport WATCHING_URL=<수집 서버 주소>\nexport WATCHING_KEY=<프로젝트 키>\nCATALINA_OPTS=\"$CATALINA_OPTS -javaagent:/opt/watching/watching-agent.jar\"",
+    "text": "Tomcat 은 따로 추가하지 않습니다. 애플리케이션으로 연결하면 요청 · SQL · 힙 메모리가 함께 나옵니다. 아래 단추를 누르면 Tomcat 에 맞는 명령이 나옵니다.",
     "go": "app"
   }
 }

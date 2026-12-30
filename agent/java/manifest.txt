@@ -1,2 +1,2 @@
-Premain-Class: WatchingAgent
-Agent-Class: WatchingAgent
+Premain-Class: WatchingBoot
+Agent-Class: WatchingBoot

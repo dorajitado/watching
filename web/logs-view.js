@@ -91,7 +91,7 @@
     const lead = el.querySelector('.lgLead');
     if (!d.total && !filtered) {
       lead.innerHTML = cur.kind === 'app'
-        ? `<b>${span} 동안 들어온 로그가 없습니다.</b> 자동 부착 에이전트(<span class="mono">--require ./auto.js</span>)를 쓰면 애플리케이션이 <span class="mono">console</span> 로 찍는 줄이 저절로 들어옵니다. 따로 켤 것은 없습니다.`
+        ? `<b>${span} 동안 들어온 로그가 없습니다.</b> Node.js 는 <span class="mono">console</span> 로 찍는 줄이 저절로 들어옵니다. <b>Java · Python 은 아직 자동으로 모으지 않습니다.</b> 로그를 파일로 남기고, 그 서버에 설치한 서버 에이전트가 읽게 하세요 — <span class="mono">watching.conf</span> 에 <span class="mono">"logs": ["/app/logs/*.log"]</span> 를 넣으면 서버의 "로그" 메뉴에 나옵니다.`
         : `<b>${span} 동안 들어온 로그가 없습니다.</b> 이 서버에서 어떤 파일을 읽을지 정해 주세요 — 에이전트 폴더의 <span class="mono">watching.conf</span> 에 <span class="mono">"logs": ["/var/log/nginx/error.log", "/app/logs/*.log"]</span> 를 넣고 에이전트를 다시 시작하면, 그때부터 새로 붙는 줄이 들어옵니다.`;
     } else {
       lead.innerHTML = `${count.error ? '<span class="st critical">✕ 에러 있음</span>' : count.warn ? '<span class="st warning">! 경고 있음</span>' : '<span class="st ok">✓ 에러 없음</span>'} ` +

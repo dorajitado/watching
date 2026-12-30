@@ -53,7 +53,7 @@ def _now():
 
 # ---------------------------------------------------------------- 요청 · 구간
 class Tx(object):
-    __slots__ = ('id', 'trace', 'parent', 'out', 'rum', 'service', 'start', 't0', 'steps', 'current', 'sql_ns', 'sql_count', 'api_ns', 'more', 'sql_depth', 'api_depth', 'status', 'thread')
+    __slots__ = ('id', 'trace', 'parent', 'out', 'rum', 'service', 'start', 't0', 'steps', 'current', 'sql_ns', 'sql_count', 'api_ns', 'more', 'sql_depth', 'api_depth', 'status', 'thread', 'exc')
 
     def __init__(self, service, traceparent=None, rum=None):
         m = re.match(r'^00-([0-9a-f]{32})-([0-9a-f]{16})-', str(traceparent or '').strip().lower())
@@ -75,6 +75,7 @@ class Tx(object):
         self.api_depth = 0
         self.status = 0
         self.thread = threading.get_ident()
+        self.exc = None  # 프레임워크가 삼킨 예외 (Flask · Django 는 500 화면으로 바꾸고 예외를 밖으로 던지지 않는다)
 
 
 _ID = re.compile(r'^(\d+|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F-]{22,}|[0-9a-fA-F]{16,})$')
@@ -101,6 +102,8 @@ def end_tx(tx, token, error=None):
         _tx_var.set(None)
     end = _now()
     if error is None and tx.status >= 500:
+        error = tx.exc
+    if error is None and tx.status >= 500:
         cause = next((s for s in reversed(tx.steps) if s.get('err')), None)
         error = 'HTTP %d%s' % (tx.status, ' · ' + cause['err'] if cause else '')
     rec = {
@@ -116,6 +119,7 @@ def end_tx(tx, token, error=None):
     with _lock:
         _active.pop(tx.id, None)
         _finished.append(rec)
+        _served[0] += 1
         if len(_finished) > MAX_HELD:
             _lost += len(_finished) - MAX_HELD
             del _finished[:len(_finished) - MAX_HELD]
@@ -123,6 +127,31 @@ def end_tx(tx, token, error=None):
 
 def _err_text(e):
     return ('%s: %s' % (type(e).__name__, e))[:500]
+
+
+def _stack_text(e):
+    """예외가 난 곳부터 바깥쪽으로. 다른 언어와 같은 모양(at 함수 (파일:줄:칸))으로 적어 같은 에러끼리 묶이게 한다."""
+    rows = []
+    for f in reversed(traceback.extract_tb(e.__traceback__)[-30:]):
+        p = f.filename.replace('\\', '/')
+        i = p.lower().rfind('site-packages/')
+        rows.append('    at %s (%s:%d:1)' % (f.name, p[i:] if i >= 0 else p, f.lineno or 0))
+    return ('\n'.join([_err_text(e)] + rows))[:3000]
+
+
+def note_exception(e):
+    """요청 처리 중에 난 예외를 그 요청에 적어 둔다. 애플리케이션의 동작은 바꾸지 않는다."""
+    try:
+        tx = _tx_var.get()
+        if tx is None or e is None or tx.exc is not None:
+            return
+        tx.exc = _err_text(e)
+        tb = traceback.extract_tb(e.__traceback__)
+        own = next((f for f in reversed(tb) if 'site-packages' not in f.filename and not f.filename.replace('\\', '/').lower().startswith(_STDLIB)), tb[-1] if tb else None)
+        if len(tx.steps) < MAX_STEPS:
+            tx.steps.append({'t': 'method', 'name': own.name if own else type(e).__name__, 'target': os.path.basename(own.filename) if own else '', 'off': int((time.perf_counter() - tx.t0) * 1000), 'el': 0, 'err': tx.exc, 'stack': _stack_text(e)})
+    except Exception:
+        pass
 
 
 class Step(object):
@@ -550,6 +579,7 @@ def wrap_wsgi(app):
         try:
             body = app(environ, sr)
         except BaseException as e:
+            note_exception(e)
             end_tx(tx, token, _err_text(e))
             raise
         return _Body(body, lambda e: end_tx(tx, token, _err_text(e) if e else None))
@@ -574,8 +604,20 @@ def _patch_wsgiref(mod):
 def _patch_flask(mod):
     _wrap_method(mod.Flask, 'wsgi_app', lambda orig: lambda self, environ, start_response: wrap_wsgi(lambda e, s: orig(self, e, s))(environ, start_response))
 
+    def make(orig):
+        def handle_exception(self, e):  # 애플리케이션이 직접 처리하지 않은 예외만 온다
+            note_exception(e)
+            return orig(self, e)
+        return handle_exception
+    _wrap_method(mod.Flask, 'handle_exception', make)
+
 
 def _patch_django(mod):
+    try:
+        from django.core.signals import got_request_exception
+        got_request_exception.connect(lambda **k: note_exception(sys.exc_info()[1]), weak=False, dispatch_uid='watching')
+    except Exception:
+        pass
     _wrap_method(mod.WSGIHandler, '__call__', lambda orig: lambda self, environ, start_response: wrap_wsgi(lambda e, s: orig(self, e, s))(environ, start_response))
 
 
@@ -595,6 +637,7 @@ def _patch_starlette(mod):
             try:
                 await orig(self, scope, receive, tsend)
             except BaseException as e:
+                note_exception(e)
                 end_tx(tx, token, _err_text(e))
                 raise
             end_tx(tx, token)
@@ -757,6 +800,9 @@ _STDLIB = os.path.dirname(os.__file__).replace('\\', '/').lower()
 _HERE = os.path.dirname(os.path.abspath(__file__)).replace('\\', '/').lower()
 # 맨 안쪽이 이 함수면 그 스레드는 일하는 것이 아니라 기다리는 중이다 (표준 라이브러리 안에서)
 _IDLE = {'wait', 'select', '_select', '_poll', 'epoll_wait', 'kqueue_wait', 'accept', 'serve_forever', 'get', 'poll', '_worker', 'recv', 'recv_into', 'readinto', 'readline', 'sleep', 'join', '_recv_bytes', 'run_forever', '_run_once', 'acquire', 'handle_request', '_wait_for_tstate_lock'}
+# 웹서버가 다음 요청을 기다리는 자리. 이것을 일로 세면 한가한 서버가 바빠 보인다
+_SERVER = re.compile(r'site-packages/(gunicorn|uvicorn|hypercorn|waitress|werkzeug|cheroot|gevent|eventlet|tornado|uvloop)/')
+_SERVER_IDLE = _IDLE | {'wait_for_signals', 'run', 'run_for_one', 'run_for_multiple', 'is_parent_alive', 'murder_workers', 'reap_workers', 'manage_workers', 'notify', 'loop'}
 _labels = {}
 
 
@@ -791,7 +837,7 @@ def _profile_loop(step, every):
                 total += step * 1000
                 top = frame.f_code
                 tf = top.co_filename.replace('\\', '/').lower()
-                if top.co_name in _IDLE and (tf.startswith(_STDLIB) or tf.startswith('<')) and 'site-packages' not in tf:
+                if (top.co_name in _IDLE and (tf.startswith(_STDLIB) or tf.startswith('<')) and 'site-packages' not in tf) or (top.co_name in _SERVER_IDLE and _SERVER.search(tf)):
                     idle += step * 1000
                     continue
                 names = []
@@ -811,13 +857,43 @@ def _profile_loop(step, every):
             stacks = [[list(k), round(v, 1)] for k, v in sorted(acc.items(), key=lambda x: -x[1])[:200]]
             msg = {'type': 'profile', 'agent': CFG['app'], 'lang': 'python', 'inst': CFG['inst'], 'sec': round(now - began, 2), 'totalMs': round(total), 'idleMs': round(idle), 'stacks': stacks}
             acc, total, idle, began = {}, 0.0, 0.0, now
-            _post(msg)
+            if not _quiet():
+                _post(msg)
         except Exception:
             pass
 
 
 # ---------------------------------------------------------------- 수집 서버로 보내기
 _agent_threads = set()
+_role = {'forked': False, 'child': False}  # forked: 이 프로세스가 일꾼을 갈라냈다 · child: 갈라져 나온 일꾼이다
+_plan = []  # 켜 둘 스레드 [(함수, 인자)]
+
+
+def _quiet():
+    """gunicorn 처럼 일꾼을 갈라내는 서버의 관리 프로세스, 또는 아직 요청을 받은 적 없는 일꾼인가.
+    이런 프로세스의 런타임 지표(메모리 · CPU)는 실제로 일하는 일꾼의 값을 덮어쓰므로 보내지 않는다."""
+    return (_role['forked'] or _role['child']) and not _served[0]
+
+
+_served = [0]  # 이 프로세스가 끝낸 요청 수
+
+
+def _after_fork_parent():
+    _role['forked'] = True
+
+
+def _after_fork_child():
+    # 갈라져 나온 일꾼에는 스레드가 따라오지 않는다: 보내는 스레드를 여기서 다시 켜지 않으면 요청 기록이 영영 나가지 않는다.
+    global _lock
+    _lock = threading.Lock()  # 갈라지는 순간 부모가 잠그고 있었을 수 있다
+    del _finished[:]          # 부모가 보낼 것은 부모가 보낸다
+    _active.clear()
+    _agent_threads.clear()
+    _served[0] = 0
+    _role['forked'], _role['child'] = False, True
+    CFG['inst'] = '%s:%d' % (socket.gethostname(), os.getpid())
+    for fn, a in _plan:
+        _start_thread(fn, a)
 
 
 def _post(obj):
@@ -851,6 +927,7 @@ def _send_loop():
     global _lost
     tick = 0
     said = 0
+    info_sent = False
     while True:
         time.sleep(1)
         try:
@@ -862,16 +939,20 @@ def _send_loop():
             msg = {'type': 'app', 'agent': CFG['app'], 'now': now, 'inst': CFG['inst'], 'host': socket.gethostname(), 'tx': batch, 'active': active}
             if CFG.get('release'):
                 msg['rel'] = CFG['release']
-            if tick % 5 == 0:
+            if tick % 5 == 0 and not _quiet():
                 msg['rt'] = _runtime()
-                if tick % 300 == 0:
+                if tick % 300 == 0 or not info_sent:
                     msg['rtInfo'] = _runtime_info()
+                    info_sent = True
             tick += 1
             ok = False
             try:
-                ok = _post(msg) in (200, 204)
+                code = _post(msg)
+                ok = code in (200, 204)
+                _tell('ok' if ok else code)
             except Exception:
                 ok = False
+                _tell('down')
             if not ok and batch:  # 수집 서버에 닿지 않으면 모아 두었다가 다음에 다시 보낸다
                 with _lock:
                     _finished[:0] = batch
@@ -885,10 +966,41 @@ def _send_loop():
             pass
 
 
+_told = [None]
+
+
+def _tell(state):
+    """붙었는지 로그 한 줄로 알린다: 상태가 바뀔 때만. 갈라져 나온 일꾼은 관리 프로세스가 이미 말했으므로 조용히 있는다."""
+    if _told[0] == state or _role['child']:
+        return
+    _told[0] = state
+    if state == 'ok':
+        m = '수집 서버에 연결됨: %s → %s' % (CFG['app'], CFG['url'])
+    elif state == 401:
+        m = '수집 서버가 프로젝트 키를 거부했습니다. WATCHING_KEY 를 확인하세요 (%s)' % CFG['url']
+    elif state == 'down':
+        m = '수집 서버에 닿지 않습니다: %s (계속 다시 시도합니다. 애플리케이션에는 영향이 없습니다)' % CFG['url']
+    else:
+        m = '수집 서버가 기록을 받지 않았습니다 (응답 %s): %s' % (state, CFG['url'])
+    try:
+        sys.stderr.write('[watching] ' + m + '\n')
+        sys.stderr.flush()
+    except Exception:
+        pass
+
+
+def _start_thread(fn, a):
+    try:
+        t = threading.Thread(target=fn, args=a, name='watching-agent', daemon=True)
+        t.start()
+        _agent_threads.add(t.ident)
+    except Exception:
+        pass
+
+
 def _thread(fn, *a):
-    t = threading.Thread(target=fn, args=a, name='watching-agent', daemon=True)
-    t.start()
-    _agent_threads.add(t.ident)
+    _plan.append((fn, a))
+    _start_thread(fn, a)
 
 
 def tx_id():
@@ -918,6 +1030,8 @@ def install(entry=None):
         if name in sys.modules:
             _apply(name, sys.modules[name])
     sys.meta_path.insert(0, _Finder())
+    if hasattr(os, 'register_at_fork'):  # gunicorn · uwsgi 처럼 일꾼을 갈라내는 서버 (윈도우에는 없다)
+        os.register_at_fork(after_in_parent=_after_fork_parent, after_in_child=_after_fork_child)
     _thread(_send_loop)
     if env.get('WATCHING_PROFILE') != '0':
         step = min(1.0, max(0.01, float(env.get('WATCHING_PROFILE_STEP_MS') or 100) / 1000))

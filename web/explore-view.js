@@ -101,9 +101,19 @@
   }
   const redraw = () => groups.forEach((_, i) => draw(i));
 
+  let gone = []; // 지워진 대상을 골라 두었던 것: 빈 그래프로 남겨 두지 않고 빼면서 알려 준다
+  function dropGone() {
+    if (!D.targets.size) return; // 아직 대상 목록을 받기 전
+    const out = list.filter((s) => !D.targets.has(`${s.kind}:${s.name}`));
+    if (!out.length) return;
+    gone = [...new Set([...gone, ...out.map((s) => s.name)])];
+    list = list.filter((s) => !out.includes(s));
+    keep();
+  }
   function render() {
     const el = $('exploreBox');
     if (!el) return;
+    dropGone();
     const targets = [...D.targets.values()].filter((t) => METRIC[t.kind]).sort((a, b) => (KIND[a.kind] + a.name).localeCompare(KIND[b.kind] + b.name));
     // 단위가 같은 지표끼리 한 그래프에 모은다
     groups = [];
@@ -112,6 +122,7 @@
     const p = period();
     el.innerHTML =
       '<div class="verdict">보고 싶은 수치를 직접 골라 겹쳐 보는 곳입니다. 예: 느려진 시각에 서버 CPU와 DB 연결 수가 함께 올랐는지. 단위가 같은 것은 한 그래프에, 다른 것은 아래에 따로 그립니다.</div>' +
+      (gone.length ? `<div class="lim">지워진 대상의 지표를 뺐습니다: ${gone.map(esc).join(', ')}</div>` : '') +
       `<div class="panel" style="margin-top:10px"><h2>무엇을 볼까요 <span class="note">${list.length} / ${MAX}개</span></h2>
         <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center">
           <label class="note">대상 <select class="inp" id="exTarget" ${targets.length ? '' : 'disabled'}>${targets.map((t) => `<option value="${t.kind}:${esc(t.name)}">${KIND[t.kind]} · ${esc(t.name)}</option>`).join('')}</select></label>

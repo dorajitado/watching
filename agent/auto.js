@@ -21,6 +21,10 @@
 //   WATCHING_SQL_PARAMS=1  쿼리의 바인드 값($1, $2 … 에 들어간 실제 값)도 기록
 //   WATCHING_SQL_ROWS=5    쿼리 결과의 앞 5행을 미리 보기로 기록 (0 = 끔)
 //   WATCHING_SQL_RAW=1     SQL 원문을 그대로 기록 (문장에 적힌 상수 값과 줄바꿈 포함)
+// npm · yarn 같은 실행 도구에는 붙지 않는다 (그 도구가 띄우는 애플리케이션에는 같은 환경 변수로 다시 붙는다)
+const LAUNCHER = /(^|[\\/])(npm-cli|npx-cli|npm|npx|yarn|yarnpkg|pnpm|pnpx|corepack|nodemon)(\.c?js)?$|[\\/]node_modules[\\/](npm|yarn|pnpm|corepack|nodemon)[\\/]/;
+if (LAUNCHER.test(process.argv[1] || '')) return;
+
 const http = require('node:http');
 const https = require('node:https');
 const path = require('node:path');

@@ -154,7 +154,8 @@ test('실제 Flask + requests: 요청 하나를 한 번만, 경로 · SQL · 외
   assert.ok(r.api[0].err, 'https 연결 실패가 에러로 남는다');
   const b = await hit('/boom');
   assert.equal(b.status, 500);
-  assert.match(b.tx.error, /^HTTP 500/);
+  assert.equal(b.tx.error, 'ValueError: flask 예외', 'Flask 가 500 화면으로 바꾼 예외도 무엇이었는지 남긴다');
+  assert.ok(b.tx.steps.some((s) => s.stack && /at boom \(.*app_flask\.py:\d+:1\)/.test(s.stack)), JSON.stringify(b.tx.steps));
   await new Promise((r2) => setTimeout(r2, 1500));
   assert.equal(fake.got.flatMap((m) => m.tx || []).filter((t) => t.service === 'GET /orders/:id').length, 1);
 });

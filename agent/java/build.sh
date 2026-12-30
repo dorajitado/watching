@@ -10,6 +10,8 @@ mkdir -p "$OUT"
 javac -nowarn -Xlint:-options -encoding UTF-8 -source 11 -target 11 \
   --add-exports java.base/jdk.internal.org.objectweb.asm=ALL-UNNAMED \
   -d "$OUT" WatchingAgent.java WatchingWeaver.java watching/rt/Hooks.java
+# 문지기(WatchingBoot)만 Java 8 용으로: 낮은 버전의 JVM 에서도 애플리케이션이 그대로 뜨게 한다
+javac -nowarn -Xlint:-options -encoding UTF-8 --release 8 -d "$OUT" WatchingBoot.java
 jar cfm watching-agent.jar manifest.txt -C "$OUT" .
 rm -rf "$OUT"
 echo "만들었습니다: $(pwd)/watching-agent.jar"

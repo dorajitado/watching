@@ -78,14 +78,14 @@
   #side button { align-items: flex-start; }
   /* 상태 표시: 색 + 기호 + 글자를 항상 함께 쓴다 */
   .hd { width: 16px; height: 16px; border-radius: 50%; flex: none; display: inline-grid; place-items: center; font-size: 10px; font-weight: 700; font-style: normal; color: #0b0b0b; background: var(--axis); margin-top: 1px; }
-  .hd.ok { background: var(--good); } .hd.warning { background: var(--warn); } .hd.critical { background: var(--crit); color: #fff; } .hd.idle { background: var(--axis); color: var(--ink); }
+  .hd.ok { background: var(--good); } .hd.warning { background: var(--warn); } .hd.serious { background: var(--serious); } .hd.critical { background: var(--crit); color: #fff; } .hd.idle { background: var(--axis); color: var(--ink); }
   .st.idle { color: var(--ink-2); }
-  .c-ok { color: var(--good); } .c-warning { color: var(--warn); } .c-critical { color: var(--crit); } .c-idle { color: var(--ink-2); }
+  .c-ok { color: var(--good); } .c-warning { color: var(--warn); } .c-serious { color: var(--serious); } .c-critical { color: var(--crit); } .c-idle { color: var(--ink-2); }
 
   /* 대상 화면 맨 위의 한 줄 요약 */
   #summary { padding: 10px 20px 0; }
   .sum { display: flex; align-items: center; gap: 14px; flex-wrap: wrap; padding: 10px 14px; border-radius: 8px; background: var(--surface); border: 1px solid var(--border); border-left-width: 4px; }
-  .sum.ok { border-left-color: var(--good); } .sum.warning { border-left-color: var(--warn); } .sum.critical { border-left-color: var(--crit); } .sum.idle, .sum.plain { border-left-color: var(--axis); }
+  .sum.ok { border-left-color: var(--good); } .sum.warning { border-left-color: var(--warn); } .sum.serious { border-left-color: var(--serious); } .sum.critical { border-left-color: var(--crit); } .sum.idle, .sum.plain { border-left-color: var(--axis); }
   .sum .big { font-size: 15px; font-weight: 650; white-space: nowrap; }
   .sum .txt { flex: 1; min-width: 240px; color: var(--ink); }
   .sum.plain .txt { color: var(--ink-2); }
@@ -224,7 +224,7 @@
   /* 넓은 화면에서는 상세가 목록을 가리지 않고 옆에 선다 */
   @media (min-width: 1400px) { body.drawer-open #side + .body { margin-right: min(620px, 100vw); } }
   /* 숫자 타일의 상태 */
-  .kpi.lv-warning { border-color: var(--warn); } .kpi.lv-critical { border-color: var(--crit); }
+  .kpi.lv-warning { border-color: var(--warn); } .kpi.lv-serious { border-color: var(--serious); } .kpi.lv-critical { border-color: var(--crit); }
   .kpi h2 .st { margin-left: auto; font-weight: 600; }
   /* 패널 도움말 */
   button.help { width: 16px; height: 16px; border-radius: 50%; border: 1px solid var(--axis); background: transparent; color: var(--ink-2); font: 600 10px/1 system-ui; cursor: help; padding: 0; flex: none; }
@@ -244,7 +244,8 @@
   #menu button[aria-current="true"] { color: var(--ink); border-bottom-color: var(--blue); }
 
   .page { padding: 16px 20px 32px; display: none; gap: 12px; }
-  .page.on { display: grid; }
+  .page.on { display: grid; grid-template-columns: minmax(0, 1fr); }
+  .page > * { min-width: 0; }
   .row { display: grid; gap: 12px; }
   .kpis { grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); }
   .c2 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
@@ -308,6 +309,7 @@
   button.chip[aria-pressed="true"] { color: var(--ink); border-color: var(--blue); background: rgba(51, 140, 237, 0.16); }
   .btn { border-radius: 6px; padding: 5px 14px; font-size: 12px; color: var(--ink); }
   .btn.primary { background: var(--blue); border-color: var(--blue); color: #fff; }
+  .btn.primary .note { color: inherit; }
 
   canvas { display: block; width: 100%; }
   #scatter { height: 300px; cursor: crosshair; }
@@ -436,6 +438,41 @@
     white-space: pre-wrap; word-break: break-all; font: 11.5px/1.5 ui-monospace, Consolas, monospace;
   }
 
+  #reportBox td, #checkupBox td { white-space: normal; overflow-wrap: anywhere; }
+  #reportBox td.num, #reportBox td.fit { white-space: nowrap; }
+
+  /* 대상 추가 안내 */
+  #addGuide { max-width: 980px; }
+  #addGuide > h2 { font-size: 17px; color: var(--ink); }
+  #addGuide .stp label.ck { display: flex; border-bottom: 0; }
+  #addGuide .stp label.ck .note { margin-left: 0; }
+  #addGuide .two { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 10px 14px; margin-top: 6px; align-items: end; }
+  #addGuide .inp.bad { border-color: var(--crit); }
+  #addGuide .err { color: var(--crit); font-size: 12px; }
+  #addGuide .err:empty { display: none; }
+  #addGuide .stp > b { font-size: 14px; }
+  .code { position: relative; }
+  .code pre { padding-right: 92px; min-height: 38px; }
+  .code .btn { position: absolute; top: 5px; right: 5px; background: var(--surface); }
+  .code.off pre { opacity: .35; }
+  .seg { display: inline-flex; border: 1px solid var(--axis); border-radius: 7px; overflow: hidden; }
+  .seg button { background: none; border: 0; border-right: 1px solid var(--axis); color: var(--ink-2); font: inherit; font-size: 12px; padding: 6px 13px; cursor: pointer; }
+  .seg button:last-child { border-right: 0; }
+  .seg button[aria-pressed="true"] { background: rgba(51, 140, 237, 0.2); color: var(--ink); font-weight: 600; }
+  .lnk { background: none; border: 0; padding: 0; color: var(--blue); font: inherit; cursor: pointer; text-decoration: underline; }
+  .more { border-top: 1px solid var(--grid); padding: 9px 0; }
+  .more summary { cursor: pointer; color: var(--ink-2); }
+  .more summary:hover { color: var(--ink); }
+  .more > div { padding: 8px 0 4px; line-height: 1.7; }
+  .more .fix td { white-space: normal; vertical-align: top; }
+  .more .fix td:first-child { width: 34%; }
+  .wait > div { border-left: 3px solid var(--axis); background: var(--surface-2); border-radius: 0 6px 6px 0; padding: 11px 14px; line-height: 1.7; }
+  .wait > .yes { border-color: var(--good); } .wait > .no { border-color: var(--crit); }
+  .wait .btn { margin-top: 8px; }
+  .wait .ing i { display: inline-block; width: 9px; height: 9px; border-radius: 50%; background: var(--blue); margin-right: 8px; animation: addwait 1.4s ease-in-out infinite; }
+  @keyframes addwait { 50% { opacity: .2; } }
+  @media (prefers-reduced-motion: reduce) { .wait .ing i { animation: none; } }
+
   /* 트랜잭션 상세 패널 */
   #drawer {
     position: fixed; top: 0; right: 0; bottom: 0; width: min(620px, 100vw);
@@ -470,7 +507,7 @@
 <header>
   <button id="navBtn" type="button" aria-label="대상 목록 열기">☰</button>
   <h1>Watching</h1>
-  <span class="sub">실시간 모니터링 데모</span>
+  <span class="sub">실시간 모니터링</span>
   <div class="right">
     <span class="conn" id="range" title="그래프 · 요약 숫자 · 분포도 · 통계 · 요청 찾기에 적용됩니다. 지금 처리 중인 요청(액티브 트랜잭션)만 항상 실시간입니다.">
       <span>기간</span>
@@ -1027,22 +1064,14 @@
 
     <section class="page" data-page="add">
       <div id="addPick">
-        <div class="panel"><h2>무엇을 지켜볼까요?</h2><div class="quick"><input class="inp" id="addQ" type="search" placeholder="이름으로 찾기  예: nginx, 큐, redis" aria-label="추가할 것 찾기" style="flex:1;min-width:200px"><span class="quick" id="addCats"></span></div></div>
+        <div class="panel"><h2>무엇을 지켜볼까요?</h2><div class="quick"><input class="inp" id="addQ" type="search" placeholder="이름으로 찾기  예: java, 톰캣, nginx, redis, 스위치" aria-label="추가할 것 찾기" style="flex:1;min-width:200px"><span class="quick" id="addCats"></span></div></div>
         <div id="addBase">
-          <h3 class="sect">기본 <span class="note">에이전트나 스크립트를 넣어 지켜보는 것</span></h3>
-          <div class="base" id="addKinds">
-            <button class="chip" type="button" data-add="server" aria-pressed="false" title="CPU · 메모리 · 디스크 · 프로세스. 대상 서버에 에이전트를 설치합니다.">서버</button>
-            <button class="chip" type="button" data-add="app" aria-pressed="false" title="요청별 응답시간 · SQL · 에러. 앱 안에 트레이서를 넣습니다.">애플리케이션</button>
-            <button class="chip" type="button" data-add="db" aria-pressed="false" title="접속 수 · 락 · 느린 쿼리 · 실행 계획. DB 에 접속하는 에이전트를 실행합니다.">데이터베이스</button>
-            <button class="chip" type="button" data-add="net" aria-pressed="false" title="스위치 · 라우터의 포트 상태 · 통신량 (SNMP). 장비에 설치할 것이 없습니다.">네트워크 장비</button>
-            <button class="chip" type="button" data-add="web" aria-pressed="false" title="페이지 로딩 · 화면 에러 · 서버 호출 속도. 웹페이지에 스크립트 한 줄을 넣습니다.">브라우저</button>
-            <button class="chip" type="button" data-add="game" aria-pressed="false" title="프레임 · 끊김 위치 · 전투 구간. 게임 프로젝트에 스크립트를 넣습니다.">게임</button>
-            <button class="chip" type="button" data-add="url" aria-pressed="false" title="주소를 주기적으로 호출해 응답 여부와 시간을 확인합니다. 설치할 것이 없습니다.">URL</button>
-          </div>
-          <div class="panel guide" id="addGuide" hidden></div>
+          <h3 class="sect">기본</h3>
+          <div class="kinds cat" id="addKinds"></div>
         </div>
         <div id="addCat"></div>
       </div>
+      <div class="panel guide" id="addGuide" hidden></div>
       <div id="addSetup" hidden></div>
     </section>
 
@@ -1116,6 +1145,7 @@
 <div id="helpBox" role="tooltip"></div>
 
 <script src="app.js"></script>
+<script src="add-view.js"></script>
 <script src="browser-view.js"></script>
 <script src="browser-extra.js"></script>
 <script src="custom-rules.js"></script>

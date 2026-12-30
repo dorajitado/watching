@@ -137,3 +137,12 @@ test('정기 보고서: 보낼 시각에 꺼져 있었으면 켜진 뒤에 보�
   assert.deepEqual(report.due(at(30, 23)), []);
   assert.deepEqual(report.due(at(31, 9)).map((x) => x.title), ['일일 보고서']);
 });
+
+test('errKey: "HTTP 500" 의 숫자는 지우지 않고, 값으로 들어간 숫자만 지운다', () => {
+  const { errKey, norm } = require('../collector/errkey');
+  assert.equal(norm('HTTP 500'), 'HTTP 500');
+  assert.equal(norm('주문 1024 · HTTP 502'), '주문 ? · HTTP 502');
+  assert.notEqual(errKey({ error: 'HTTP 500' }).key, errKey({ error: 'HTTP 404' }).key);
+  const py = errKey({ error: 'ValueError: x', steps: [{ t: 'method', stack: 'ValueError: x\n    at dispatch (site-packages/flask/app.py:9:1)\n    at pay (/srv/app.py:6:1)' }] });
+  assert.match(py.at, /^pay · /, '프레임워크가 아니라 애플리케이션의 줄을 가리킨다');
+});

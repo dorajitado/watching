@@ -21,7 +21,7 @@
     const editing = el.querySelector('.usPrice') && el.contains(document.activeElement);
     if (editing) return; // 단가를 적는 중에는 화면을 갈아엎지 않는다
     el.innerHTML =
-      `<div class="verdict">최근 <b>${d.days}일</b> 동안 대상 <b>${d.targets.length}개</b>에서 <b>${fmtBytes(total)}</b> 를 받았습니다 — 서버 ${byKind.server || 0} · 네트워크 장비 ${byKind.net || 0} · 애플리케이션 ${byKind.app || 0} · 데이터베이스 ${byKind.db || 0} · 게임 ${byKind.game || 0}.` +
+      `<div class="verdict">최근 <b>${d.days}일</b> 동안 대상 <b>${d.targets.length}개</b>에서 <b>${fmtBytes(total)}</b> 를 받았습니다 — 서버 ${byKind.server || 0} · 네트워크 장비 ${byKind.net || 0} · 애플리케이션 ${byKind.app || 0} · 데이터베이스 ${byKind.db || 0} · 미들웨어 ${byKind.mw || 0} · 게임 ${byKind.game || 0}.` +
       (hasPrice ? ` 아래 단가로 계산한 이 기간의 예상 요금은 <b>${won(cost)}</b> 입니다.` : '') + '</div>' +
       `<div style="display:flex;gap:6px;margin:10px 0">${[7, 30, 90].map((n) => `<button class="chip" data-days="${n}" aria-pressed="${days === n}">최근 ${n}일</button>`).join('')}</div>` +
       '<div class="panel"><h2>날짜별 받은 데이터 양 <span class="note">막대 하나 = 하루</span></h2>' +

@@ -68,19 +68,24 @@ OkHttp · Apache HttpClient · Flask · FastAPI 로 확인하는 테스트는 �
 - **Java**: `test/lib-java/` 폴더에 Maven Central 의 jar 를 둡니다 — `okhttp-4.12.0`, `okio-jvm-3.6.0`, `kotlin-stdlib-1.9.10`, `okhttp-3.14.9`, `okio-1.17.2`, `httpclient-4.5.14`, `httpcore-4.4.16`, `commons-logging-1.2`, `commons-codec-1.11`, `httpclient5-5.3.1`, `httpcore5-5.2.4`, `httpcore5-h2-5.2.4`, `slf4j-api-1.7.36`
 - **Python**: `python -m venv test/lib-python` 으로 가상 환경을 만들고 그 안에 `pip install flask requests fastapi uvicorn`
 
-## Python 애플리케이션 붙이기
+## 애플리케이션 붙이기 (Java · Node.js · Python)
 
-추가 설치 없이 표준 라이브러리만 씁니다. 수집 서버의 "대상 추가 → 애플리케이션" 화면에서 파일을 내려받는 방법도 안내합니다.
+대시보드의 "＋ 대상 추가"에서 종류를 고르면, 주소와 키가 채워진 명령이 나옵니다. 두 단계입니다.
+
+1. **준비**: 애플리케이션 폴더에서 화면의 명령을 한 번 실행합니다. `watching` 폴더가 생깁니다.
+2. **실행**: 늘 쓰던 실행 명령 앞에 `./watching/run` (윈도우는 `.\watching\run`)을 붙입니다.
 
 ```
-set WATCHING_URL=http://수집서버:7700
-set WATCHING_KEY=프로젝트 키
-set WATCHING_APP=내-앱-이름
-set PYTHONPATH=<이 저장소>\agent\python\auto
-python app.py
+./watching/run java -jar app.jar
+./watching/run npm start
+./watching/run gunicorn app:app
 ```
 
-실제로 돌려 확인한 것: 표준 `http.server`, `wsgiref`, Flask, FastAPI(Starlette), `sqlite3`, `http.client` · `urllib` · `requests`, 프로파일. Django · PyMySQL · psycopg 는 코드만 있고 실행해 보지 못했습니다.
+코드는 고치지 않습니다. 그만두려면 앞에 붙인 것을 빼고 `watching` 폴더를 지웁니다. `watching/watching.env`(윈도우는 `env.cmd`)에는 프로젝트 키가 들어 있습니다. git 에는 저절로 제외되지만, 다른 방법으로 폴더를 나눠 줄 때는 빼고 주세요.
+
+- **Java**: 11 이상에서 기록합니다. 그보다 낮은 버전에서는 안내 한 줄만 남기고 애플리케이션은 평소처럼 뜹니다. Tomcat 은 `bin/setenv.sh` 로 붙입니다(화면에 나옵니다).
+- **로그**: Node.js 의 `console` 출력만 저절로 모읍니다. Java · Python 의 로그는 파일로 남기고 서버 에이전트가 읽게 합니다.
+- **실제로 돌려 확인한 것**: Express(npm start), Flask(gunicorn), FastAPI, Tomcat 10.1(JSP · 서블릿), JDK 내장 서버. Django · PyMySQL · psycopg 는 코드만 있고 실행해 보지 못했습니다.
 
 ## 수집 서버의 구성
 

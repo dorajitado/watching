@@ -2,7 +2,7 @@
 const { dec } = require('./clean');
 
 module.exports = function createReadRoutes(S) {
-  const { PORT, project, HOST, tlsFiles, SCHEME, tlsInfo, RETENTION_MS, storage, auth, targets, servers, apps, games, txById, urlChecks, events, clients, scoped, can, txPoint, publicRules, anomaly, otel, otelMore, report, ops, logs, releases, dbmon, netmon, sourcemaps, funnelsOf, geo, TRUST_PROXY, rum, customState, topology, rtInfo, sendJson, PASS } = S;
+  const { PORT, project, HOST, lanIps, tlsFiles, SCHEME, tlsInfo, RETENTION_MS, storage, auth, targets, servers, apps, games, txById, urlChecks, events, clients, scoped, can, txPoint, publicRules, anomaly, otel, otelMore, report, ops, logs, releases, dbmon, netmon, sourcemaps, funnelsOf, geo, TRUST_PROXY, rum, customState, topology, rtInfo, sendJson, PASS } = S;
 
   function snapshot(me) {
     const out = { now: Date.now(), mute: S.muteState(), targets: [...targets.values()], events, servers: {}, apps: {}, games: {}, urls: {}, webs: rum.snapshot(), dbs: dbmon.snapshot(), nets: netmon.snapshot(), mws: S.mwmon.snapshot() };
@@ -104,7 +104,7 @@ module.exports = function createReadRoutes(S) {
 
     // "대상 추가" 안내에 쓰는 값
     if (url.pathname === '/api/project') {
-      return sendJson(res, 200, { name: project.name, key: me.role === 'admin' ? project.key : '(관리자만 볼 수 있습니다)', port: PORT, host: HOST, external: HOST !== '127.0.0.1', tls: !!tlsFiles, browserKey: project.browserKey, ...tlsInfo });
+      return sendJson(res, 200, { name: project.name, key: me.role === 'admin' ? project.key : '(관리자만 볼 수 있습니다)', port: PORT, host: HOST, external: HOST !== '127.0.0.1', tls: !!tlsFiles, browserKey: project.browserKey, attach: 1, platform: process.platform, now: Date.now(), addrs: me.role === 'admin' ? lanIps() : [], publicUrl: process.env.WATCHING_PUBLIC_URL || project.publicUrl || '', rejected: me.role === 'admin' ? S.rejected || null : null, ...tlsInfo });
     }
 
     if (url.pathname === '/stream') {

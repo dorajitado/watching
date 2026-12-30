@@ -43,7 +43,10 @@ module.exports = function createAgentRoutes(S) {
     }
     if (req.method === 'POST' && url.pathname === '/ingest') {
       // 같은 PC 의 에이전트는 키 없이 받는다. 다만 웹페이지가 브라우저를 시켜 보낸 것은 같은 PC 에서 와도 키가 있어야 한다.
-      if (!trustedLocal(req) && !keyOk(req)) return sendJson(res, 401, { error: 'invalid project key' });
+      if (!trustedLocal(req) && !keyOk(req)) {
+        S.rejected = { t: Date.now(), from: String(req.socket.remoteAddress || '').replace(/^::ffff:/, ''), key: !!req.headers['x-watching-key'] }; // "대상 추가" 화면에서 왜 안 나타나는지 알려 준다
+        return sendJson(res, 401, { error: 'invalid project key' });
+      }
       const chunks = [];
       let size = 0;
       req.on('data', (c) => {
@@ -120,7 +123,7 @@ module.exports = function createAgentRoutes(S) {
       res.writeHead(200, { 'content-type': 'application/x-pem-file', 'cache-control': 'no-store' });
       return res.end(tlsFiles.cert);
     }
-    if (url.pathname === '/install.sh' || url.pathname === '/install.ps1' || url.pathname.startsWith('/install/')) {
+    if (['/install.sh', '/install.ps1', '/attach.sh', '/attach.ps1'].includes(url.pathname) || url.pathname.startsWith('/install/')) {
       if (!isLocal(req) && !keyOk(req)) return sendJson(res, 401, { error: 'invalid project key' });
       const name = url.pathname.replace(/^\/(install\/)?/, '');
       if (name === 'watching-agent.jar') {
@@ -133,11 +136,12 @@ module.exports = function createAgentRoutes(S) {
       }
       // Python 에이전트: 파일 세 개 (sitecustomize.py 는 받는 쪽에서 auto/ 폴더에 둔다)
       const PY = { 'python/watching_agent.py': 'python/watching_agent.py', 'python/watching_run.py': 'python/watching_run.py', 'python/sitecustomize.py': 'python/auto/sitecustomize.py' };
-      if (!PY[name] && !['install.sh', 'install.ps1', 'server-agent.js', 'tracer.js', 'auto.js', 'db-agent.js', 'snmp-agent.js'].includes(name)) return res.writeHead(404).end();
+      if (!PY[name] && !['install.sh', 'install.ps1', 'attach.sh', 'attach.ps1', 'server-agent.js', 'tracer.js', 'auto.js', 'db-agent.js', 'snmp-agent.js'].includes(name)) return res.writeHead(404).end();
       fs.readFile(path.join(__dirname, '..', 'agent', PY[name] || name), 'utf8', (err, text) => {
         if (err) return res.writeHead(404).end();
         // 설치 스크립트에는 "이 파일을 받은 주소"를 수집 서버 주소로 채워 준다
-        const body = text.replace(/\r\n/g, '\n').replace('__URL__', `${SCHEME}://${req.headers.host}`);
+        const body = text.replace(/\r\n/g, '\n').replace('__URL__', () => `${SCHEME}://${req.headers.host}`)
+          .replace('__KEY__', (m) => (keyOk(req) ? String(req.headers['x-watching-key']) : m)); // 맞는 키로 받아 간 경우에만 그 키를 채워 준다
         res.writeHead(200, { 'content-type': 'text/plain; charset=utf-8', 'cache-control': 'no-store' });
         res.end(body);
       });

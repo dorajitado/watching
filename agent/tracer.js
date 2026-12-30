@@ -316,6 +316,16 @@ function createTracer({ agent, collector = 'http://127.0.0.1:7700', key = '' }) 
   setInterval(() => {
     if (lostTx > lostSaid) { console.error(`[watching] 요청 기록 ${lostTx - lostSaid}건을 보내지 못하고 버렸습니다 (수집 서버에 닿지 않음). 애플리케이션에는 영향이 없습니다.`); lostSaid = lostTx; }
   }, 60000).unref();
+  // 붙었는지 로그 한 줄로 알린다 (상태가 바뀔 때만)
+  let told = '';
+  const tell = (state) => {
+    if (told === state) return;
+    told = state;
+    if (state === 'ok') console.log(`[watching] 수집 서버에 연결됨: ${agent} → ${collector}`);
+    else if (state === 401) console.error(`[watching] 수집 서버가 프로젝트 키를 거부했습니다. WATCHING_KEY 를 확인하세요 (${collector})`);
+    else if (state === 'down') console.error(`[watching] 수집 서버에 닿지 않습니다: ${collector} (계속 다시 시도합니다. 애플리케이션에는 영향이 없습니다)`);
+    else console.error(`[watching] 수집 서버가 기록을 받지 않았습니다 (응답 ${state}): ${collector}`);
+  };
   const flush = (round) => {
     const now = Date.now();
     const batch = finished.splice(0, 2000);
@@ -354,6 +364,7 @@ function createTracer({ agent, collector = 'http://127.0.0.1:7700', key = '' }) 
       body,
     })
       .then(async (res) => {
+        tell(res.ok ? 'ok' : res.status);
         if (res.status >= 500 || res.status === 429) return keep(batch); // 수집 서버가 잠깐 못 받는 상태: 다음에 다시 보낸다
         if (finished.length && round < 4) flush(round + 1); // 밀린 것이 있으면 이어서 보낸다
         if (!DIAG_ON || res.status !== 200) return;
@@ -366,7 +377,7 @@ function createTracer({ agent, collector = 'http://127.0.0.1:7700', key = '' }) 
           runDiag(cmd, activeList).then((result) => done({ ok: true, result }), (e) => done({ ok: false, error: e.message || String(e) })).finally(() => setTimeout(() => running.delete(cmd.id), 60000));
         }
       })
-      .catch(() => keep(batch)); // 닿지 않음: 모아 둔다
+      .catch(() => { tell('down'); keep(batch); }); // 닿지 않음: 모아 둔다
   };
   setInterval(() => flush(0), 1000).unref();
 

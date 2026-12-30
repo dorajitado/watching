@@ -215,3 +215,26 @@ test('지표 탐색용 기간 조회: 서버는 디스크 · 디스크 바쁨, �
   assert.equal(Math.round(ap.errRate), 25, '4건 중 1건 실패 = 25%');
   assert.ok('active' in ap);
 });
+
+test('애플리케이션 연결 스크립트: 주소를 채워 주고, 키는 맞는 키로 받아 간 경우에만 채운다', async () => {
+  for (const f of ['/attach.sh', '/attach.ps1']) {
+    const ok = await c.req('GET', f, { headers: { 'x-watching-key': c.key } });
+    assert.equal(ok.status, 200, f);
+    assert.ok(ok.text.includes(`http://127.0.0.1:${c.port}`) && !ok.text.includes('__URL__'), f + ' 주소');
+    assert.ok(ok.text.includes(c.key) && !ok.text.includes('__KEY__'), f + ' 키');
+    const none = await c.req('GET', f); // 같은 PC 에서는 키 없이도 받을 수 있지만, 그때 키를 알려 주지는 않는다
+    assert.ok(!none.text.includes(c.key) && none.text.includes('__KEY__'), f + ' 키 없이');
+    const far = await c.req('GET', f, { headers: { 'x-forwarded-for': '203.0.113.9', 'x-watching-key': 'wrong' } });
+    assert.equal(far.status, 401, f + ' 틀린 키');
+  }
+  for (const f of ['auto.js', 'tracer.js', 'watching-agent.jar', 'python/watching_agent.py', 'python/watching_run.py', 'python/sitecustomize.py']) assert.equal((await c.req('GET', '/install/' + f)).status, 200, f + ' 는 연결 스크립트가 받아 가는 파일이다');
+});
+
+test('거부한 데이터: 등록 화면이 "왜 안 나타나는지" 알려 줄 수 있게 남기고, 관리자에게만 보인다', async () => {
+  const r = await c.req('POST', '/ingest', { body: '{}', headers: { 'content-type': 'application/json', 'x-forwarded-for': '203.0.113.9', 'x-watching-key': 'wrong' } });
+  assert.equal(r.status, 401);
+  const p = (await c.get('/api/project')).json;
+  assert.ok(p.rejected && p.rejected.key === true && p.now - p.rejected.t < 5000, JSON.stringify(p.rejected));
+  assert.equal(p.attach, 1);
+  assert.ok(Array.isArray(p.addrs));
+});

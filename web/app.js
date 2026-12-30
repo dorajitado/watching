@@ -168,7 +168,7 @@ function niceCeil(v) {
   for (const m of [1, 2, 5, 10]) if (v <= m * p) return m * p;
   return 10 * p;
 }
-const LV = { ok: ['✓', '정상'], warning: ['!', '주의'], serious: ['!', '경고'], critical: ['✕', '문제'], off: ['✕', '연결 안 됨'], idle: ['–', '쉬는 중'] };
+const LV = { ok: ['✓', '정상'], warning: ['!', '주의'], serious: ['!', '경고'], critical: ['✕', '심각'], off: ['✕', '연결 안 됨'], idle: ['–', '쉬는 중'] };
 const kpiTiles = (tiles) =>
   tiles
     .map(([t, v, u, s, lv]) => `<div class="panel kpi${lv && lv !== 'ok' ? ' lv-' + lv : ''}"><h2>${esc(t)}${lv ? `<span class="st ${lv}">${LV[lv][0]} ${LV[lv][1]}</span>` : ''}</h2><div class="v${String(v).length > 8 ? ' long' : ''}">${esc(v)}<small>${esc(u)}</small></div><div class="s" title="${esc(s)}">${esc(s)}</div></div>`)
@@ -336,6 +336,8 @@ lineChart('gFoes', () => G().series.map((s) => ({ t: s.t, v: s.fighting })), { m
 // ====================================================================
 // tx 한 건: [id, 종료시각, 응답시간, 에러여부, 서비스, SQL시간, 외부호출시간]
 
+// 에러율로 판단해도 될 만큼 모였는가. 알림과 같은 기준이다 (collector/ingest.js): 요청이 적으면 5건 이상 · 실패 3건 이상
+const enoughErrs = (m) => m.count1 >= 20 || (m.count1 >= 5 && m.errs >= 3);
 function appSummary(app) {
   const now = Date.now();
   const s5 = app.stats.slice(-5);
@@ -426,7 +428,7 @@ function renderAppKpis() {
   $('aKpis').innerHTML = kpiTiles([
     ['초당 처리량 (TPS)', m.tps.toFixed(1), '건/초', '최근 5초 평균 · 많을수록 바쁨'],
     ['평균 응답시간', m.avg >= 1000 ? (m.avg / 1000).toFixed(2) : m.avg.toFixed(0), m.avg >= 1000 ? 's' : 'ms', `최근 5초 · ${ruleText('app', 'slow', 'ms')}`, over(m.avg, rule('app', 'slow'))],
-    ['에러율', m.errRate.toFixed(1), '%', `최근 1분 ${m.count1}건 중 ${m.errs}건 실패 · ${ruleText('app', 'errRate', '%')}`, m.count1 >= 20 ? over(m.errRate, rule('app', 'errRate'), 'critical') : 'ok'],
+    ['에러율', m.errRate.toFixed(1), '%', `최근 1분 ${m.count1}건 중 ${m.errs}건 실패 · ${ruleText('app', 'errRate', '%')}`, enoughErrs(m) ? over(m.errRate, rule('app', 'errRate'), 'critical') : 'ok'],
     ['사용자 만족도 (Apdex)', m.apdex == null ? '–' : m.apdex.toFixed(2), '', `1.00이 만점 · ${APDEX_T / 1000}초 안에 응답한 비율`],
     ['지금 처리 중인 요청', m.active, '건', `액티브 트랜잭션 · ${ruleText('app', 'active', '건')}`, over(m.active, rule('app', 'active'))],
   ]);
@@ -1417,115 +1419,7 @@ $('events').addEventListener('mousedown', (e) => {
   go(kind, rest.join('/'));
 });
 
-let project = null;
-let addKind = ''; // 고른 종류 (비어 있으면 설치 안내를 펼치지 않는다)
-function renderAdd() {
-  if (!showing('add')) return;
-  if (window.renderCatalog) window.renderCatalog(); // 미들웨어 제품 목록 (mw-view.js)
-  $('addGuide').hidden = !addKind;
-  document.querySelectorAll('button[data-add]').forEach((b) => b.setAttribute('aria-pressed', b.dataset.add === addKind));
-  const p = project || { port: 7700, key: '(수집 서버에서 읽는 중)', external: false };
-  const url = `${p.tls ? 'https' : 'http'}://<수집 서버 주소>:${p.port}`;
-  const ext = p.external
-    ? ''
-    : `<p class="note">지금 수집 서버는 이 PC 안에서만 데이터를 받습니다. 다른 서버에서 보내려면 <span class="mono">collector/project.json</span> 에 <span class="mono">"host": "0.0.0.0"</span> 을 넣고 수집 서버를 다시 띄워야 합니다. 같은 PC에서 보내는 경우는 지금 그대로 됩니다.</p>`
-    + (p.tls
-      ? '<p class="note">수집 서버가 HTTPS 로 떠 있습니다. 자체 서명 인증서라면 에이전트를 둘 서버에 인증서 파일(<span class="mono">collector/data/tls/server.crt</span>)을 복사하고 환경 변수 <span class="mono">WATCHING_CA</span> 로 그 경로를 알려 줘야 합니다. 아래 한 줄 설치 명령은 공인 인증서일 때만 그대로 됩니다.</p>'
-      : '<p class="note">지금은 암호화 없이(HTTP) 받습니다. 다른 서버에서 보낼 때 암호화하려면 <span class="mono">node collector/make-cert.js</span> 로 인증서를 만들고 <span class="mono">project.json</span> 에 <span class="mono">"tls": true</span> 를 넣은 뒤 다시 띄웁니다.</p>');
-  const done = '<li>데이터가 들어오기 시작하면 왼쪽 목록에 저절로 나타납니다. 화면에서 따로 등록할 것은 없습니다.</li>';
-  const guides = {
-    server:
-      `<h2>서버 추가 <span class="note">명령 한 줄로 설치하고 서비스로 등록합니다 · Node.js 20 이상이 설치되어 있어야 합니다</span></h2>` +
-      `<p><b>리눅스</b> — 서비스(systemd)로 등록되어 재부팅 후에도 자동으로 뜹니다.</p><pre>${esc(p.tls && p.selfSigned
-        ? `curl -fsSLk ${url}/install/ca.crt -o /tmp/watching-ca.pem && echo "${p.caSha256}  /tmp/watching-ca.pem" | sha256sum -c - && curl -fsSL --cacert /tmp/watching-ca.pem -H "x-watching-key: ${p.key}" ${url}/install.sh | sudo sh -s -- --key ${p.key} --ca /tmp/watching-ca.pem`
-        : `curl -fsSL -H "x-watching-key: ${p.key}" ${url}/install.sh | sudo sh -s -- --key ${p.key}`)}</pre>` +
-      (p.tls && p.selfSigned ? '<p class="note">수집 서버가 자체 서명 인증서를 쓰고 있어, 위 명령은 먼저 인증서를 받아 이 화면에 적힌 확인값과 같은지 검사한 다음(다르면 거기서 멈춥니다) 그 인증서로만 암호화 연결을 맺습니다.</p>' : '') +
-      '<p class="note">Node.js 가 없는 서버라면 명령 끝에 <span class="mono">--install-node</span> 를 붙이세요. nodejs.org 에서 받아 설치 폴더 안에만 둡니다 (x64 · arm64, glibc 리눅스).</p>' +
-      `<p><b>윈도우</b> — 관리자 권한 PowerShell에서 실행합니다. 시작 작업으로 등록되어 부팅할 때 자동으로 뜹니다.</p><pre>${esc(`$k = '${p.key}'; & ([scriptblock]::Create((iwr ${url}/install.ps1 -Headers @{'x-watching-key'=$k} -UseBasicParsing).Content)) -Key $k`)}</pre>` +
-      `<ol><li>서버 이름을 정하려면 끝에 <span class="mono">--name 이름</span> (윈도우는 <span class="mono">-Name 이름</span>)을 붙입니다. 생략하면 호스트 이름을 씁니다.</li>` +
-      `<li>수집 서버에 새 에이전트가 올라오면 스스로 교체하게 하려면 <span class="mono">--auto-update</span> (윈도우는 <span class="mono">-AutoUpdate</span>)를 붙입니다. 기본은 꺼져 있습니다.</li>` +
-      `<li>삭제는 같은 명령 끝에 <span class="mono">--uninstall</span> (윈도우는 <span class="mono">-Uninstall</span>)입니다.</li>${done}</ol>${ext}`,
-    app:
-      `<h2>애플리케이션 추가 <span class="note">Node.js · Java · Python 모두 코드를 고치지 않고 실행 옵션으로 붙입니다</span></h2>` +
-      `<p><b>Node.js · 방법 1 · 자동 부착 (코드 수정 없음)</b> — HTTP 요청, SQL(PostgreSQL · MySQL · SQL Server · Oracle), 외부 호출, 여러 서비스를 거치는 흐름, 런타임 지표, DB 커넥션 풀을 자동으로 수집합니다.</p><ol>` +
-      `<li><span class="mono">agent/auto.js</span> 와 <span class="mono">agent/tracer.js</span> 를 애플리케이션 서버로 복사합니다.</li>` +
-      `<li>실행 명령에 옵션 하나를 추가합니다.<pre>${esc(`WATCHING_APP=<애플리케이션 이름> WATCHING_URL=${url} WATCHING_KEY=${p.key} \\\n  node --require ./auto.js app.js`)}</pre></li></ol>` +
-      `<p><b>Java (JVM)</b> — 실행 옵션 하나로 요청 · SQL(JDBC) · 외부 호출(JDK HttpClient · HttpURLConnection · OkHttp · Apache HttpClient) · 런타임 지표 · 커넥션 풀 · 상시 프로파일을 수집하고, 화면에서 스레드 덤프 · 클래스별 메모리 · 힙 덤프를 뜰 수 있습니다.</p><ol>` +
-      `<li>에이전트 파일을 받습니다.<pre>${esc(`curl -fsSL -H "x-watching-key: ${p.key}" ${url}/install/watching-agent.jar -o watching-agent.jar`)}</pre></li>` +
-      `<li>실행 명령에 옵션을 추가합니다 (Java 11 이상).<pre>${esc(`WATCHING_APP=<애플리케이션 이름> WATCHING_URL=${url} WATCHING_KEY=${p.key} \\\n  java -javaagent:watching-agent.jar -jar <내 서비스>.jar`)}</pre></li></ol>` +
-      `<p><b>Python</b> — 요청(Flask · Django · FastAPI · http.server), SQL(sqlite3 · PyMySQL · psycopg), 외부 호출(requests · urllib), 예외, 런타임 지표, 상시 프로파일을 수집합니다 (Python 3.8 이상, 추가 패키지 설치 없음).</p><ol>` +
-      `<li>에이전트 파일 세 개를 받습니다.<pre>${esc(`mkdir -p watching/auto && cd watching\nfor f in watching_agent.py watching_run.py; do curl -fsSL -H "x-watching-key: ${p.key}" ${url}/install/python/$f -o $f; done\ncurl -fsSL -H "x-watching-key: ${p.key}" ${url}/install/python/sitecustomize.py -o auto/sitecustomize.py`)}</pre></li>` +
-      `<li>실행할 때 <span class="mono">PYTHONPATH</span> 에 <span class="mono">watching/auto</span> 폴더를 넣습니다. 실행 명령은 평소 그대로입니다 (gunicorn · uvicorn · flask run · python app.py).<pre>${esc(`WATCHING_APP=<애플리케이션 이름> WATCHING_URL=${url} WATCHING_KEY=${p.key} \\\n  PYTHONPATH=<받은 곳>/watching/auto gunicorn app:app`)}</pre></li></ol>` +
-      `<p><b>Node.js · 방법 2 · 직접 표시</b> — 자동으로 잡히지 않는 구간을 코드에서 직접 감쌉니다.</p><ol>` +
-      `<li><span class="mono">agent/tracer.js</span> 파일을 애플리케이션 프로젝트로 복사합니다.</li>` +
-      `<li>시작할 때 트레이서를 만듭니다. <span class="mono">agent</span> 에 적은 이름이 왼쪽 목록에 나오는 이름입니다.<pre>${esc(
-        `const { createTracer } = require('./tracer');\nconst tracer = createTracer({\n  agent: '<애플리케이션 이름>',\n  collector: '${url}',\n  key: '${p.key}',\n});`,
-      )}</pre></li>` +
-      `<li>요청 하나를 트랜잭션으로 감싸고, 그 안의 SQL·외부 호출을 구간으로 표시합니다.<pre>${esc(
-        `await tracer.transaction('GET /orders', async () => {\n  await tracer.sql('주문DB', 'SELECT * FROM orders WHERE user_id = ?', () => db.query(...));\n  await tracer.api('결제API', 'POST /v1/payments', () => fetch(...));\n});`,
-      )}</pre></li>${done}</ol>` +
-      `<p class="note">상용 제품처럼 코드 수정 없이 붙는 방식(자동 계측)과 Java 등 다른 언어는 아직 지원하지 않습니다.</p>${ext}`,
-    game:
-      `<h2>게임 추가 <span class="note">지금은 Unity 프로젝트만 지원합니다</span></h2><ol>` +
-      `<li>Wind Island 프로젝트에 들어 있는 <span class="mono">Assets/WindIsland/Scripts/Watching/WatchingAgent.cs</span> 를 대상 프로젝트로 복사합니다.</li>` +
-      `<li>파일 위쪽의 수집 서버 주소(<span class="mono">Url</span>)와 이름(<span class="mono">agent</span>)을 맞춥니다.</li>` +
-      `<li>에디터에서 플레이를 시작합니다. 스크립트는 저절로 시작하고, 에디터와 개발 빌드에서만 동작합니다.</li>${done}</ol>` +
-      `<p class="note">이 스크립트는 Wind Island의 전투·적 클래스를 참조합니다. 다른 게임에 넣을 때는 그 부분을 지우거나 그 게임의 것으로 바꿔야 합니다.</p>`,
-  };
-  guides.web =
-    `<h2>브라우저 추가 <span class="note">웹페이지에 스크립트 한 줄을 넣습니다. 방문자의 브라우저에서 로딩 속도 · 화면 에러 · 서버 호출을 잽니다.</span></h2><ol>` +
-    `<li>모든 페이지의 <span class="mono">&lt;head&gt;</span> 안, 될 수 있으면 맨 위에 아래 한 줄을 넣습니다. <span class="mono">data-app</span> 에 적은 이름이 왼쪽 목록에 나오는 이름입니다.<pre>${esc(`<script src="${url.replace('<수집 서버 주소>', '<방문자의 브라우저에서 열리는 수집 서버 주소>')}/browser.js" data-app="<사이트 이름>" data-key="${p.browserKey || ''}"></script>`)}</pre></li>` +
-    `<li>페이지를 열면 5초쯤 뒤 왼쪽 목록에 나타납니다. 화면에서 따로 등록할 것은 없습니다.</li>` +
-    `<li>그 사이트의 서버에 트레이서(애플리케이션)가 붙어 있으면, 화면의 서버 호출에서 서버 쪽 요청 기록으로 바로 넘어갈 수 있습니다. 같은 주소의 서버는 자동이고, 다른 주소의 API 서버는 <span class="mono">data-trace-origins="https://api.example.com"</span> 을 덧붙입니다.</li></ol>` +
-    `<p class="note"><b>브라우저 키</b>(<span class="mono">wb_</span>로 시작)는 페이지 소스에 그대로 보이는 공개 키입니다. 이 키로는 브라우저 데이터만 보낼 수 있고, 서버·애플리케이션용 프로젝트 키와는 다릅니다.</p>` +
-    `<p class="note"><b>보내지 않는 것</b>: 주소의 ? 뒤(검색어 등), 입력한 값, 쿠키, 화면 내용, 방문자의 IP 주소. 주소 안의 숫자는 <span class="mono">:id</span> 로 바꿔 보냅니다. 누른 것은 버튼·링크의 글자만 보내고, 입력 칸은 칸의 이름만 보냅니다.</p>` +
-    `<p class="note"><b>누가 겪은 문제인지 보려면</b>: 로그인한 뒤 페이지에서 <span class="mono">Watching.setUser('아이디')</span> 를 부르면 그 방문에 아이디가 붙어, "방문" 메뉴에서 아이디로 찾을 수 있습니다. 부르지 않으면 누구인지 모릅니다. 아이디는 개인정보이므로 필요할 때만 쓰고, 이메일·전화번호 대신 회원 번호를 권합니다.</p>` +
-    `<p class="note"><b>그 밖의 옵션</b>: <span class="mono">data-release="1.4.2"</span> 배포 버전별로 나눠 보기 · <span class="mono">data-actions="off"</span> 누른 것 기록 끄기 · <span class="mono">Watching.event('결제 완료')</span> 방문의 흐름에 남기고 싶은 일 기록 · <span class="mono">data-replay="on"</span> 화면 다시 보기 녹화 (입력값은 ●로만 남음)</p><p class="note"><b>붙인 뒤에 할 것</b>: 그 사이트의 "설정" 메뉴에서 데이터를 받을 사이트 주소를 정해 두면 다른 사이트가 브라우저 키를 가져다 써도 받지 않습니다. 스크립트를 압축해 배포한다면 같은 메뉴에서 소스맵을 올려 두세요.</p>` +
-    `<p class="note"><b>이 PC에서 바로 해 보기</b>: 데모 쇼핑몰 화면 <a href="http://localhost:7701/shop" target="_blank" rel="noopener">http://localhost:7701/shop</a> 에 이미 들어 있습니다. 열어서 "자동 둘러보기"를 켜면 <span class="mono">demo-shop-web</span> 이 나타납니다.</p>` +
-    (p.external ? (p.tls ? '' : '<p class="note">사이트가 https 라면 수집 서버도 https 여야 브라우저가 스크립트를 받아 갑니다.</p>') : '<p class="note">지금 수집 서버는 이 PC 안에서만 받습니다. 다른 사람의 브라우저에서 보내게 하려면 수집 서버를 바깥에 열어야 합니다 (<span class="mono">project.json</span> 의 <span class="mono">"host": "0.0.0.0"</span>).</p>');
-  guides.net =
-    `<h2>네트워크 장비 추가 <span class="note">스위치 · 라우터 · 방화벽 (SNMP v2c)</span></h2>` +
-    `<p>장비에 설치할 것은 없습니다. <b>장비에 닿을 수 있는 서버 한 곳</b>에서 에이전트를 실행하면, 그 서버가 장비를 10초마다 읽어 옵니다.</p><ol>` +
-    `<li>장비에서 SNMP(v2c) 읽기를 켜고 커뮤니티 이름을 정합니다. 에이전트를 돌릴 서버의 주소만 허용해 두세요.</li>` +
-    `<li>에이전트를 내려받아 실행합니다 (Node.js 18 이상).<pre>${esc(`curl -fsSL -H "x-watching-key: ${p.key}" ${url}/install/snmp-agent.js -o snmp-agent.js\nWATCHING_SNMP="core-sw=192.168.0.1@커뮤니티,edge-rt=192.168.0.254@커뮤니티" \\\n  WATCHING_URL=${url} WATCHING_KEY=${p.key} node snmp-agent.js`)}</pre></li>` +
-    `<li>10초쯤 뒤 왼쪽에 "네트워크 장비" 묶음이 생기고 장비가 나타납니다.</li></ol>` +
-    `<p class="note">보는 것: 응답 여부 · 켜진 시간 · 포트별 연결 상태 · 통신량 · 에러. 장비가 응답하지 않거나 켜져 있던 포트가 내려가면 알립니다. SNMP v3(암호화)와 트랩 수신은 아직 지원하지 않습니다.</p>`;
-  guides.db =
-    `<h2>데이터베이스 추가 <span class="note">PostgreSQL · MySQL · MariaDB</span></h2>` +
-    `<p>DB 에 접속할 수 있는 서버(보통 애플리케이션 서버)에서 DB 에이전트를 실행합니다. <b>DB 서버에 설치할 것은 없습니다.</b></p><ol>` +
-    `<li>모니터링 전용 계정을 만듭니다 (권장). 읽기 권한만 있으면 됩니다.<pre>${esc(`-- PostgreSQL\nCREATE USER watching PASSWORD '<비밀번호>';\nGRANT pg_monitor TO watching;\n\n-- MySQL · MariaDB\nCREATE USER 'watching'@'%' IDENTIFIED BY '<비밀번호>';\nGRANT PROCESS ON *.* TO 'watching'@'%';\nGRANT SELECT ON sys.* TO 'watching'@'%';\nGRANT SELECT ON performance_schema.* TO 'watching'@'%';`)}</pre></li>` +
-    `<li><span class="mono">agent/db-agent.js</span> 를 그 서버로 복사하고, DB 드라이버를 설치합니다.<pre>${esc('npm install pg        # PostgreSQL\nnpm install mysql2    # MySQL · MariaDB')}</pre></li>` +
-    `<li>실행합니다. <span class="mono">이름=접속주소</span> 를 쉼표로 이어 여러 DB 를 한 번에 볼 수 있습니다. 이름이 왼쪽 목록에 나옵니다.<pre>${esc(`WATCHING_URL=${url} WATCHING_KEY=${p.key} \\\n  WATCHING_DBS="<이름>=postgres://watching:<비밀번호>@<DB 주소>:5432/<DB 이름>" \\\n  node db-agent.js`)}</pre></li>${done}</ol>` +
-    `<p class="note"><b>실행 계획</b>을 보려면 그 계정이 해당 테이블을 읽을 수 있어야 합니다. <b>쿼리 취소 · 세션 끊기</b>는 PostgreSQL <span class="mono">pg_signal_backend</span>, MySQL <span class="mono">CONNECTION_ADMIN</span> 권한이 더 필요하고, <span class="mono">WATCHING_DB_CONTROL=0</span> 으로 아예 막아 둘 수 있습니다. 느린 쿼리 기준은 <span class="mono">WATCHING_DB_SLOW_MS</span> (기본 1000) 입니다.</p>`;
-  guides.url =
-    `<h2>URL 추가 <span class="note">수집 서버가 이 주소를 주기적으로 호출합니다. 대상 쪽에 설치할 것은 없습니다.</span></h2>` +
-    `<form class="search" id="urlForm"><label>이름<input class="inp" id="urlName" maxlength="40" placeholder="예: 쇼핑몰 메인" required></label>` +
-    `<label>주소<input class="inp" id="urlAddr" type="url" style="min-width:340px" placeholder="https://example.com/health" required></label>` +
-    `<label>확인 주기 (초)<input class="inp" id="urlEvery" type="number" min="10" max="3600" value="30"></label>` +
-    `<label>느림 기준 (ms) <span class="note">0 = 보지 않음</span><input class="inp" id="urlSlow" type="number" min="0" max="60000" step="100" value="3000" style="width:110px"></label>` +
-    `<label>들어 있어야 할 글자 <span class="note">선택</span><input class="inp" id="urlExpect" maxlength="200" placeholder="예: 로그인"></label>` +
-    `<button class="btn primary" type="submit">추가</button><span class="msg" id="urlMsg"></span></form>` +
-    `<p class="note">응답 코드가 400 이상이거나 8초 안에 응답이 없으면 실패로 기록합니다. "들어 있어야 할 글자"를 적으면 응답에 그 글자가 없을 때도 실패로 봅니다 (정상 코드로 뜨는 "점검 중" 페이지를 잡아냅니다). 느림 기준보다 오래 걸리면 "느림"으로 알립니다. https 주소는 인증서 만료일도 함께 지켜봅니다.</p>`;
-  $('addGuide').innerHTML = guides[addKind] || '';
-  const form = $('urlForm');
-  if (form) form.addEventListener('submit', async (e) => {
-    e.preventDefault();
-    const name = $('urlName').value.trim();
-    const r = await postJson('/api/urls', { name, url: $('urlAddr').value.trim(), interval: Number($('urlEvery').value), slow: Number($('urlSlow').value), expect: $('urlExpect').value });
-    if (!r.ok) { $('urlMsg').innerHTML = `<span class="st critical">✕ ${esc(r.error || '추가 실패')}</span>`; return; }
-    $('urlMsg').innerHTML = '<span class="st ok">✓ 추가했습니다. 첫 확인을 기다리는 중…</span>';
-    D.urls[name] = { url: $('urlAddr').value.trim(), interval: Number($('urlEvery').value), slowMs: Number($('urlSlow').value) || 0, expect: $('urlExpect').value.trim(), checks: [] };
-    const wait = setInterval(() => { if (D.targets.has(`url:${name}`)) { clearInterval(wait); go('url', name); } }, 300);
-    setTimeout(() => clearInterval(wait), 15000);
-  });
-}
-$('addKinds').addEventListener('click', (e) => {
-  const b = e.target.closest('button[data-add]');
-  if (!b) return;
-  addKind = addKind === b.dataset.add ? '' : b.dataset.add; // 한 번 더 누르면 접는다
-  renderAdd();
-});
-fetch('/api/project').then((r) => r.json()).then((p) => { project = p; renderAdd(); }).catch(() => {});
+let project = null; // 수집 서버 주소 · 키 (add-view.js 가 읽어 온다)
 
 // ====================================================================
 // 대시보드 보조 정보, 전체 현황
@@ -1549,7 +1443,7 @@ const miniBar = (pct) => `<div class="mini"><div class="track"><div class="fill"
 const serverOf = (app) => { if (!app || !app.host) return undefined; const list = [...D.targets.values()].filter((t) => t.kind === 'server' && (t.name === app.host || t.host === app.host)); return list.find((t) => t.name === app.host && alive(t)) || list.filter(alive).sort((a, b) => b.last - a.last)[0] || list.sort((a, b) => b.last - a.last)[0]; };
 const appsOn = (sv) => [...D.targets.values()].filter((t) => t.kind === 'app' && t.host && (t.host === sv.name || t.host === sv.host));
 const goChip = (t) => `<button class="chip" data-go="${t.kind}/${esc(t.name)}">${esc(t.name)}</button>`;
-const hostCell = (app) => { const s = serverOf(app); return s ? goChip(s) : app.host ? `${esc(app.host)} <span class="note">(서버 에이전트 없음)</span>` : '–'; };
+const hostCell = (app) => { const s = serverOf(app); return s ? goChip(s) : app.host ? (/^[0-9a-f]{12}$/.test(app.host) ? `도커 컨테이너 <span class="note">${esc(app.host)}</span>` : `${esc(app.host)} <span class="note">(서버 에이전트 없음)</span>`) : '–'; };
 const stateCell = (t) => badge(health(t));
 
 function renderServerExtra(sv) {
@@ -1593,7 +1487,7 @@ function healthRaw(t) {
   const add = (level, text, page) => {
     if (!out.reasons.length) out.page = page || 'dash';
     out.reasons.push(text);
-    if (level === 'critical' || out.level === 'ok') out.level = level;
+    if (level === 'critical' || out.level === 'ok' || (level === 'serious' && out.level === 'warning')) out.level = level;
   };
   if (t.kind === 'url') {
     const c = (D.urls[t.name] || EMPTY.url).checks.at(-1);
@@ -1618,7 +1512,7 @@ function healthRaw(t) {
     const b = D.mws[t.name] || EMPTY.mw, s = b.last;
     if (!s) return { level: 'idle', reasons: ['첫 확인을 기다리는 중'], page: 'dash' };
     if (!s.ok) { add(b.firing.some((f) => f.id === 'down') || Date.now() - (s.okAt || 0) > 30000 ? 'critical' : 'warning', `읽지 못함 — ${s.error}`); return out; }
-    for (const f of b.firing) add(f.level === 'critical' ? 'critical' : 'warning', f.detail ? `${f.title} — ${f.detail}` : f.title);
+    for (const f of b.firing) add(['critical', 'serious'].includes(f.level) ? f.level : 'warning', f.detail ? `${f.title} — ${f.detail}` : f.title);
     return out;
   }
   if (t.kind === 'net' && alive(t)) {
@@ -1665,7 +1559,7 @@ function healthRaw(t) {
     if (s.disks.length && heldFor('disk', diskMax)) add('critical', `디스크 ${diskMax(s).toFixed(0)}% 참 (기준 ${rule('server', 'disk')}%)`, 'disk');
   } else if (t.kind === 'app') {
     const m = appSummary(D.apps[t.name] || EMPTY.app);
-    if (m.count1 >= 20 && m.errRate >= rule('app', 'errRate')) add('critical', `요청 ${m.count1}건 중 ${m.errs}건 실패 (에러율 ${m.errRate.toFixed(0)}%, 기준 ${rule('app', 'errRate')}%)`, 'err');
+    if (enoughErrs(m) && m.errRate >= rule('app', 'errRate')) add('critical', `요청 ${m.count1}건 중 ${m.errs}건 실패 (에러율 ${m.errRate.toFixed(0)}%, 기준 ${rule('app', 'errRate')}%)`, 'err');
     if (m.avg >= rule('app', 'slow')) add('warning', `응답이 느림 (평균 ${fmtMs(m.avg)}, 기준 ${fmtMs(rule('app', 'slow'))})`, 'tx');
     if (m.active >= rule('app', 'active')) add('warning', `처리가 밀림 (처리 중 ${m.active}건, 기준 ${rule('app', 'active')}건)`);
   } else if (t.kind === 'game') {
@@ -1798,7 +1692,7 @@ function renderHome() {
   // ① 지금 문제가 있는가
   const hs = all.map((t) => [t, health(t)]);
   const bad = hs.filter(([, h]) => h.level !== 'ok' && h.level !== 'idle');
-  const worst = bad.some(([, h]) => h.level !== 'warning') ? 'critical' : bad.length ? 'warning' : 'ok';
+  const worst = bad.some(([, h]) => h.level === 'critical' || h.level === 'off') ? 'critical' : bad.length ? 'warning' : 'ok';
   $('hHero').innerHTML = !all.length
     ? `<div class="hero idle"><div class="mark">＋</div><div><b class="t">아직 지켜보는 대상이 없습니다</b><p>서버·애플리케이션·URL을 추가하면 여기에 상태가 나타납니다.</p><div class="todo"><div data-go="add/">대상 추가하러 가기<span class="go">열기 →</span></div></div></div></div>`
     : !bad.length
@@ -2202,7 +2096,7 @@ function renderHead() {
   if (t) {
     const h = health(t);
     const cls = h.level === 'off' ? 'critical' : h.level;
-    const next = (h.level === 'warning' || h.level === 'critical') && NEXT[h.page] && h.page !== cur.page ? `<button class="btn" data-page="${h.page}">${NEXT[h.page]} →</button>` : '';
+    const next = ['warning', 'serious', 'critical'].includes(h.level) && NEXT[h.page] && h.page !== cur.page ? `<button class="btn" data-page="${h.page}">${NEXT[h.page]} →</button>` : '';
     sum = `<div class="sum ${cls}"><span class="big c-${cls}">${LV[h.level][0]} ${LV[h.level][1]}</span><span class="txt">${h.reasons.length ? `<b>${esc(h.reasons.join(' · '))}</b><br>` : ''}${esc(describe(t))}</span>${next}</div>`;
   } else if (PAGE_DESC[cur.kind] && !admin) sum = `<div class="sum plain"><span class="txt">${PAGE_DESC[cur.kind]}</span></div>`;
   if ($('summary').dataset.html !== sum) { $('summary').dataset.html = sum; $('summary').innerHTML = sum; }
@@ -2264,12 +2158,14 @@ $('menu').addEventListener('mousedown', (e) => {
   else if (b) go(cur.kind, cur.name, b.dataset.page);
 });
 
-// 대상과 메뉴를 바꾼다. 주소(#/종류/이름/메뉴)에도 남겨 새로 고쳐도 같은 자리가 열린다.
+// 대상과 메뉴를 바꾼다. 주소(#/종류/이름/메뉴)에도 남겨 새로 고쳐도 같은 자리가 열리고, 브라우저의 뒤로 가기로 앞 화면에 돌아간다.
+let opened = false; // 첫 화면을 연 뒤인가. 첫 화면과 뒤로 가기로 연 화면은 기록을 새로 쌓지 않는다
+window.addEventListener('popstate', () => { if (!opened) return; opened = false; try { pickInitial(); } finally { opened = true; } });
 function go(kind, name, page) {
   const menu = MENUS[kind];
   cur = { kind, name: menu ? name : '', page: menu ? (menu.some(([id]) => id === page) ? page : menu[0][0]) : '' };
   const hash = '#/' + [cur.kind, cur.name, cur.page].filter(Boolean).map(encodeURIComponent).join('/');
-  if (location.hash !== hash) history.replaceState(null, '', hash);
+  if (location.hash !== hash) history[opened ? 'pushState' : 'replaceState'](null, '', hash);
   closeDrawer();
   hideTip();
   const id = pageId();
@@ -2384,7 +2280,7 @@ function renderPage() {
   renderAppKpis(); renderActive(); renderErrList(); renderTopology();
   renderServer(); renderProcs(); renderWatch();
   renderGameKpis(); renderGameLists();
-  renderEvents(); renderAdd(); renderHome(); renderUrl();
+  renderEvents(); if (window.renderAdd) window.renderAdd(); renderHome(); renderUrl();
   if (typeof renderWeb === 'function') renderWeb();
   if (typeof renderRoadmap === 'function') renderRoadmap();
 }
@@ -2533,7 +2429,8 @@ function connect() {
   on('init', (d) => {
     D.targets = new Map(d.targets.map((t) => [`${t.kind}:${t.name}`, t]));
     D.servers = bare(d.servers); D.apps = bare(d.apps); D.games = bare(d.games); D.urls = bare(d.urls); D.webs = bare(d.webs); D.dbs = bare(d.dbs); D.nets = bare(d.nets); D.mws = bare(d.mws); D.events = d.events; D.mute = d.mute || null; if (window.renderMute) window.renderMute();
-    pickInitial();
+    // 수집 서버와 다시 이어진 것이면 채우던 등록 화면은 그대로 둔다
+    if (!(opened && showing('add'))) { opened = false; pickInitial(); opened = true; }
   });
   on('target', (t) => seen(t.kind, t.name, t));
   on('server', (m) => { seen('server', m.agent, { os: m.os, host: m.info && m.info.host }); bucket('server', m.agent).samples.push(m); if (isCur('server', m.agent)) renderServer(); });

@@ -21,20 +21,26 @@
     if (r) CAT = r;
     renderCatalog();
   }
-  window.openCatalog = () => { setup = null; asked = true; showSetup(); loadCatalog(); };
+  window.openCatalog = () => { setup = null; asked = true; if (window.closeAdd) window.closeAdd(); showSetup(); loadCatalog(); };
   $('addCats').innerHTML = CATS.map(([c, n]) => `<button class="chip" type="button" data-cat="${c}" aria-pressed="${c === cat}">${n}</button>`).join('');
+  // 기본 종류(서버 · 애플리케이션 …)도 같은 칸으로 찾는다: "java" 를 치면 애플리케이션이 나온다
+  function drawBase() {
+    const h = cat !== 'all' || !window.baseCards ? '' : window.baseCards($('addQ').value.trim().toLowerCase());
+    if ($('addKinds').dataset.h !== h) { $('addKinds').dataset.h = h; $('addKinds').innerHTML = h; }
+    $('addBase').hidden = !h;
+  }
   function renderCatalog() {
     if (!showing('add') || setup) return;
+    drawBase();
     if (!CAT) { if (!asked) { asked = true; loadCatalog(); } $('addCat').innerHTML = '<div class="empty">제품 목록을 불러오는 중…</div>'; return; }
     const q = $('addQ').value.trim().toLowerCase();
     const hit = CAT.list.filter((t) => (cat === 'all' || t.cat === cat) && (!q || `${t.name} ${t.desc} ${(CATS.find((c) => c[0] === t.cat) || ['', ''])[1]}`.toLowerCase().includes(q)));
-    $('addBase').hidden = cat !== 'all' || !!q;
     const html = CATS.slice(1).map(([c, n]) => {
       const l = hit.filter((t) => t.cat === c).sort((a, b) => a.name.localeCompare(b.name, 'en'));
       return l.length ? `<h3 class="sect">${n}</h3><div class="kinds cat">${l.map((t) => `<button type="button" data-tpl="${esc(t.id)}"><b>${esc(t.name)}</b><span>${esc(t.desc)}</span>${how(t.how)}</button>`).join('')}</div>` : '';
-    }).join('') || '<div class="panel empty">찾는 이름이 없습니다. "직접 입력"으로 주소만 넣어도 됩니다.</div>';
+    }).join('') || ($('addBase').hidden ? '<div class="panel empty">찾는 이름이 없습니다. "직접 입력"으로 주소만 넣어도 됩니다.</div>' : '');
     const err = (CAT.errors || []).length ? `<div class="lim">읽지 못한 템플릿 파일이 있습니다 — ${CAT.errors.map((e) => `<b class="mono">${esc(e.file)}</b> ${esc(e.error)}`).join(' · ')}</div>` : '';
-    $('addCat').innerHTML = `${html}${err}<div class="note"><b>주소만 입력</b> 프로그램이 상태 주소를 스스로 제공합니다. &nbsp; <b>도우미 설치 필요</b> 상태를 바꿔 주는 작은 프로그램(exporter)을 하나 띄워야 합니다.</div>`;
+    $('addCat').innerHTML = !html ? err : `${html}${err}<div class="note" style="margin-top:10px"><b>주소만 입력</b> 프로그램이 상태 주소를 스스로 제공합니다. &nbsp; <b>도우미 설치 필요</b> 상태를 바꿔 주는 작은 프로그램(exporter)을 하나 띄워야 합니다.</div>`;
   }
   window.renderCatalog = renderCatalog;
   $('addQ').addEventListener('input', () => { if ($('addQ').value && cat !== 'all') setCat('all'); else renderCatalog(); });
@@ -55,7 +61,8 @@
   // 안내 글의 빈칸 중 이미 아는 것은 채워 준다
   function filled(code) {
     const p = project || {};
-    return code.replaceAll('<프로젝트 키>', p.key || '<프로젝트 키>').replaceAll('<수집 서버 주소>', `${p.tls ? 'https' : 'http'}://<수집 서버 주소>:${p.port || 7700}`);
+    const url = window.collectorAddr ? window.collectorAddr() : '', host = (/^https?:\/\/([^/:]+)/.exec(url) || ['', ''])[1];
+    return code.replaceAll('<프로젝트 키>', p.key || '<프로젝트 키>').replaceAll('<수집 서버 주소>', url || '<수집 서버 주소>').replaceAll('<수집 서버 IP>', host || '<수집 서버 IP>');
   }
   const freeName = (base) => { const b = base.toLowerCase().replace(/[^a-z0-9가-힣]+/g, '-').replace(/^-|-$/g, '') || 'target'; for (let i = 1; ; i++) if (!D.targets.has(`mw:${b}-${i}`)) return `${b}-${i}`; };
   function showSetup() {
@@ -137,7 +144,7 @@
     const b = e.target.closest('button');
     if (!b) return;
     if ('back' in b.dataset) { setup = null; showSetup(); renderCatalog(); return; }
-    if (b.dataset.base) { setup = null; showSetup(); $('addQ').value = ''; cat = 'all'; setCat('all'); addKind = b.dataset.base; renderAdd(); return; }
+    if (b.dataset.base) { const from = setup.t.id; setup = null; showSetup(); $('addQ').value = ''; setCat('all'); window.openAdd(b.dataset.base, from === 'tomcat' ? 'tomcat' : ''); return; }
     if (b.id !== 'mwAdd' || !setup || !setup.res || !setup.res.ok) return;
     const s = setup, name = $('mwName').value.trim(), alerts = {};
     for (const c of document.querySelectorAll('#addSetup [data-al]')) if (!c.checked) alerts[c.dataset.al] = { on: false };

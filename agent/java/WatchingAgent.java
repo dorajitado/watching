@@ -384,6 +384,17 @@ public class WatchingAgent {
 
   // ---------- 전송 ----------
   static volatile int lastCode;
+  // 붙었는지 로그 한 줄로 알린다: 상태가 바뀔 때만 (200 = 연결됨, 0 = 닿지 않음)
+  static int told = -1;
+  static synchronized void tell(int code) {
+    if (code == 204) code = 200;
+    if (told == code) return;
+    told = code;
+    System.err.println("[watching] " + (code == 200 ? "수집 서버에 연결됨: " + app + " → " + url
+      : code == 401 ? "수집 서버가 프로젝트 키를 거부했습니다. WATCHING_KEY 를 확인하세요 (" + url + ")"
+      : code == 0 ? "수집 서버에 닿지 않습니다: " + url + " (계속 다시 시도합니다. 애플리케이션에는 영향이 없습니다)"
+      : "수집 서버가 기록을 받지 않았습니다 (응답 " + code + "): " + url));
+  }
   static String post(String json) throws IOException {
     HttpURLConnection c = (HttpURLConnection) URI.create(url + "/ingest").toURL().openConnection();
     c.setConnectTimeout(5000);
@@ -392,10 +403,13 @@ public class WatchingAgent {
     c.setDoOutput(true);
     c.setRequestProperty("content-type", "application/json");
     if (!key.isEmpty()) c.setRequestProperty("x-watching-key", key);
-    try (OutputStream o = c.getOutputStream()) { o.write(json.getBytes(StandardCharsets.UTF_8)); }
-    int code = c.getResponseCode();
+    int code;
+    try {
+      try (OutputStream o = c.getOutputStream()) { o.write(json.getBytes(StandardCharsets.UTF_8)); }
+      code = c.getResponseCode();
+    } catch (IOException e) { tell(0); throw e; }
     lastCode = code;
-    if (code == 401 && tick < 3) System.err.println("[watching] 수집 서버가 키를 거부했습니다. WATCHING_KEY 를 확인하세요.");
+    tell(code);
     if (code != 200) { c.disconnect(); return null; }
     try (InputStream in = c.getInputStream()) { return new String(in.readAllBytes(), StandardCharsets.UTF_8); }
   }
