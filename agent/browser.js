@@ -21,6 +21,7 @@
 //   Watching.event('결제 완료')  방문의 흐름에 남기고 싶은 일
 //
 // 보내지 않는 것: 주소의 ? 뒤(검색어 등), 입력한 값, 쿠키, 화면 내용. 주소 안의 숫자는 :id 로 바꾼다.
+// 주소의 # 뒤는 "#/" 로 시작할 때만(화면을 # 로 나누는 사이트) 화면 이름으로 보낸다.
 // 누른 것은 버튼·링크의 글자만 보낸다. 입력 칸은 칸의 이름만 보내고 내용은 보내지 않는다.
 (function () {
   'use strict';
@@ -63,7 +64,13 @@
   var shape = function (path) {
     return String(path).split(/[?#]/)[0].replace(/\/(\d+|[0-9a-f]{8}-[0-9a-f-]{27}|[0-9a-f]{16,})(?=\/|$)/gi, '/:id').slice(0, 200) || '/';
   };
-  var pagePath = function () { return shape(location.pathname); };
+  // # 뒤로 화면을 나누는 사이트 (/admin#/search): "#/" 로 시작하면 그것도 화면 이름에 넣는다. ? 뒤는 여기서도 버린다.
+  // 글 안의 위치(#top)나 로그인 값(#access_token=…)은 화면이 아니므로 넣지 않는다.
+  var hashPath = function () {
+    var h = location.hash.replace(/^#!?/, '').split(/[?#;]/)[0];
+    return h.charAt(0) === '/' && h !== '/' && !/[=&]/.test(h) ? '#' + shape(h) : '';
+  };
+  var pagePath = function () { return (shape(location.pathname) + hashPath()).slice(0, 200); };
 
   // ---------- 보내기: 5초마다, 그리고 화면을 떠날 때 ----------
   var queue = [];
@@ -179,7 +186,7 @@
     var orig = history[k];
     history[k] = function () { var r = orig.apply(this, arguments); setTimeout(routeChanged, 0); return r; };
   });
-  window.addEventListener('popstate', function () { setTimeout(routeChanged, 0); });
+  ['popstate', 'hashchange'].forEach(function (k) { window.addEventListener(k, function () { setTimeout(routeChanged, 0); }); });
 
   // ---------- 화면 에러 ----------
   var errCount = 0;
