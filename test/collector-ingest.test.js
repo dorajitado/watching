@@ -165,3 +165,19 @@ test('에이전트 설치 파일: 주소가 채워져 내려가고, 목록에 �
   assert.equal((await c.req('GET', '/install/browser.js')).status, 404);
   assert.equal((await c.req('GET', '/install.sh', { headers: { 'x-forwarded-for': '203.0.113.9' } })).status, 401, '밖에서는 프로젝트 키가 있어야 한다');
 });
+
+test('요청이 적은 서비스도 느려지면 알린다 (10초에 20건이 안 되면 최근 1분을 본다)', async () => {
+  const send = (name, n, over) => c.ingest({ type: 'app', agent: name, tx: Array.from({ length: n }, () => tx(over)), active: [] });
+  // 5초짜리 요청 10건: 예전에는 20건이 안 된다는 이유로 알리지 않았다
+  await send('quiet-api', 10, { service: 'GET /slow', elapsed: 5000 });
+  const slow = await c.waitEvent((e) => e.title === '응답시간 지연' && e.target.name === 'quiet-api', 8000);
+  assert.ok(slow, '느린 요청 10건이면 알려야 한다');
+  assert.match(slow.detail, /최근 1분/);
+  // 한두 건으로는 알리지 않는다 (느린 요청 2건, 실패 2건)
+  await send('tiny-api', 2, { service: 'GET /slow', elapsed: 5000, error: 'boom' });
+  await sleep(4000);
+  assert.ok(!(await c.events()).some((e) => e.target && e.target.name === 'tiny-api'), '2건으로는 알리지 않는다');
+  // 실패가 3건 이상이면 에러율도 알린다
+  await send('err-api', 6, { service: 'POST /pay', elapsed: 50, error: 'card declined' });
+  assert.ok(await c.waitEvent((e) => e.title === '에러율 급증' && e.target.name === 'err-api', 8000));
+});

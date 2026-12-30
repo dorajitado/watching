@@ -43,6 +43,12 @@ final class WatchingWeaver implements ClassFileTransformer {
     { "com/sun/net/httpserver/Filter$Chain", Hooks.EXCHANGE, "doFilter", "(Lcom/sun/net/httpserver/HttpExchange;)" },
     { "sun/net/www/protocol/http/HttpURLConnection", Hooks.URLCONN, "getInputStream", "()" },
     { "jdk/internal/net/http/HttpClientImpl", Hooks.HTTPCLIENT, "send", "(Ljava/net/http/HttpRequest;Ljava/net/http/HttpResponse$BodyHandler;)" },
+    // 기다리지 않는 호출(sendAsync): 돌려준 CompletableFuture 가 끝날 때 걸린 시간을 적는다. Spring 의 RestClient 도 이 길로 나간다.
+    { "jdk/internal/net/http/HttpClientImpl", Hooks.HTTPASYNC, "sendAsync", "(Ljava/net/http/HttpRequest;Ljava/net/http/HttpResponse$BodyHandler;)" },
+    { "jdk/internal/net/http/HttpClientImpl", Hooks.HTTPASYNC, "sendAsync", "(Ljava/net/http/HttpRequest;Ljava/net/http/HttpResponse$BodyHandler;Ljava/net/http/HttpResponse$PushPromiseHandler;)" },
+    // OkHttp (4.x · 5.x 와 3.x): 기다리는 호출 execute()
+    { "okhttp3/internal/connection/RealCall", Hooks.OKHTTP, "execute", "()" },
+    { "okhttp3/RealCall", Hooks.OKHTTP, "execute", "()" },
     // DB 커넥션 풀: 풀에서 연결을 받는 메서드 (받기까지 걸린 시간을 잰다)
     { "com/zaxxer/hikari/HikariDataSource", Hooks.POOL, "getConnection", "()" },
     { "org/apache/tomcat/jdbc/pool/DataSourceProxy", Hooks.POOL, "getConnection", "()" },
@@ -83,9 +89,10 @@ final class WatchingWeaver implements ClassFileTransformer {
     if (flag[0]) return null;
     flag[0] = true;
     try {
-      for (Object[] f : FIXED) {
-        if (name.equals(f[0])) return done(name, weave(buf, name, (Integer) f[1], (String) f[2], (String) f[3]));
-      }
+      // 한 클래스에서 감쌀 메서드가 여럿일 수 있다 (send 와 sendAsync)
+      List<Object[]> fixed = null;
+      for (Object[] f : FIXED) if (name.equals(f[0])) { if (fixed == null) fixed = new ArrayList<Object[]>(); fixed.add(f); }
+      if (fixed != null) return done(name, weave(buf, name, 0, fixed.toArray(new Object[0][])));
       if (loader == null || name.startsWith("java/") || name.startsWith("jdk/") || name.startsWith("sun/") || name.startsWith("com/sun/") || name.startsWith("watching/")) return null;
       if (!mentions(buf)) return null; // 대부분의 클래스는 여기서 끝난다
       ClassReader cr = new ClassReader(buf);
@@ -166,7 +173,12 @@ final class WatchingWeaver implements ClassFileTransformer {
   }
 
   // 고친 클래스 파일을 돌려준다. 고칠 메서드가 없으면 null.
-  byte[] weave(byte[] buf, final String owner, final int kind, final String fixedName, final String fixedArgs) {
+  byte[] weave(byte[] buf, String owner, int kind, String fixedName, String fixedArgs) {
+    return weave(buf, owner, kind, fixedName == null ? null : new Object[][] { { owner, kind, fixedName, fixedArgs } });
+  }
+
+  // fixed: 이름이 정해진 대상이면 { 클래스, 종류, 메서드 이름, 인자 부분 } 의 목록 (메서드마다 종류가 다를 수 있다)
+  byte[] weave(byte[] buf, final String owner, final int kind0, final Object[][] fixed) {
     ClassReader cr = new ClassReader(buf);
     if ((cr.getAccess() & Opcodes.ACC_INTERFACE) != 0) return null;
     final ClassWriter cw = new ClassWriter(cr, 0);
@@ -179,7 +191,14 @@ final class WatchingWeaver implements ClassFileTransformer {
       }
 
       @Override public MethodVisitor visitMethod(final int access, final String name, final String desc, String signature, String[] exceptions) {
-        if (name.charAt(0) == '<' || name.endsWith(SUFFIX) || !wanted(kind, fixedName, fixedArgs, access, name, desc)) return super.visitMethod(access, name, desc, signature, exceptions);
+        int k = kind0;
+        boolean want = false;
+        if (name.charAt(0) != '<' && !name.endsWith(SUFFIX)) {
+          if (fixed == null) want = wanted(kind0, null, null, access, name, desc);
+          else for (Object[] f : fixed) if (wanted((Integer) f[1], (String) f[2], (String) f[3], access, name, desc)) { want = true; k = (Integer) f[1]; break; }
+        }
+        if (!want) return super.visitMethod(access, name, desc, signature, exceptions);
+        final int kind = k;
         count[0]++;
         // 바깥(원래 이름): 접근 범위 · 선언은 그대로, 잠금(synchronized)은 안쪽 메서드가 그대로 갖고 있으니 뺀다
         final MethodVisitor outer = cw.visitMethod(access & ~Opcodes.ACC_SYNCHRONIZED, name, desc, signature, exceptions);

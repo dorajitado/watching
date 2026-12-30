@@ -47,15 +47,19 @@ module.exports = function createIngest(S) {
   // ---------- 애플리케이션 ----------
   function checkApp(name, app, stat) {
     const tg = { kind: 'app', name };
+    const sum = (list) => { const count = list.reduce((s, x) => s + x.tps, 0), errs = list.reduce((s, x) => s + x.err, 0); return { count, errs, errRate: count ? (errs / count) * 100 : 0, avg: count ? list.reduce((s, x) => s + x.avg * x.tps, 0) / count : 0 }; };
     const recent = app.stats.slice(-10);
-    const count = recent.reduce((s, x) => s + x.tps, 0);
-    const errs = recent.reduce((s, x) => s + x.err, 0);
-    const errRate = count ? (errs / count) * 100 : 0;
-    const avg = count ? recent.reduce((s, x) => s + x.avg * x.tps, 0) / count : 0;
+    const { count, errs, errRate, avg } = sum(recent);
+    // 알림 판단: 보통은 최근 10초(20건 이상). 요청이 적은 서비스는 10초에 20건이 모이지 않으므로 최근 1분(5건 이상)을 본다.
+    // 에러율은 한두 건으로 크게 흔들리므로, 1분으로 볼 때는 실패가 3건 이상일 때만 알린다.
+    const wide = count < 20;
+    const w = wide ? sum(app.stats.slice(-60)) : { count, errs, errRate, avg };
+    const enough = wide ? w.count >= 5 : true;
+    const span = wide ? '최근 1분' : '최근 10초';
     const R = (k) => ruleOf('app', name, k);
     const on = (k, cond) => held(`${k}:${name}`, R(k).on && cond, R(k).for);
-    setAlert(`err:${name}`, on('errRate', count >= 20 && errRate >= R('errRate').value), 'critical', '에러율 급증', `최근 10초 ${errRate.toFixed(1)}%`, tg);
-    setAlert(`slow:${name}`, on('slow', count >= 20 && avg >= R('slow').value), 'serious', '응답시간 지연', `최근 10초 평균 ${avg.toFixed(0)}ms`, tg);
+    setAlert(`err:${name}`, on('errRate', enough && (!wide || w.errs >= 3) && w.errRate >= R('errRate').value), 'critical', '에러율 급증', `${span} ${w.errRate.toFixed(1)}% (${w.count}건 중 ${w.errs}건 실패)`, tg);
+    setAlert(`slow:${name}`, on('slow', enough && w.avg >= R('slow').value), 'serious', '응답시간 지연', `${span} 평균 ${w.avg.toFixed(0)}ms (${w.count}건)`, tg);
     setAlert(`active:${name}`, on('active', stat.active >= R('active').value), 'serious', '액티브 트랜잭션 적체', `${stat.active}건 진행 중`, tg);
     checkCustom('app', name, { tps: recent.length ? count / recent.length : 0, avg, errRate, errs, active: stat.active });
   }

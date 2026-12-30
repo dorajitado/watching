@@ -108,3 +108,36 @@ test('다른 사이트가 보낸 설정 변경 요청은 받지 않는다', asyn
   await sleep(50);
   assert.equal((await c.get('/api/settings')).json.urls.length, 0);
 });
+
+test('다른 웹페이지가 이 PC 의 브라우저를 시켜 보낸 데이터는 키 없이 받지 않는다', async () => {
+  // 브라우저는 다른 사이트로 보내는 POST 에 Origin 을 붙인다. 같은 PC 에서 와도 에이전트가 보낸 것이 아니다.
+  const page = { origin: 'http://evil.example', 'content-type': 'text/plain' };
+  assert.equal((await c.req('POST', '/ingest', { body: JSON.stringify(sample('fake-sv')), headers: page })).status, 401);
+  assert.equal(await c.ingest(sample('fake-sv'), { origin: 'http://evil.example' }), 401);
+  assert.equal(await c.ingest(sample('fake-sv'), { 'sec-fetch-site': 'cross-site' }), 401);
+  assert.equal((await c.req('POST', '/v1/traces', { body: { resourceSpans: [] }, headers: { origin: 'http://evil.example' } })).status, 401);
+  await sleep(50);
+  assert.ok(!(await c.snapshot()).targets.some((t) => t.name === 'fake-sv'), '가짜 서버가 생기면 안 된다');
+  // 에이전트(Origin 없음)와, 키를 아는 쪽은 그대로 받는다
+  assert.equal(await c.ingest(sample('real-sv')), 204);
+  assert.equal(await c.ingest(sample('real-sv'), { origin: 'http://evil.example', 'x-watching-key': c.key }), 204);
+});
+
+test('잘게 나뉘어 온 설정 요청도 끝까지 읽고, 너무 큰 요청은 413 으로 거절한다', async () => {
+  const http = require('node:http');
+  const send = (text, pieces) => new Promise((ok, no) => {
+    const rq = http.request(c.base + '/api/urls', { method: 'POST', headers: { 'content-type': 'application/json', cookie: c.admin.cookie } }, (r) => { let b = ''; r.on('data', (d) => (b += d)); r.on('end', () => ok({ status: r.statusCode, text: b })); });
+    rq.on('error', no);
+    const step = Math.ceil(text.length / pieces);
+    let i = 0;
+    const next = () => { if (i >= text.length) return rq.end(); rq.write(text.slice(i, i + step)); i += step; setTimeout(next, 2); };
+    next();
+  });
+  const body = JSON.stringify({ name: 'chunked', url: 'http://127.0.0.1:9/', interval: 60, pad: 'x'.repeat(4000) });
+  const r = await send(body, 150);
+  assert.equal(r.status, 200, r.text);
+  assert.ok((await c.get('/api/settings')).json.urls.some((u) => u.name === 'chunked'));
+  await c.del('/api/urls/chunked');
+  const big = await send(JSON.stringify({ name: 'big', url: 'http://127.0.0.1:9/', pad: 'x'.repeat(2.1e6) }), 20);
+  assert.equal(big.status, 413);
+});

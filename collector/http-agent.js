@@ -1,7 +1,7 @@
 // 에이전트 · 브라우저 스크립트 · 설치 프로그램이 쓰는 주소 (프로젝트 키로 확인하고, 로그인은 필요 없다).
 const fs = require('node:fs');
 const path = require('node:path');
-const { isLocal } = require('./clean');
+const { isLocal, trustedLocal } = require('./clean');
 
 module.exports = function createAgentRoutes(S) {
   const { tlsFiles, SCHEME, projectOfKey, keyOk, auth, targets, otel, otelMore, ops, USAGE_KIND, logs, dbmon, sourcemaps, rum, takeDiag, ingest, sendJson, PASS } = S;
@@ -12,7 +12,7 @@ module.exports = function createAgentRoutes(S) {
     const otlp = req.method === 'POST' && /^\/v1\/(traces|logs|metrics)$/.exec(url.pathname);
     if (otlp) {
       const what = otlp[1];
-      if (!isLocal(req) && !keyOk(req)) return sendJson(res, 401, { error: 'invalid project key (x-watching-key 헤더가 필요합니다)' });
+      if (!trustedLocal(req) && !keyOk(req)) return sendJson(res, 401, { error: 'invalid project key (x-watching-key 헤더가 필요합니다)' });
       // 추적 · 로그 · 지표를 같은 방식으로 받는다. JSON(http/json) 과 protobuf(http/protobuf — 대부분 OTel 에이전트의 기본값) 를 모두 받는다. gzip 으로 압축해 보내도 된다.
       const ctype = String(req.headers['content-type'] || '');
       const proto = ctype.includes('protobuf');
@@ -40,7 +40,8 @@ module.exports = function createAgentRoutes(S) {
       return;
     }
     if (req.method === 'POST' && url.pathname === '/ingest') {
-      if (!isLocal(req) && !keyOk(req)) return sendJson(res, 401, { error: 'invalid project key' });
+      // 같은 PC 의 에이전트는 키 없이 받는다. 다만 웹페이지가 브라우저를 시켜 보낸 것은 같은 PC 에서 와도 키가 있어야 한다.
+      if (!trustedLocal(req) && !keyOk(req)) return sendJson(res, 401, { error: 'invalid project key' });
       const chunks = [];
       let size = 0;
       req.on('data', (c) => {

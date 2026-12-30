@@ -51,6 +51,7 @@ npm run test:quick  # 서버를 띄우지 않는 단위 테스트만 (1초)
 | `collector-storage.test.js` | 재시작 뒤 유지, 저장 파일 잠금, 꺼져 있던 사이의 알림 |
 | `collector-smoke.test.js` | 모든 주소를 한 번씩 불러 서버 오류가 없는지 |
 | `agent.test.js` | SQL 값 가리기, 에이전트가 붙은 앱의 예외 전달, ESM 앱, 서버 에이전트 |
+| `java-agent.test.js` | Java 에이전트의 외부 호출 추적 (send · sendAsync · OkHttp). JDK 가 없으면 건너뜀 |
 
 ## 수집 서버의 구성
 

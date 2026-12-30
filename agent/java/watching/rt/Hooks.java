@@ -25,7 +25,7 @@ public final class Hooks {
   private Hooks() { }
 
   // 계측 종류 (WatchingWeaver 가 끼워 넣는 코드의 첫 번째 인자)
-  public static final int SQL = 1, SERVLET = 2, EXCHANGE = 3, URLCONN = 4, HTTPCLIENT = 5, POOL = 6;
+  public static final int SQL = 1, SERVLET = 2, EXCHANGE = 3, URLCONN = 4, HTTPCLIENT = 5, POOL = 6, HTTPASYNC = 7, OKHTTP = 8;
 
   public static volatile boolean on = false; // 에이전트가 준비를 마치면 켠다
   public static volatile boolean sqlRaw = false; // WATCHING_SQL_RAW=1: SQL 원문도 함께 기록
@@ -47,6 +47,7 @@ public final class Hooks {
     String id, service, trace, parent, rum, error;
     long start, t0, end;
     long elapsed, sqlNs, apiNs;
+    final AtomicLong apiAsync = new AtomicLong(); // 기다리지 않는 호출이 다른 스레드에서 끝나며 더하는 시간
     int sqlCount, more;
     final ArrayList<Step> steps = new ArrayList<Step>(8);
     volatile Step current;
@@ -58,6 +59,7 @@ public final class Hooks {
     String t, name, target, err, stack, raw;
     long off, el, t0, rows = -1;
     int status;
+    int via; // 0 보통, 1 OkHttp, 2 기다리지 않는 호출(끝나는 시각을 나중에 적는다)
     Step outer;
     Object self;
   }
@@ -85,6 +87,8 @@ public final class Hooks {
           case EXCHANGE: return s.tx != null ? null : txEnter(s, kind, exchangeInfo(a0), a0);
           case URLCONN: return urlEnter(s, self);
           case HTTPCLIENT: return clientEnter(s, a0);
+          case HTTPASYNC: { Object c = clientEnter(s, a0); if (c instanceof Step) ((Step) c).via = 2; return c; }
+          case OKHTTP: return okEnter(s, self);
           default: return null;
         }
       } finally {
@@ -231,6 +235,7 @@ public final class Hooks {
     s.sqlDepth = 0;
     s.apiDepth = 0;
     ACTIVE.remove(tx);
+    tx.apiNs += tx.apiAsync.get();
     tx.elapsed = Math.round(ns / 1e6);
     tx.end = tx.start + tx.elapsed;
     tx.current = null;
@@ -283,6 +288,7 @@ public final class Hooks {
       st.stack = stack(t);
       return;
     }
+    if (st.via == 2 && result instanceof java.util.concurrent.CompletableFuture) { whenDone(st, tx, (java.util.concurrent.CompletableFuture<?>) result, ns); return; }
     if (sql) {
       if (n >= 0) st.rows = n; // executeUpdate 가 돌려준 행 수
       else if (result instanceof int[]) { long sum = 0; for (int v : (int[]) result) if (v > 0) sum += v; st.rows = sum; } // executeBatch
@@ -292,6 +298,7 @@ public final class Hooks {
     int code = 0;
     try {
       if (self instanceof java.net.HttpURLConnection) code = ((java.net.HttpURLConnection) self).getResponseCode(); // 이미 받은 값을 돌려준다
+      else if (st.via == 1) code = num(result, "code");
       else if (result != null) code = clientStatus(result);
     } catch (Throwable e) { }
     if (code > 0) st.status = code;
@@ -571,6 +578,47 @@ public final class Hooks {
     }
     java.net.URI u = (java.net.URI) mReqUri.invoke(req);
     Step st = begin(s, tx, "api", mReqMethod.invoke(req) + " " + route(u.getRawPath()), hostOf(u.getHost(), u.getPort(), u.getScheme()));
+    s.apiDepth = 1;
+    return st;
+  }
+
+  // 기다리지 않는 호출: 메서드는 바로 돌아오고 응답은 나중에 온다. 응답이 왔을 때(또는 실패했을 때) 걸린 시간과 상태를 적는다.
+  // 돌려줄 CompletableFuture 는 그대로 두고 지켜보기만 한다. counted: 메서드가 돌아올 때까지 이미 더한 시간.
+  static void whenDone(final Step st, final Tx tx, java.util.concurrent.CompletableFuture<?> cf, final long counted) {
+    cf.whenComplete(new java.util.function.BiConsumer<Object, Throwable>() {
+      @Override public void accept(Object resp, Throwable ex) {
+        try {
+          long ns = System.nanoTime() - st.t0;
+          st.el = Math.round(ns / 1e6);
+          if (tx != null && ns > counted) tx.apiAsync.addAndGet(ns - counted);
+          if (ex != null) {
+            Throwable c = ex instanceof java.util.concurrent.CompletionException && ex.getCause() != null ? ex.getCause() : ex;
+            st.err = message(c);
+            return;
+          }
+          int code = clientStatus(resp);
+          if (code > 0) st.status = code;
+          if (code >= 500) st.err = "HTTP " + code;
+        } catch (Throwable e) { }
+      }
+    });
+  }
+
+  // OkHttp: Call.execute(). 요청 정보는 Call 인터페이스의 공개 메서드로만 읽는다 (구현 클래스는 공개가 아닐 수 있다).
+  static Object okEnter(State s, Object self) {
+    Tx tx = s.tx;
+    if (tx == null || self == null) return null;
+    if (s.apiDepth > 0) { s.apiDepth++; return NESTED_API; }
+    String name = "?", target = "?";
+    try {
+      Object req = Class.forName("okhttp3.Call", false, self.getClass().getClassLoader()).getMethod("request").invoke(self);
+      Object u = call(req, "url");
+      Object path = call(u, "encodedPath"), host = call(u, "host"), scheme = call(u, "scheme");
+      name = call(req, "method") + " " + route(path == null ? "/" : String.valueOf(path));
+      target = hostOf(host == null ? null : String.valueOf(host), num(u, "port"), scheme == null ? null : String.valueOf(scheme));
+    } catch (Throwable e) { }
+    Step st = begin(s, tx, "api", name, target);
+    st.via = 1;
     s.apiDepth = 1;
     return st;
   }

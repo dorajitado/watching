@@ -14,9 +14,12 @@ module.exports = function createAdminRoutes(S) {
     if (!String(req.headers['content-type'] || '').startsWith('application/json') || (origin && origin !== `${SCHEME}://${req.headers.host}`)) {
       return sendJson(res, 403, { error: 'forbidden' });
     }
+    // 크기로 제한한다 (조각 수로 세면, 잘게 나뉘어 온 요청이 중간에 잘린다)
     const chunks = [];
-    req.on('data', (c) => chunks.length < 64 && chunks.push(c));
+    let size = 0;
+    req.on('data', (c) => { size += c.length; if (size <= 2e6) chunks.push(c); });
     req.on('end', () => (async () => {
+      if (size > 2e6) return sendJson(res, 413, { error: '요청이 너무 큽니다 (2MB 까지)' });
       let body = {};
       try {
         body = JSON.parse(Buffer.concat(chunks).toString() || '{}');

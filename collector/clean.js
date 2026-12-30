@@ -4,6 +4,10 @@
 const viaProxy = (req) => !!(req.headers['x-forwarded-for'] || req.headers.forwarded || req.headers['x-real-ip'] || req.headers.via);
 const isLocal = (req) => ['127.0.0.1', '::1', '::ffff:127.0.0.1'].includes(req.socket.remoteAddress) && !viaProxy(req);
 // 화면의 자바스크립트 객체에서 특별한 뜻을 갖는 이름(constructor, __proto__ …)은 대상 이름으로 받지 않는다
+// 브라우저가 웹페이지 대신 보낸 요청인지: 다른 사이트의 페이지가 이 PC 의 브라우저로 보낸 POST 에는 Origin 이 붙는다 (에이전트는 붙이지 않는다)
+const fromWebPage = (req) => !!req.headers.origin || (!!req.headers['sec-fetch-site'] && req.headers['sec-fetch-site'] !== 'none');
+// 키 없이 받아도 되는 요청: 이 PC 의 프로그램(에이전트)이 직접 보낸 것만
+const trustedLocal = (req) => isLocal(req) && !fromWebPage(req);
 const badName = (n) => typeof n !== 'string' || !n || n in Object.prototype;
 // 에이전트가 보낸 수치 묶음을 믿을 수 있는 모양으로 다듬는다: 글자가 올 자리(strKeys)가 아닌 곳의 글자는 숫자로 바꾸고, 바꿀 수 없으면 버린다.
 // (숫자 자리에 넣은 HTML 이 화면에 그대로 들어가지 않게 한다. soft 면 글자를 남기되 < > 를 지운다.)
@@ -71,4 +75,4 @@ function shapeProcs(msg) {
   return msg;
 }
 
-module.exports = { viaProxy, isLocal, badName, STR_KEYS, strict, NUM_KEYS, numKeys, oneLine, mailAddrs, cleanOrigins, cleanSteps, dec, num, cleanTx, shapeServer, shapeProcs };
+module.exports = { viaProxy, isLocal, fromWebPage, trustedLocal, badName, STR_KEYS, strict, NUM_KEYS, numKeys, oneLine, mailAddrs, cleanOrigins, cleanSteps, dec, num, cleanTx, shapeServer, shapeProcs };

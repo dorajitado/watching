@@ -140,6 +140,10 @@ module.exports = function createAuth(storage, opt = {}) {
       const u = find(dec(pathname.slice(11, -6)));
       if (!u) return [404, { error: '없는 계정입니다' }];
       if (u.role === 'admin') return [400, { error: '관리자는 항상 모든 대상을 봅니다' }];
+      if (!Array.isArray(body.scope)) return [400, { error: '볼 수 있는 대상(scope)은 목록으로 보내야 합니다. 모든 대상을 보게 하려면 빈 목록 [] 을 보내세요' }];
+      const wrong = body.scope.filter((x) => !cleanScope([x]).length);
+      if (wrong.length) return [400, { error: `알 수 없는 대상 표기입니다: ${wrong.slice(0, 3).map((x) => String(x).slice(0, 40)).join(', ')} — "server:이름", "app:이름", "project:이름" 처럼 적습니다 (종류: server · app · db · net · web · url · game · project)` }];
+      if (body.scope.length > 200) return [400, { error: '대상은 200개까지 고를 수 있습니다' }];
       u.scope = cleanScope(body.scope);
       saveUsers();
       return [200, { user: pub(u) }];

@@ -149,3 +149,18 @@ test('로그인: 틀린 비밀번호는 거절하고, 로그아웃하면 세션�
   assert.equal((await c.get('/api/settings', v)).status, 401);
   assert.equal((await c.post('/api/auth/setup', { name: 'second-admin', password: 'x'.repeat(12) }, null)).status, 400, '계정이 있으면 처음 설정을 다시 할 수 없다');
 });
+
+test('잘못 적은 권한 범위는 저장하지 않는다 (조용히 버리면 전체 보기가 된다)', async () => {
+  const v = await c.user('viewer', ['server:sv-a']);
+  const set = (scope) => c.post(`/api/users/${v.name}/scope`, { scope });
+  for (const bad of [['sever:sv-a'], ['server:sv-a', 'nope'], 'server:sv-a', null, [''], [5]]) {
+    const r = await set(bad);
+    assert.equal(r.status, 400, JSON.stringify(bad) + ' → ' + r.text);
+  }
+  assert.deepEqual((await c.snapshot(v)).targets.map((t) => t.name), ['sv-a'], '범위가 그대로여야 한다');
+  // 맞게 적은 것과, 일부러 비운 것(전체 보기)은 저장된다
+  assert.equal((await set(['app:app-a'])).status, 200);
+  assert.deepEqual((await c.snapshot(v)).targets.map((t) => t.name), ['app-a']);
+  assert.equal((await set([])).status, 200);
+  assert.ok((await c.snapshot(v)).targets.length > 1);
+});
