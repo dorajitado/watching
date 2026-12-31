@@ -17,13 +17,13 @@
       <form id="aiSet" class="panel" autocomplete="off" style="margin-top:10px"><h2>1. 쓸 LLM</h2>
         <div class="aipick" role="radiogroup" aria-label="쓸 LLM">${NAMES.map(([id, t, by]) => `<label><input type="radio" name="provider" value="${id}"${pick === id ? ' checked' : ''}><b>${t}</b><span class="note">${by}</span></label>`).join('')}</div>
         ${!pick ? '' : `<div class="note" style="margin:10px 0">${local
-    ? '질문과 조회한 내용은 아래에 적은 주소로만 보내집니다. 모니터링하는 서버에 부담을 주지 않게 <b>다른 PC 나 서버</b>에서 돌리세요. 조회를 여러 번 정확히 골라야 하므로 도구 호출(tool calling)을 지원하는 27B 급 이상의 모델과 그래픽 메모리 24GB 이상을 권합니다. 더 작은 모델은 엉뚱한 답을 하기 쉽습니다.'
+    ? '질문과 조회한 내용은 아래에 적은 주소로만 보내집니다. 모니터링하는 서버에 부담을 주지 않게 <b>다른 PC 나 서버</b>에서 돌리세요. 조회를 여러 번 정확히 골라야 하므로 도구 호출(tool calling)을 지원하는 27B 급 이상의 모델을 권합니다. 그래픽 메모리가 모델보다 작으면 돌아가기는 해도 느립니다. 작은 모델은 겉으로 보이는 문제까지만 찾고 근본 원인은 놓치기 쉽습니다.'
     : '<b>질문과 조회한 내용(로그 · 에러 · SQL · 대상 이름)이 이 회사로 보내집니다.</b> 비밀번호 · 토큰 · 이메일 · 전화번호 · 카드번호 · SQL 에 적힌 값은 가리고 보내지만, 로그에 적힌 사람 이름이나 주소처럼 모양이 정해지지 않은 것은 가리지 못합니다. 사용료는 이 회사의 요금을 따릅니다.'}</div>
         ${local ? f('실행 프로그램', `<select class="inp" name="kind"><option value="ollama"${s.kind === 'ollama' ? ' selected' : ''}>Ollama</option><option value="openai"${s.kind === 'openai' ? ' selected' : ''}>OpenAI 와 같은 방식 (vLLM · LM Studio · llama.cpp 등)</option></select>`) : ''}
         ${f('주소', `<input class="inp" name="url" type="text" value="${esc(s.url)}" placeholder="${esc(ph)}" spellcheck="false">`, local ? '수집 서버에서 이 주소로 연결합니다' : '비워 두면 공식 주소를 씁니다. 사내 중계 서버를 거칠 때만 적습니다')}
         ${f('API 키', `<input class="inp" name="key" type="password" autocomplete="new-password" placeholder="${s.hasKey ? '저장되어 있습니다. 바꿀 때만 넣으세요' : local ? '필요할 때만 넣으세요' : ''}">`, s.hasKey ? '저장한 키는 다시 보여 주지 않습니다. 주소를 바꾸면 키도 다시 넣어야 합니다' : '')}
         ${f('모델', `<input class="inp" name="model" type="text" list="aiModels" value="${esc(s.model)}" spellcheck="false"><datalist id="aiModels">${(models[pick] || []).map((m) => `<option value="${esc(m)}">`).join('')}</datalist> <button class="btn" type="button" data-aiset="models"${busy ? ' disabled' : ''}>${busy === 'models' ? '불러오는 중' : '목록 불러오기'}</button>`, models[pick] ? `${models[pick].length}개를 불러왔습니다. 칸을 누르면 목록이 나옵니다` : '')}
-        ${local && s.kind === 'ollama' ? f('한 번에 읽는 길이', `<input class="inp" name="ctx" type="number" min="8192" max="1048576" step="1024" value="${s.ctx}"> 토큰`, '길수록 더 많이 조사하지만 그래픽 메모리를 더 씁니다') : local ? f('한 번에 읽는 길이', `<input class="inp" name="ctx" type="number" min="8192" max="1048576" step="1024" value="${s.ctx}"> 토큰`, '실행 프로그램에 정해 둔 길이와 같게 적습니다') : ''}
+        ${local && s.kind === 'ollama' ? f('한 번에 읽는 길이', `<input class="inp" name="ctx" type="number" min="16384" max="1048576" step="1024" value="${s.ctx}"> 토큰`, '길수록 더 많이 조사하지만 그래픽 메모리를 더 쓰고 느려집니다') + f('생각하는 정도', `<select class="inp" name="think">${[['', '모델의 기본값'], ['off', '끄기'], ['low', '짧게'], ['medium', '보통'], ['high', '깊게']].map(([v, t]) => `<option value="${v}"${s.think === v ? ' selected' : ''}>${t}</option>`).join('')}</select>`, '짧을수록 빨리 답합니다. 끄면 조회를 하지 않고 답하는 모델도 있습니다') : local ? f('한 번에 읽는 길이', `<input class="inp" name="ctx" type="number" min="16384" max="1048576" step="1024" value="${s.ctx}"> 토큰`, '실행 프로그램에 정해 둔 길이와 같게 적습니다') : ''}
         <h2 style="margin-top:18px">2. 한도</h2>
         ${f('질문 하나의 조회', `<input class="inp" name="steps" type="number" min="3" max="30" value="${c.steps}"> 번까지`, '넘으면 그때까지 확인한 것으로 답합니다')}
         ${f('하루 질문', `<input class="inp" name="dayQ" type="number" min="0" max="10000" value="${c.dayQ}"> 번까지`, '모든 사람을 합친 수입니다. 0 이면 한도가 없습니다')}
@@ -37,12 +37,12 @@
   function read() {
     const f = $('aiSet').elements, g = (k) => (f[k] ? f[k].value.trim() : undefined);
     if (!pick || !f.model) return { provider: pick, set: {} };
-    return { on: f.on.checked, provider: pick, who: g('who'), steps: g('steps'), dayQ: g('dayQ'), dayTok: g('dayTok'), set: { model: g('model'), url: g('url'), key: g('key'), kind: g('kind'), ctx: g('ctx') } };
+    return { on: f.on.checked, provider: pick, who: g('who'), steps: g('steps'), dayQ: g('dayQ'), dayTok: g('dayTok'), set: { model: g('model'), url: g('url'), key: g('key'), kind: g('kind'), ctx: g('ctx'), think: g('think') } };
   }
   function keep(b) {
     if (!b.set || b.set.model === undefined) return;
     const s = c.sets[pick];
-    Object.assign(s, { model: b.set.model, url: b.set.url, ...(b.set.kind ? { kind: b.set.kind } : {}), ...(b.set.ctx ? { ctx: Number(b.set.ctx) } : {}) });
+    Object.assign(s, { model: b.set.model, url: b.set.url, ...(b.set.kind ? { kind: b.set.kind } : {}), ...(b.set.think !== undefined ? { think: b.set.think } : {}), ...(b.set.ctx ? { ctx: Number(b.set.ctx) } : {}) });
     draft = { key: b.set.key, on: b.on, who: b.who, steps: b.steps, dayQ: b.dayQ, dayTok: b.dayTok };
   }
   let draft = null;

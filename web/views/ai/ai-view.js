@@ -60,7 +60,7 @@
     return `<div class="aiq">${t.about ? `<div class="note">${esc(label(t.about))}</div>` : ''}${esc(t.q)}</div>
       ${t.steps.length ? `<details class="aist" data-turn="${i}"${fold ? ' open' : ''}><summary>${run ? '조사하고 있습니다' : `조사한 것 ${t.steps.length}가지`}</summary><ol>${steps}</ol></details>` : ''}
       ${run ? `<div class="aiwait"><i></i>${t.steps.length ? '확인한 내용을 살펴보고 있습니다' : '무엇을 볼지 정하고 있습니다'}</div>` : ''}
-      ${t.state === 'done' ? `<div class="aia">${md(t.answer, refs)}</div>${t.cut ? '<div class="note">답이 길어 뒷부분이 잘렸습니다</div>' : ''}` : ''}
+      ${t.state === 'done' ? `<div class="aia">${md(t.answer, refs)}</div>${t.odd ? `<div class="note">▲ 조회한 내용에 그대로 없는 숫자입니다: <b>${t.odd.map(esc).join(', ')}</b>. AI 가 계산했거나 잘못 옮긴 것일 수 있으니 근거 화면에서 확인하세요.</div>` : ''}${t.cut ? '<div class="note">답이 길어 뒷부분이 잘렸습니다</div>' : ''}` : ''}
       ${t.state === 'stop' ? '<div class="note">멈췄습니다</div>' : t.state === 'error' ? `<div class="aierr"><span class="st critical">✕ ${esc(t.error)}</span>${t.detail ? `<div class="note mono">${esc(t.detail)}</div>` : ''}</div>` : ''}
       ${!run && t.ms ? `<div class="note aifoot">${fmtMs(Math.max(1000, Math.round(t.ms / 1000) * 1000))}${use ? ` · 토큰 ${use.toLocaleString()}` : ''}</div>` : ''}`;
   }

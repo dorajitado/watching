@@ -154,7 +154,7 @@ function create(conf) {
       return async ({ results, final, signal }) => {
         for (const r of results || []) messages.push({ role: 'tool', tool_name: r.name, content: r.text });
         if (final) messages.push({ role: 'user', content: LAST });
-        const j = await call('POST', `${base}/api/chat`, bearer, { model: conf.model, messages, stream: false, options: { num_ctx: conf.ctx }, ...(final ? {} : { tools: tools.map((t) => ({ type: 'function', function: t })) }) }, opt(signal));
+        const j = await call('POST', `${base}/api/chat`, bearer, { model: conf.model, messages, stream: false, options: { num_ctx: conf.ctx }, ...(conf.think ? { think: conf.think === 'off' ? false : conf.think } : {}), ...(final ? {} : { tools: tools.map((t) => ({ type: 'function', function: t })) }) }, opt(signal));
         const m = j.message || {};
         messages.push({ ...m, role: 'assistant', content: m.content || '' });
         return { text: m.content || '', cut: j.done_reason === 'length', calls: (m.tool_calls || []).map((x) => ({ id: x.id, name: x.function && x.function.name, ...argsOf(x.function && x.function.arguments) })), use: { in: num(j.prompt_eval_count), out: num(j.eval_count) } };
