@@ -6,6 +6,13 @@
     "text": "윈도우 서버에 도우미(windows_exporter)를 설치합니다. 설치 파일은 github.com/prometheus-community/windows_exporter 의 Releases 에 있습니다",
     "code": "msiexec /i <받은 파일>.msi ENABLED_COLLECTORS=iis"
   },
+  "logs": {
+    "files": ["C:/inetpub/logs/LogFiles/W3SVC1/*.log"],
+    "format": {
+      "text": "IIS 로그에는 걸린 시간(time-taken)이 이미 있습니다. 로그 파일 맨 위의 #Fields: 줄을 '형식 확인'에 그대로 붙여 넣으세요. 아래는 처음 설정의 모양입니다.",
+      "code": "#Fields: date time s-ip cs-method cs-uri-stem cs-uri-query s-port cs-username c-ip cs(User-Agent) cs(Referer) sc-status sc-substatus sc-win32-status time-taken"
+    }
+  },
   "limit": "에러 비율은 500 만 셉니다. 윈도우 로그인을 쓰는 사이트는 정상일 때도 401 이 계속 나기 때문입니다.",
   "values": {
     "conn":   { "metric": "windows_iis_current_connections" },

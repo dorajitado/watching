@@ -1,5 +1,6 @@
 // 로그 한 줄에서 "항목=값"을 꺼낸다: JSON 로그 · key=value · 웹 서버 접속 기록(nginx · Apache). 저장할 때가 아니라 찾을 때 읽으므로 설정이 필요 없다.
-const ACCESS = /^(\S+) \S+ (\S+) \[[^\]]+\] "([A-Z]+) (\S+)[^"]*" (\d{3}) (\d+|-)(?: "([^"]*)" "([^"]*)")?/;
+// 맨 앞에 사이트 이름:포트 가 붙은 것, 깨진 요청("-")이 적힌 것도 읽는다
+const ACCESS = /^(?:\S+:\d+ )?(\S+) \S+ (\S+) \[[^\]]+\] "(?:([A-Z]+) (\S+)[^"]*|[^"]*)" (\d{3}) (\d+|-)(?: "([^"]*)" "([^"]*)")?/;
 const KV = /(?:^|[\s,;([{])([A-Za-z_][\w.\-]{0,39})=("(?:[^"\\]|\\.)*"|'[^']*'|[^\s,;)\]}]+)/g;
 const val = (v) => { const s = String(v); return /^-?\d{1,15}(\.\d+)?$/.test(s) ? Number(s) : s.slice(0, 300); };
 
@@ -7,7 +8,7 @@ function fieldsOf(msg) {
   const out = {}; let n = 0;
   const put = (k, v) => { if (n < 40 && !Object.hasOwn(out, k)) { Object.defineProperty(out, k, { value: v, enumerable: true, configurable: true, writable: true }); n++; } };
   const line = String(msg), a = ACCESS.exec(line);
-  if (a) { put('ip', a[1]); if (a[2] !== '-') put('user', a[2]); put('method', a[3]); put('path', a[4].split('?')[0]); put('status', Number(a[5])); if (a[6] !== '-') put('bytes', Number(a[6])); if (a[7] && a[7] !== '-') put('referer', a[7]); if (a[8] && a[8] !== '-') put('agent', a[8]); }
+  if (a) { put('ip', a[1]); if (a[2] !== '-') put('user', a[2]); if (a[3]) { put('method', a[3]); put('path', a[4].split('?')[0]); } else put('path', ''); put('status', Number(a[5])); if (a[6] !== '-') put('bytes', Number(a[6])); if (a[7] && a[7] !== '-') put('referer', a[7]); if (a[8] && a[8] !== '-') put('agent', a[8]); }
   const i = line.indexOf('{'), j = line.lastIndexOf('}');
   if (i >= 0 && j > i) {
     try {
@@ -35,11 +36,11 @@ function term(word) {
   if (/[<>]/.test(m[3]) && !(v !== '' && isFinite(Number(v)))) return null;
   return { not: !!m[1], key: m[2], op: m[3] === '=' ? ':' : m[3], v };
 }
-function match(msg, t) {
-  const got = pick(fieldsOf(msg), t.key);
+function match(msg, t, f = fieldsOf(msg)) {
+  const got = pick(f, t.key);
   if (got == null) return false;
   if (t.op === ':') { const a = String(got).toLowerCase(), b = t.v.toLowerCase(); return b.endsWith('*') ? a.startsWith(b.slice(0, -1)) : a === b; }
   const x = typeof got === 'number' ? got : parseFloat(got), y = Number(t.v);
   return isFinite(x) && (t.op === '>=' ? x >= y : t.op === '<=' ? x <= y : t.op === '>' ? x > y : x < y);
 }
-module.exports = { fieldsOf, pick, term, match };
+module.exports = { val, fieldsOf, pick, term, match };

@@ -15,6 +15,11 @@ const LEVELS = ['warning', 'serious', 'critical'];
 function check(t) {
   if (!obj(t) || typeof t.name !== 'string' || !t.name) return 'name(제품 이름)이 없습니다';
   if (t.cat != null && !CATS.includes(t.cat)) return `cat 은 ${CATS.join(' · ')} 중 하나입니다`;
+  // logs: 로그를 잇는 화면에 보여 줄 안내 { files: 흔한 파일 자리, format: { text, code }, trace: { text, code } }
+  if (t.logs != null) {
+    const tip = (x) => x == null || (obj(x) && typeof x.text === 'string' && typeof x.code === 'string');
+    if (!obj(t.logs) || !(t.logs.files == null || (Array.isArray(t.logs.files) && t.logs.files.every((f) => typeof f === 'string'))) || !tip(t.logs.format) || !tip(t.logs.trace)) return 'logs 는 files(글자 목록) · format · trace({ text, code })로 적습니다';
+  }
   if (t.guide || t.pick) return '';
   if (!READ[t.read]) return `read 는 ${Object.keys(READ).join(' · ')} 중 하나입니다`;
   if (typeof t.path !== 'string' || t.path[0] !== '/') return 'path 는 /metrics 처럼 / 로 시작합니다';

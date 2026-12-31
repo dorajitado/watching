@@ -221,6 +221,7 @@ module.exports = function createAdminRoutes(S) {
       }
       // 미들웨어: 연결 확인(저장하지 않음) · 추가 · 고치기
       if (url.pathname === '/api/mw-test' && req.method === 'POST') return sendJson(res, 200, await S.mwmon.test(body));
+      if (url.pathname === '/api/log-format-test' && req.method === 'POST') { const l = logs.cleanLink(body); return sendJson(res, 200, l.error ? { ok: false, error: l.error } : logs.tryFormat(l)); }
       if (url.pathname === '/api/mw' && req.method === 'POST') { const r = S.mwmon.put(body); return sendJson(res, r.error ? 400 : 200, r); }
       if (url.pathname === '/api/watches' && req.method === 'POST') {
         const server = String(body.server || '').slice(0, 80);

@@ -11,7 +11,7 @@ let now = real();
 const db = new DatabaseSync(':memory:');
 const log = [], state = new Map(), firing = new Map();
 const S = {
-  storage: { db, getSetting: () => null, setSetting() {} }, targets: new Map(), touch() {}, broadcast() {}, ops: { usage() {} }, DATA_DIR: path.join(os.tmpdir(), 'watching-none'),
+  storage: { db, getSetting: () => null, setSetting() {} }, targets: new Map(), touch() {}, broadcast() {}, ops: { usage() {} }, logs: { startLinks() {}, setLinks() {} }, DATA_DIR: path.join(os.tmpdir(), 'watching-none'),
   alertState: state, firing,
   setAlert(key, on, level, title, detail, target) { if (on === (state.get(key) || false)) return; state.set(key, on); if (on) firing.set(key, {}); else firing.delete(key); log.push({ name: target.name, on, level, title, detail }); },
 };

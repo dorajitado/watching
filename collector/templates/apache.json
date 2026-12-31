@@ -6,6 +6,17 @@
     "text": "Apache 설정에 상태 페이지를 켭니다 (mod_status). IP 를 넣었는데도 막혔다고 나오면 이 웹서버의 접속 로그 맨 앞에 찍힌 IP 를 넣으세요 (도커로 띄웠으면 도커 네트워크의 주소로 찍힙니다)",
     "code": "<Location \"/server-status\">\n  SetHandler server-status\n  Require local\n  Require ip <수집 서버 IP>\n</Location>"
   },
+  "logs": {
+    "files": ["/var/log/apache2/access.log", "/var/log/apache2/error.log"],
+    "format": {
+      "text": "Apache 의 기본 로그에는 걸린 시간이 없습니다. 형식을 하나 만들고 CustomLog 에 그 이름을 적은 뒤 다시 읽게 합니다. 그다음 위 목록의 '형식 확인'에 LogFormat 줄을 붙여 넣습니다. (RHEL 계열은 로그가 /var/log/httpd 에 있습니다)",
+      "code": "LogFormat \"%h %l %u %t \\\"%r\\\" %>s %b \\\"%{Referer}i\\\" \\\"%{User-Agent}i\\\" %D\" watching\nCustomLog /var/log/apache2/access.log watching"
+    },
+    "trace": {
+      "text": "그대로 두면 주소와 시각이 비슷한 요청을 찾아 보여 줍니다. 아래처럼 하면 요청마다 번호가 붙어 정확히 그 요청이 열립니다. mod_rewrite · mod_headers · mod_unique_id 가 켜져 있어야 하고, 앱으로 넘기는 VirtualHost 안에 넣습니다. 이미 번호를 달고 온 요청은 그 번호를 그대로 씁니다.",
+      "code": "RewriteEngine On\nRewriteCond %{HTTP:traceparent} ^$\nRewriteCond expr \"md5(reqenv('UNIQUE_ID')) =~ /^((.{16}).*)$/\"\nRewriteRule ^ - [E=WT:00-%1-%2-01]\nRequestHeader set traceparent %{WT}e env=WT\nLogFormat \"%h %l %u %t \\\"%r\\\" %>s %b \\\"%{Referer}i\\\" \\\"%{User-Agent}i\\\" %D %{traceparent}i\" watching"
+    }
+  },
   "values": {
     "busy":    { "metric": "BusyWorkers" },
     "idle":    { "metric": "IdleWorkers" },

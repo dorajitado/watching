@@ -1,11 +1,11 @@
-// 서버와 애플리케이션의 "로그" 화면, 로그 패턴 알림, 요청 상세의 "이 요청이 남긴 로그".
+// 서버 · 애플리케이션 · 미들웨어의 "로그" 화면, 로그 패턴 알림, 요청 상세의 "이 요청이 남긴 로그".
 (() => {
   const LV = { error: ['critical', '에러'], warn: ['warning', '경고'], info: ['', '정보'], debug: ['', '디버그'] };
   const LVC = () => ({ error: C.crit, warn: C.warn, info: C.blue, debug: C.axis });
   const st = { q: '', lv: '', src: '', rows: [], data: null, key: '', open: new Set(), paused: false, rules: [], scope: '', around: null, by: '', stat: null };
   const box = () => document.querySelector(`section[data-page="${cur.kind}-logs"] .logsBox`);
   const admin = () => typeof ME !== 'undefined' && ME && ME.role === 'admin';
-  const here = () => (cur.kind === 'app' || cur.kind === 'server') && showing(`${cur.kind}-logs`);
+  const here = () => ['app', 'server', 'mw'].includes(cur.kind) && showing(`${cur.kind}-logs`);
 
   function skeleton(el) {
     el.innerHTML =
@@ -80,6 +80,7 @@
         <div class="lgTop">${s.top.map(([v, c]) => `<button type="button" data-term="${esc(`${s.by}:${quote(v)}`)}"><span class="mono">${esc(String(v))}</span><i><b style="width:${Math.max(1, (c / top) * 100)}%"></b></i><span class="n">${c.toLocaleString()}</span><span class="note">${((c / s.has) * 100).toFixed(c / s.has < 0.1 ? 1 : 0)}%</span></button>`).join('')}</div>`);
     if (el.dataset.html !== html) { el.dataset.html = html; el.innerHTML = html; }
   }
+  window.keepLogs = (k) => { st.keep = k; st.key = ''; }; // 다른 화면에서 조건을 정해 열 때
   async function more() {
     const last = st.rows.at(-1);
     if (!last) return;
@@ -121,7 +122,7 @@
       `<span class="note mono">${fmtStamp(r.t)}</span>` +
       `<span class="st ${cls}">${label}</span>` +
       `<span class="mono" style="${open ? 'white-space:pre-wrap;word-break:break-all' : 'overflow:hidden;text-overflow:ellipsis;white-space:nowrap'}">${open ? hl(r.msg) : brief(r.msg.split("\n")[0])}${!open && r.msg.includes("\n") ? ` <span class="note">+${r.msg.split("\n").length - 1}줄</span>` : ""}${open && r.src ? `<div class="note" style="margin-top:4px">파일: ${esc(r.src)}</div>` : ''}</span>` +
-      `<span>${withTx && st.scope ? `<button class="chip" data-lgo="${r.kind}/${esc(r.name)}" title="이 대상의 로그로 갑니다">${esc(nameOf({ kind: r.kind, name: r.name }))}</button> ` : ''}${withTx && r.tx ? `<button class="chip" data-tx="${r.tx}" title="이 줄을 남긴 요청의 처리 과정을 엽니다">이 줄을 남긴 요청 →</button>` : ''}</span></div>` +
+      `<span>${withTx && st.scope ? `<button class="chip" data-lgo="${r.kind}/${esc(r.name)}" title="이 대상의 로그로 갑니다">${esc(nameOf({ kind: r.kind, name: r.name }))}</button> ` : ''}${withTx && r.tx ? `<button class="chip" data-tx="${r.tx}" title="이 줄을 남긴 요청의 처리 과정을 엽니다">이 줄을 남긴 요청 →</button>` : withTx && r.web && r.f.path ? `<button class="chip" data-findtx="${r.id}" title="이 요청을 처리한 애플리케이션의 기록을 찾아 엽니다">앱에서 보기 →</button>` : ''}</span></div>` +
       (open && withTx ? `<div class="lgOpen">${Object.keys(r.f || {}).length ? `<dl class="kv">${Object.entries(r.f).map(([k, v]) => `<dt>${esc(k)}</dt><dd><button class="lnk mono" data-term="${esc(`${k}:${quote(v)}`)}" title="이 값이 든 줄만 봅니다">${esc(String(v))}</button></dd>`).join('')}</dl>` : ''}<div class="quick"><button class="chip" data-around="${r.id}">앞뒤 줄 보기</button><button class="chip" data-copyline="${r.id}">이 줄 복사</button>${r.src ? `<span class="note mono">${esc(r.src)}</span>` : ''}</div></div>` : '');
   };
 
@@ -136,7 +137,11 @@
     const lead = el.querySelector('.lgLead');
     let tone = '';
     if (!d.total && !filtered) {
-      lead.innerHTML = cur.kind === 'app'
+      lead.innerHTML = cur.kind === 'mw'
+        ? d.linked ? `<b>${span} 동안 들어온 로그가 없습니다.</b> 이어 둔 파일에 새 줄이 붙으면 나타납니다.`
+          : d.hidden ? '<b>이 로그를 보낸 서버를 볼 권한이 없습니다.</b> 관리자에게 물어보세요.'
+            : `<b>아직 이어 둔 로그 파일이 없습니다.</b> 이 프로그램이 남기는 로그를 이으면 여기서 바로 찾아볼 수 있습니다. ${admin() ? '<button class="btn" type="button" data-mwlink>로그 잇기</button>' : '관리자가 "연결 설정"에서 이을 수 있습니다.'}`
+        : cur.kind === 'app'
         ? `<b>${span} 동안 들어온 로그가 없습니다.</b> 애플리케이션이 화면(콘솔)에 찍는 줄은 Java · Node.js · Python 모두 저절로 들어옵니다. <b>파일에만 남기는 로그</b>는 그 서버에 설치한 서버 에이전트가 읽게 하세요 — <span class="mono">watching.conf</span> 에 <span class="mono">"logs": ["/app/logs/*.log"]</span> 를 넣으면 서버의 "로그" 메뉴에 나옵니다.`
         : `<b>${span} 동안 들어온 로그가 없습니다.</b> 이 서버에서 어떤 파일을 읽을지 정해 주세요 — 에이전트 폴더의 <span class="mono">watching.conf</span> 에 <span class="mono">"logs": ["/var/log/nginx/error.log", "/app/logs/*.log"]</span> 를 넣고 에이전트를 다시 시작하면, 그때부터 새로 붙는 줄이 들어옵니다.`;
     } else {
@@ -188,25 +193,26 @@
     renderRules();
   }
 
+  const EVERY = { app: '모든 애플리케이션', server: '모든 서버', mw: '모든 미들웨어' };
   const LEVEL_NAME = { warning: '주의', serious: '경고', critical: '심각' };
   function renderRules() {
     const el = box();
     if (!el || !el.firstChild) return;
-    const mine = st.rules.filter((r) => (!r.kind || r.kind === cur.kind) && (!r.target || r.target === cur.name));
+    const mine = st.rules.filter((r) => (r.kind ? r.kind === cur.kind : cur.kind !== 'mw') && (!r.target || r.target === cur.name));
     const list = st.noRules ? '<div class="note">일부 대상만 볼 수 있는 계정에서는 로그 알림 목록을 볼 수 없습니다. 관리자에게 물어보세요.</div>' : mine.length
       ? '<table class="rules"><thead><tr><th>이름</th><th>찾는 말</th><th>범위</th><th>등급</th><th>지금</th><th></th></tr></thead><tbody>' +
         mine.map((r) => {
           const f = r.firing.find((x) => x.kind === cur.kind && x.name === cur.name);
-          return `<tr><td>${esc(r.name)}</td><td class="mono">${esc(r.pattern)}${r.regex ? ' <span class="note">정규식</span>' : ''}</td><td>${r.target ? '이 대상만' : r.kind ? (r.kind === 'app' ? '모든 애플리케이션' : '모든 서버') : '모든 대상'}</td><td>${LEVEL_NAME[r.level]}</td>` +
+          return `<tr><td>${esc(r.name)}</td><td class="mono">${esc(r.pattern)}${r.regex ? ' <span class="note">정규식</span>' : ''}</td><td>${r.target ? '이 대상만' : r.kind ? EVERY[r.kind] : '모든 대상'}</td><td>${LEVEL_NAME[r.level]}</td>` +
             `<td>${f ? `<span class="st critical">✕ 발생 중</span> <span class="note">${f.n}줄</span>` : '<span class="st ok">✓ 조용함</span>'}</td><td>${admin() ? `<button class="chip" data-del="${r.id}">지우기</button>` : ''}</td></tr>`;
         }).join('') + '</tbody></table>'
       : '<div class="note">아직 정한 것이 없습니다. 예: <span class="mono">OutOfMemory</span>, <span class="mono">Connection refused</span>, <span class="mono">결제 실패</span></div>';
     const form = admin()
       ? '<div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-top:10px">' +
-        `<input class="inp lgRP" placeholder="찾을 말 (대소문자 구분 없음)" style="flex:1;min-width:200px" value="${esc(st.q.replace(/"/g, ''))}">` +
+        `<input class="inp lgRP" placeholder="찾을 말 (대소문자 구분 없음)" style="flex:1;min-width:200px" value="${esc((st.q.match(/\S*"[^"]+"|\S+/g) || []).filter((w) => !/^-|^[A-Za-z_][\w.\-]*(?:[<>]=?|[:=])/.test(w)).join(' ').replace(/"/g, ''))}">` +
         '<label class="note" title="정규식으로 찾습니다. 모르면 끄세요."><input type="checkbox" class="lgRR"> 정규식</label>' +
         '<select class="inp lgRL"><option value="warning">주의</option><option value="serious" selected>경고</option><option value="critical">심각</option></select>' +
-        `<select class="inp lgRS"><option value="one">${esc(cur.name)} 에서만</option><option value="kind">${cur.kind === 'app' ? '모든 애플리케이션' : '모든 서버'}에서</option></select>` +
+        `<select class="inp lgRS"><option value="one">${esc(cur.name)} 에서만</option><option value="kind">${EVERY[cur.kind]}에서</option></select>` +
         '<button class="chip lgRAdd">알림 추가</button><span class="note lgRMsg"></span></div>'
       : '<div class="note" style="margin-top:8px">보기 전용 계정은 추가하거나 지울 수 없습니다.</div>';
     const holder = el.querySelector('.lgRules');
@@ -231,6 +237,9 @@
       return openDrawer([[x.id, x.end, x.elapsed, x.error ? 1 : 0, x.service, x.sqlTime, x.apiTime]], '이 로그를 남긴 요청');
     }
     if (!here() || !e.target.closest('.logsBox')) return;
+    if (e.target.closest('[data-mwlink]')) return window.openMwLink();
+    const ftx = e.target.closest('button[data-findtx]');
+    if (ftx) return window.openLogTx(ftx.dataset.findtx);
     const lv = e.target.closest('button[data-lv]');
     if (lv) { st.lv = lv.dataset.lv; return load(true); }
     if (e.target.closest('.lgPause')) { st.paused = !st.paused; if (!st.paused) return load(true); return render(); }

@@ -12,7 +12,7 @@ test('보관 기간을 늘리면 그만큼 남기고, 줄이면 그만큼 지운
   try {
     const db = new DatabaseSync(':memory:');
     const storage = { db, keepMs: 30 * DAY, getSetting: () => null, setSetting: nop, purgeOld: (t, cols, tCol, cut) => db.prepare(`DELETE FROM ${t} WHERE ${tCol} < ?`).run(cut) };
-    const S = { storage, targets: new Map(), touch: nop, broadcast: nop, setAlert: nop, held: nop, pushEvent: nop, checkCustom: nop, alertState: new Map(), firing: new Map(), ops: { usage: nop }, DATA_DIR: path.join(os.tmpdir(), 'watching-none') };
+    const S = { storage, targets: new Map(), touch: nop, broadcast: nop, setAlert: nop, held: nop, pushEvent: nop, checkCustom: nop, alertState: new Map(), firing: new Map(), ops: { usage: nop }, logs: { startLinks: nop }, DATA_DIR: path.join(os.tmpdir(), 'watching-none') };
     const dbmon = require('../../collector/monitor/dbmon')(S);
     require('../../collector/monitor/mwmon')(S);
     for (const d of [0.5, 2, 5, 20, 40]) {

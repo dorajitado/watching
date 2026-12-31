@@ -119,6 +119,7 @@ require('./monitor/urlmon')(S);
 require('./ops/upkeep')(S);
 S.checkup = require('./report/checkup')(S);
 require('./monitor/mwmon')(S);
+require('./monitor/mwlogs')(S);
 require('./monitor/jobmon')(S);
 require('./app/control')(S);
 
@@ -140,6 +141,7 @@ S.removeTarget = function removeTarget(kind, name) {
   if (kind === 'db') dbmon.drop(name);
   if (kind === 'net') netmon.drop(name);
   if (kind === 'mw') S.removeMw(name);
+  S.logs.forget();
   if (kind === 'job') S.jobmon.drop(name);
   for (const [k, f] of firing) if (f && f.target && f.target.kind === kind && f.target.name === name) { firing.delete(k); alertState.delete(k); }
   for (const k of [...heldSince.keys()]) if (String(k).includes(key)) heldSince.delete(k);

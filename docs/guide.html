@@ -180,6 +180,7 @@ cd watching</pre></li>
   <tr><td>도우미 설치 필요</td><td>상태를 바꿔 주는 작은 프로그램(exporter)을 하나 띄웁니다</td><td>IIS · Kafka · Redis · Elasticsearch · MongoDB · Docker</td></tr>
   <tr><td>지금도 됩니다</td><td>Java 에이전트를 붙이면 “애플리케이션”으로 나옵니다</td><td>Tomcat</td></tr>
 </table>
+<p>웹서버가 남기는 로그 파일을 <b>연결 설정 → 로그</b>에서 이으면, 실패한 요청 수와 에러가 많은 주소가 한눈에 보기에 나오고, 그 요청을 처리한 애플리케이션의 기록으로 넘어갈 수 있습니다. 로그 파일은 그 서버의 서버 에이전트가 읽어 보냅니다.</p>
 <p>목록에 없는 프로그램은 <b>“직접 입력”</b>을 고릅니다. Prometheus 형식의 주소(<code>/metrics</code>)를 넣으면 찾은 지표가 나오고, 그중 볼 것을 8개까지 고릅니다.</p>
 <table>
   <tr><th style="width:20%">메뉴</th><th>볼 수 있는 것</th></tr>
