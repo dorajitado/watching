@@ -91,4 +91,4 @@ function buildMail(events, opt = {}) {
   return { subject, text, html };
 }
 
-module.exports = { buildMail };
+module.exports = { buildMail, LEVEL, KIND };

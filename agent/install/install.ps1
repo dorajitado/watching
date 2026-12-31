@@ -122,9 +122,10 @@ conf.collector = e.W_URL;
 conf.key = e.W_KEY;
 if (e.W_NAME_SET === "1" || typeof conf.name !== "string" || !conf.name) conf.name = e.W_NAME;
 if (e.W_AUTO_SET === "1" || typeof conf.autoUpdate !== "boolean") conf.autoUpdate = e.W_AUTO === "true";
+if (/^[A-Za-z0-9+\/=]{40,}$/.test(e.W_UPDATE_KEY || "")) conf.updateKey = e.W_UPDATE_KEY;
 const listKey = { db: "dbs", snmp: "snmp" }[e.W_ROLE], nameOf = (v) => String(v).split("=")[0].trim();
 if (listKey) {
-  delete conf.autoUpdate; delete conf.name;
+  delete conf.autoUpdate; delete conf.name; delete conf.updateKey;
   const list = Array.isArray(conf[listKey]) ? conf[listKey] : [];
   for (const one of (e.W_LIST || "").split("\n").map((v) => v.trim()).filter(Boolean)) {
     if (one.indexOf("=") < 1) { console.log(JSON.stringify({ error: "Expected name=address: " + one.replace(/:[^:@/]*@/, ":***@") })); process.exit(0); }
@@ -135,7 +136,7 @@ if (listKey) {
   conf[listKey] = list;
 }
 fs.writeFileSync(f, JSON.stringify(conf, null, 2) + "\n");
-const kept = Object.keys(conf).filter((k) => ["collector", "key", "name", "autoUpdate", "dbs", "snmp"].indexOf(k) < 0);
+const kept = Object.keys(conf).filter((k) => ["collector", "key", "name", "autoUpdate", "updateKey", "updateAt", "dbs", "snmp"].indexOf(k) < 0);
 const ascii = (t) => t.replace(/[\u0080-\uffff]/g, (c) => "\\u" + ("000" + c.charCodeAt(0).toString(16)).slice(-4));
 console.log(ascii(JSON.stringify({ bad: bad, existed: !!old, kept: kept, name: listKey ? conf[listKey].map(nameOf).join(", ") : conf.name, autoUpdate: conf.autoUpdate })));
 '@
@@ -145,6 +146,7 @@ function Merge-Conf([string]$Node, [string]$File, [string]$Url, [string]$Key, [s
   $env:W_NAME_SET = if ($NameSet) { '1' } else { '0' }
   $env:W_AUTO = if ($Auto) { 'true' } else { 'false' }
   $env:W_AUTO_SET = if ($AutoSet) { '1' } else { '0' }
+  $env:W_UPDATE_KEY = '__UPDATE_KEY__' # public key that proves an auto-update really came from this collector
   $env:W_ROLE = $Role; $env:W_LIST = $List -join "`n"; $env:W_REMOVE = $Remove
   try {
     $out = $MergeConfJs | & $Node -
@@ -153,7 +155,7 @@ function Merge-Conf([string]$Node, [string]$File, [string]$Url, [string]$Key, [s
     if ($r.error) { throw $r.error }
     return $r
   } finally {
-    foreach ($n in 'W_FILE', 'W_URL', 'W_KEY', 'W_NAME', 'W_NAME_SET', 'W_AUTO', 'W_AUTO_SET', 'W_ROLE', 'W_LIST', 'W_REMOVE') { Remove-Item "Env:$n" -ErrorAction SilentlyContinue }
+    foreach ($n in 'W_FILE', 'W_URL', 'W_KEY', 'W_NAME', 'W_NAME_SET', 'W_AUTO', 'W_AUTO_SET', 'W_UPDATE_KEY', 'W_ROLE', 'W_LIST', 'W_REMOVE') { Remove-Item "Env:$n" -ErrorAction SilentlyContinue }
   }
 }
 

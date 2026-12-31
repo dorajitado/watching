@@ -1,0 +1,27 @@
+# 수집 서버 띄우기
+#   docker compose up -d --build                 띄우기 (새 버전으로 올릴 때도 같다)
+#   docker compose logs collector                처음 설정에 넣을 "설정 코드" 보기
+#   docker compose exec collector node collector/reset-password.js <이름>   잊은 비밀번호 재설정
+#   docker compose down                          내리기 (-v 를 붙이면 수집한 기록까지 모두 지워진다)
+services:
+  collector:
+    build: .
+    image: watching-collector
+    init: true
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:7700:7700" # 이 컴퓨터에서만 열린다. 다른 컴퓨터에서 쓰려면 아래 두 방법 중 하나로 HTTPS 를 켠다
+    volumes:
+      - watching-data:/data # 기록 · 설정 · 프로젝트 키 · 백업
+    environment:
+      TZ: Asia/Seoul
+      WATCHING_ALLOW_HTTP: "1" # 위에서 포트를 이 컴퓨터에만 열었으므로 암호화 없이 쓴다. 밖으로 열 때는 이 줄을 지운다
+      # 방법 1) nginx · Caddy 같은 프록시가 HTTPS 를 맡는다: WATCHING_ALLOW_HTTP 를 지우고 아래 두 줄을 켠다
+      # WATCHING_TRUST_PROXY: "1"
+      # WATCHING_PUBLIC_URL: https://watching.example.com
+      # 방법 2) 수집 서버가 직접 HTTPS 를 쓴다: docker compose run --rm collector node collector/make-cert.js <이름 또는 IP>
+      #         그다음 WATCHING_ALLOW_HTTP 를 지우고, 포트를 "7700:7700" 으로 바꾸고, 아래 두 줄을 켠다
+      # WATCHING_TLS: "1"
+      # WATCHING_PUBLIC_URL: https://<이름 또는 IP>:7700
+volumes:
+  watching-data:

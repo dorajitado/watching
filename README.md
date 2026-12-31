@@ -13,6 +13,31 @@ node start.js
 
 처음 실행하면 `collector/project.json`(프로젝트 키)과 `collector/data/`(수집 데이터)가 만들어집니다. 둘 다 저장소에 올리지 않습니다.
 
+### 도커로 켜기
+
+```
+docker compose up -d --build
+docker compose logs collector   # 처음 설정에 넣을 "설정 코드"가 나옵니다
+```
+
+http://localhost:7700 을 열어 설정 코드를 넣고 관리자 계정을 만듭니다. 기본은 이 컴퓨터에서만 열립니다. 수집 서버만 들어 있으니, 지켜볼 서버에는 "＋ 대상 추가"의 명령으로 에이전트를 설치합니다. 기록 · 설정 · 프로젝트 키는 `watching-data` 볼륨에 남습니다.
+
+### HTTPS 프록시 뒤에 두기
+
+nginx 나 로드밸런서가 HTTPS 를 맡고 있으면 수집 서버를 `WATCHING_TRUST_PROXY=1` 로 켭니다. 같은 컴퓨터나 사설망에 있는 프록시를 믿습니다. 프록시의 주소를 정하려면 `WATCHING_TRUST_PROXY=10.0.0.5,203.0.113.0/24` 처럼 적습니다. 알림에 넣을 주소는 `WATCHING_PUBLIC_URL=https://watching.example.com` 으로 정합니다.
+
+```
+location / {
+  proxy_pass http://127.0.0.1:7700;
+  proxy_http_version 1.1;
+  proxy_set_header Host $http_host;
+  proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+  proxy_set_header X-Forwarded-Proto $scheme;
+  proxy_read_timeout 1h;
+  client_max_body_size 20m;
+}
+```
+
 ## 문서
 
 - [설치 및 서버 모니터링 안내 (PDF)](docs/watching-guide.pdf)
@@ -138,13 +163,22 @@ gunicorn 의 기본 방식(sync)은 프로세스 하나가 한 번에 한 건만
 
 ## 보관 기간과 되살리기
 
-"관리 → 수집 서버"에서 무엇을 얼마나 둘지 고릅니다. 요청 한 건 한 건은 기본 6시간(최대 7일), 1초 단위 지표와 DB · 미들웨어 기록은 7일, 5분 평균은 400일, 로그는 3일입니다.
+"관리 → 수집 서버"에서 무엇을 얼마나 둘지 고릅니다. 요청 한 건 한 건은 기본 6시간(최대 7일), 1초 단위 지표와 DB · 미들웨어 기록은 7일, 5분 평균은 400일, 로그는 3일입니다. 전체 용량을 정해 두면 넘을 때 오래된 요청 기록부터 지웁니다. 디스크가 1GB 아래로 남으면 용량을 정하지 않았어도 더 커지지 않게 막고 알립니다.
 
 백업으로 되살릴 때는 수집 서버를 끄고 실행합니다. 지금 파일은 이름을 바꿔 남겨 두므로 되돌아갈 수 있습니다.
 
 ```
 node collector/restore.js          # 있는 백업 보기
 node collector/restore.js latest   # 가장 최근 백업으로
+```
+
+## 비밀번호를 잊었을 때
+
+다른 관리자가 있으면 "관리 → 사용자"의 **비밀번호 재설정** 으로 임시 비밀번호를 만들어 줍니다. 관리자가 혼자라면 수집 서버가 도는 컴퓨터에서 아래를 실행합니다. 수집 서버를 끄지 않아도 되고, 그 계정의 2단계 인증도 함께 꺼집니다.
+
+```
+node collector/reset-password.js          # 있는 계정 보기
+node collector/reset-password.js <이름>   # 임시 비밀번호 만들기
 ```
 
 ## 수집 서버 두 대로 운영하기 (이중화)
@@ -172,7 +206,7 @@ node collector/restore.js latest   # 가장 최근 백업으로
 | 위치 | 맡은 일 |
 |---|---|
 | `server.js` | 시작점: 아래 모듈을 잇고 주기 작업과 HTTP 서버를 켠다 |
-| `join.js`, `restore.js`, `make-cert.js` | 명령: 예비 서버로 연결 / 백업으로 되살리기 / HTTPS 인증서 만들기 |
+| `join.js`, `restore.js`, `reset-password.js`, `make-cert.js` | 명령: 예비 서버로 연결 / 백업으로 되살리기 / 잊은 비밀번호 재설정 / HTTPS 인증서 만들기 |
 | `templates/*.json` | 미들웨어 제품별 템플릿. 제품마다 파일 하나. 직접 만든 것은 `collector/data/templates/` 에 넣는다 |
 | `project.json`, `data/` | 프로젝트 키와 수집 데이터 (처음 실행할 때 생기고 저장소에 올리지 않음) |
 | `core/` | 바탕: 시작 설정(`config`), 폴더와 설치 파일의 위치(`paths`), 대상 목록 · 권한 · 실시간 연결(`core`), 밖에서 온 값 다듬기(`clean`), 최근 기록 줄이기(`live`), 별칭 · 묶음 · 메모(`meta`), 에이전트 버전(`agents`) |

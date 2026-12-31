@@ -12,6 +12,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const net = require('node:net');
 const path = require('node:path');
+require('./core/private'); // 열쇠 파일은 나만 읽게 만든다
 
 const DIR = path.join(require('./core/paths').DATA_DIR, 'tls');
 const names = new Set(['localhost', '127.0.0.1', '::1', os.hostname(), 'host.docker.internal', ...process.argv.slice(2)]);

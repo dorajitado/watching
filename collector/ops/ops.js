@@ -96,6 +96,12 @@ module.exports = function createOps({ storage }) {
     else if (path === '/api/auth/logout') action = '로그아웃';
     else if (path === '/api/auth/setup') action = '첫 관리자 계정 만들기';
     else if (path === '/api/auth/password') action = '비밀번호 변경';
+    else if (path === '/api/auth/2fa/on') action = '2단계 인증 켜기';
+    else if (path === '/api/auth/2fa/off') action = '2단계 인증 끄기';
+    else if (path === '/api/auth/2fa/start') action = '2단계 인증 설정 시작';
+    else if (path === '/api/auth/2fa/codes') action = '복구 코드 새로 받기';
+    else if (method === 'RESET') { action = '비밀번호 재설정 (수집 서버에서 실행)'; detail = path; }
+    else if (/^\/api\/users\/[^/]+\/(reset|2fa-off)$/.test(path)) { const reset = path.endsWith('/reset'); action = reset ? '비밀번호 재설정' : '다른 계정의 2단계 인증 끄기'; detail = dec(path.split('/')[3]); }
     else if (path === '/api/users' && method === 'POST') { action = '계정 추가'; detail = `${clean(body.name, 40)} (${body.role === 'admin' ? '관리자' : '보기 전용'})`; }
     else if (path.startsWith('/api/users/') && path.endsWith('/scope')) { action = '볼 수 있는 대상 변경'; const sc = Array.isArray(body.scope) ? body.scope : []; detail = `${dec(path.slice(11, -6))}: ${sc.length ? sc.slice(0, 8).join(', ') + (sc.length > 8 ? ` 외 ${sc.length - 8}` : '') : '전체'}`; }
     else if (path.startsWith('/api/users/') && path.endsWith('/role')) { action = '계정 권한 변경'; detail = `${dec(path.slice(11, -5))} → ${body.role === 'admin' ? '관리자' : '보기 전용'}`; }

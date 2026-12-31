@@ -31,6 +31,10 @@
     <label>이름<input id="name" autocomplete="username" required minlength="2" maxlength="40" autofocus></label>
     <label>비밀번호<input id="pw" type="password" autocomplete="current-password" required></label>
     <label id="pw2Row" hidden>비밀번호 한 번 더<input id="pw2" type="password" autocomplete="new-password"></label>
+    <label id="setupRow" hidden>설정 코드<input id="setup" autocomplete="off" maxlength="20" placeholder="수집 서버의 로그에 적혀 있습니다"></label>
+    <label id="nextRow" hidden>새 비밀번호 (8자 이상)<input id="next" type="password" autocomplete="new-password"></label>
+    <label id="next2Row" hidden>새 비밀번호 한 번 더<input id="next2" type="password" autocomplete="new-password"></label>
+    <label id="codeRow" hidden>인증 번호<input id="code" autocomplete="one-time-code" maxlength="20" placeholder="앱에 보이는 6자리"></label>
     <button id="go" type="submit">로그인</button>
     <div id="msg" role="alert"></div>
   </form>
