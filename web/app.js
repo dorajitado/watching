@@ -274,7 +274,7 @@ function fit(cv) {
   return { g, w: r.width / z, h: r.height / z };
 }
 
-function drawFrame(g, box, now, yMax, yFmt, win = WINDOW) {
+function drawFrame(g, box, now, yMax, yFmt, win = WINDOW, flow = false) {
   const { L, T, R, B, w, h } = box;
   g.lineWidth = 1;
   g.textBaseline = 'middle';
@@ -298,7 +298,7 @@ function drawFrame(g, box, now, yMax, yFmt, win = WINDOW) {
   if (tick && ((w - L - R) * tick) / win >= 4) {
     g.strokeStyle = C.axis;
     g.beginPath();
-    for (let t = Math.ceil(start / tick) * tick; t <= now; t += tick) { const x = Math.round(L + ((t - start) / win) * (w - L - R)) + 0.5; g.moveTo(x, h - B); g.lineTo(x, h - B + (t % (tick * 5) ? 3 : 5)); }
+    for (let t = Math.ceil(start / tick) * tick; t <= now; t += tick) { const at = L + ((t - start) / win) * (w - L - R), x = flow ? at : Math.round(at) + 0.5; g.moveTo(x, h - B); g.lineTo(x, h - B + (t % (tick * 5) ? 3 : 5)); }
     g.stroke();
   }
   for (let t = Math.ceil((start - off) / step) * step + off; t <= now; t += step) {
@@ -311,8 +311,51 @@ function drawFrame(g, box, now, yMax, yFmt, win = WINDOW) {
 
 // ---------- 선 차트 ----------
 const charts = [];
+// 실시간 그래프는 화면이 흐르듯 이어서 그린다. 0.5초마다 한 번씩만 그리면 뚝뚝 끊겨 보인다.
+// 보이는 그래프만, 눈에 띄게 움직일 만큼(0.2픽셀) 시간이 지났을 때만 그리고, 그리는 데 오래 걸리면 그만큼 쉰다.
+const calm = matchMedia('(prefers-reduced-motion: reduce)'); // 움직임을 줄여 달라고 설정한 사람에게는 예전처럼 0.5초마다 그린다
+const flowSeen = new WeakSet();
+const flowEye = new IntersectionObserver((l) => { for (const e of l) if (e.isIntersecting) flowSeen.add(e.target); else flowSeen.delete(e.target); });
+const flowing = (cv, draw, isLive, span) => { flowEye.observe(cv); return Object.assign(draw, { flow: { cv, isLive, span, at: 0, rest: 0 } }); };
+const flowExtra = []; // 선 차트가 아닌 실시간 그림 (응답시간 분포, 프레임 시간)
+function flowTick(t) {
+  requestAnimationFrame(flowTick);
+  if (calm.matches) return;
+  for (const list of [charts, flowExtra]) for (const d of list) {
+    const f = d.flow;
+    if (!f || !flowSeen.has(f.cv) || t - f.at < f.rest || !f.isLive()) continue;
+    const a = performance.now();
+    d();
+    f.at = t;
+    f.rest = Math.max(30, Math.min(250, (0.2 * f.span()) / Math.max(1, f.cv.width)), (performance.now() - a) * 10);
+  }
+}
+requestAnimationFrame(flowTick);
+// 새 값은 1초쯤마다 조금 늦게 도착한다. 도착하는 만큼 뒤를 그리면 선 끝이 튀어나오지 않고 오른쪽에서 이어져 들어온다.
+// 값이 드물게(5초 넘게 걸려) 오는 그래프는 늦추지 않는다.
+function flowDelay() {
+  let last = 0, want = 0, have = null, seen = [], tick = 0, who = '';
+  return (data) => {
+    const now = Date.now(), t = data.length ? data[data.length - 1].t : 0;
+    if (who !== `${cur.kind}:${cur.name}`) { who = `${cur.kind}:${cur.name}`; last = 0; have = null; seen = []; } // 다른 대상으로 옮겼다
+    if (t !== last) {
+      if (last && t > last && now - tick < 1500) { seen.push(now - last); if (seen.length > 10) seen.shift(); } // 다음 값이 오기 직전, 마지막 값이 얼마나 오래된 것이었나
+      last = t;
+      const most = seen.length ? [...seen].sort((a, b) => a - b)[Math.floor((seen.length - 1) * 0.9)] : t ? now - t + 1000 : 0;
+      want = most > 0 && most <= 5000 ? most + 150 : 0;
+    }
+    if (have == null) have = want;
+    // 늦추는 정도가 바뀔 때도 화면이 튀지 않게, 흐르는 속도의 1/4 안에서만 천천히 맞춘다
+    const step = Math.min(1000, now - tick) / 4; tick = now;
+    have += Math.max(-step, Math.min(step, want - have));
+    return now - have;
+  };
+}
 function lineChart(id, getData, opt) {
   const cv = $(id);
+  const isPast = () => RANGE && HIST[id] && H.key === `${cur.kind}:${cur.name}`;
+  const flowNow = flowDelay();
+  let tipKey = '', tipEvt = null;
   let hoverX = null;
   let hoverEvt = null;
   let geo = null; // 지금 그려진 그래프의 시간 범위 (끌어서 확대할 때 쓴다)
@@ -321,16 +364,18 @@ function lineChart(id, getData, opt) {
     if (!w) return; // 보이지 않는 화면
     // own: 그래프가 자기 데이터와 기간을 직접 들고 있는 경우 (런타임 화면)
     const own = opt.own ? opt.own() : null;
-    const hist = own ? own.past : RANGE && HIST[id] && H.key === `${cur.kind}:${cur.name}`;
+    const hist = own ? own.past : isPast();
+    const glide = !hist && !calm.matches, flow = glide && !own, all = flow ? getData() : null;
     const win = own ? own.to - own.from : hist ? H.to - Math.min(H.from, H.rows.length ? H.rows[0].t : H.from) : LIVE; // 첫 칸이 기간보다 조금 먼저 시작하면 거기에 맞춘다
-    const now = own ? own.to : hist ? H.to : Date.now();
+    const now = own ? own.to : hist ? H.to : flow ? flowNow(all) : Date.now();
+    const from = now - win - (flow ? 5000 : 0); // 흐를 때는 왼쪽 밖의 값도 조금 남겨, 선이 끝에서 뚝 잘리지 않고 밀려 나가게 한다
     const box = { L: 40, T: 8, R: 10, B: 20, w, h };
-    const data = own ? getData().filter((d) => d.v != null) : hist ? H.rows.map((r) => ({ t: r.t, v: HIST[id](r) })).filter((d) => d.v != null) : getData().filter((d) => d.t >= now - win);
+    const data = own ? getData().filter((d) => d.v != null) : hist ? H.rows.map((r) => ({ t: r.t, v: HIST[id](r) })).filter((d) => d.v != null) : (all || getData()).filter((d) => d.t >= from);
     const before = opt.ghost ? opt.ghost().filter((d) => d.t >= now - win && d.t <= now) : [];
     const yMax = opt.max || niceCeil(Math.max(opt.min || 1, ...data.map((d) => d.v), ...before.map((d) => d.v)));
     const X = (t) => box.L + ((t - (now - win)) / win) * (w - box.L - box.R);
     const Y = (v) => box.T + (1 - Math.min(v, yMax) / yMax) * (h - box.T - box.B);
-    drawFrame(g, box, now, yMax, opt.fmt, win);
+    drawFrame(g, box, now, yMax, opt.fmt, win, glide);
     geo = { from: now - win, to: now, L: box.L, R: box.R, w };
     const lim = opt.limit ? opt.limit() : 0;
     if (lim > 0 && lim <= yMax) {
@@ -344,7 +389,7 @@ function lineChart(id, getData, opt) {
     // 배포 시점: 그래프에 세로 점선과 버전 이름을 그린다 (그 뒤로 달라졌는지 바로 보인다)
     for (const m of opt.marks ? opt.marks() : []) {
       if (m.t <= now - win || m.t > now) continue;
-      const mx = Math.round(X(m.t)) + 0.5;
+      const mx = glide ? X(m.t) : Math.round(X(m.t)) + 0.5;
       g.save();
       g.setLineDash([3, 3]); g.strokeStyle = C.ink2; g.lineWidth = 1;
       g.beginPath(); g.moveTo(mx, box.T); g.lineTo(mx, h - box.B); g.stroke();
@@ -366,10 +411,12 @@ function lineChart(id, getData, opt) {
       before.forEach((d, i) => (i && d.t - before[i - 1].t <= hole ? g.lineTo(X(d.t), Y(d.v)) : g.moveTo(X(d.t), Y(d.v)))); g.stroke(); g.restore();
     }
     if (!data.length) return;
+    g.save();
+    if (flow) { g.beginPath(); g.rect(box.L, 0, w - box.L - box.R, h - box.B + 3); g.clip(); }
     // parts: 값을 무엇이 차지하는지 나누어 쌓아 칠한다 (line 인 것은 쌓지 않고 가는 선으로)
     const parts = opt.parts && !own ? opt.parts() : [], pv = (d, p) => (hist ? p.hist(d.src) : p.live(d.src));
     if (parts.length) {
-      const src = (hist ? H.rows : (opt.src ? opt.src() : SV().samples).filter((s) => s.t >= now - win)).map((s) => ({ t: s.t, src: s }));
+      const src = (hist ? H.rows : (opt.src ? opt.src() : SV().samples).filter((s) => s.t >= from)).map((s) => ({ t: s.t, src: s }));
       const brk = Math.max(win / 40, src.length > 1 ? ((src.at(-1).t - src[0].t) / (src.length - 1)) * 5 : 0);
       const runs = [];
       for (const d of src) { const r = runs.at(-1); if (r && d.t - r.at(-1).t <= brk) r.push(d); else runs.push([d]); }
@@ -400,21 +447,26 @@ function lineChart(id, getData, opt) {
     g.fillStyle = C.blue;
     data.forEach((d, i) => { if ((!i || d.t - data[i - 1].t > gap) && (i === data.length - 1 || data[i + 1].t - d.t > gap)) { g.beginPath(); g.arc(X(d.t), Y(d.v), 3, 0, 7); g.fill(); } });
     if (win <= 65000) { g.fillStyle = C.blue; for (const d of data) { g.beginPath(); g.arc(X(d.t), Y(d.v), 2, 0, 7); g.fill(); } } // 1분 화면에서는 1초마다 찍힌 점이 보인다
-    if (hoverX != null) {
-      let best = data[0];
-      for (const d of data) if (Math.abs(X(d.t) - hoverX) < Math.abs(X(best.t) - hoverX)) best = d;
+    g.restore();
+    const shown = flow ? data.filter((d) => d.t >= now - win && d.t <= now) : data;
+    if (hoverX != null && shown.length) {
+      let best = shown[0];
+      for (const d of shown) if (Math.abs(X(d.t) - hoverX) < Math.abs(X(best.t) - hoverX)) best = d;
       const x = X(best.t);
       g.strokeStyle = C.axis; g.lineWidth = 1;
       g.beginPath(); g.moveTo(x + 0.5, box.T); g.lineTo(x + 0.5, h - box.B); g.stroke();
       g.fillStyle = C.blue; g.strokeStyle = C.surface; g.lineWidth = 2;
       g.beginPath(); g.arc(x, Y(best.v), 4, 0, 7); g.fill(); g.stroke();
+      const key = `${best.t}|${best.v}|${near ? near.t : ''}|${win}`;
+      if (tipEvt === hoverEvt && tipKey === key) return; // 가리키는 값이 그대로면 설명도 그대로 둔다
+      tipEvt = hoverEvt; tipKey = key;
       showTip(hoverEvt, `<span class="k">${fmtPoint(best.t, win)}</span><br><b>${esc(opt.tip(best.v))}</b>${data.src ? ((s) => (s ? parts.map((p) => [p, pv(s, p)]).filter((q) => q[1] != null).map(([p, v]) => `<br><i class="sw" style="background:${p.color}"></i>${esc(p.label)} ${v.toFixed(1)}%`).join('') : ''))(data.src.reduce((a, b) => (!a || Math.abs(b.t - best.t) < Math.abs(a.t - best.t) ? b : a), null)) : ''}${near ? `<br><span class="st ${esc(near.level)}">${LEVEL[near.level][0]} ${fmtTime(near.t)} 알림</span> ${esc(near.title)}` : ''}`);
     }
   }
   cv.addEventListener('mousemove', (e) => { hoverX = mouseAt(e).x; hoverEvt = e; draw(); });
   cv.addEventListener('mouseleave', () => { hoverX = null; hideTip(); draw(); });
   if (HIST[id] || opt.own) dragZoom(cv, () => geo, opt.pick);
-  charts.push(draw);
+  charts.push(flowing(cv, draw, () => (opt.own ? !opt.own().past : !isPast()), () => (opt.own ? WINDOW : LIVE)));
 }
 // 그래프를 옆으로 끌면 그 구간만 크게 본다. 고른 구간은 화면 전체의 "기간"이 되어 다른 그래프와 표도 같은 때를 보여 준다.
 // pick(시각) 을 주면, 끌지 않고 한 지점을 눌렀을 때 그때로 가는 단추들이 뜬다: [[글, 할 일], …]
@@ -752,7 +804,7 @@ function drawScatter() {
   const X = (t) => box.L + ((t - (now - W)) / W) * pw;
   const Y = (v) => box.T + (1 - Math.min(v, yMax) / yMax) * ph;
   scatter.geo = { box, now, yMax, pw, ph, pts, X, Y };
-  drawFrame(g, box, now, yMax, (v) => (v >= 1000 ? `${v / 1000}s` : `${v}ms`), W);
+  drawFrame(g, box, now, yMax, (v) => (v >= 1000 ? `${v / 1000}s` : `${v}ms`), W, !P && !calm.matches);
 
   if (scatter.mode === 'heat') {
     const NX = 60, NY = 20;
@@ -799,6 +851,8 @@ function drawScatter() {
     g.strokeRect(x + 0.5, y + 0.5, Math.abs(d.x1 - d.x0), Math.abs(d.y1 - d.y0));
   }
 }
+
+flowExtra.push(flowing(scatter.cv, drawScatter, () => showing('app-dash') && scatter.mode !== 'heat' && !scatter.drag && !past(), () => LIVE));
 
 function scatterLegend(c = { n: 0, errs: 0, over: 0, yMax: 0 }) {
   const top = c.over ? `<span class="c-warning">▲ ${fmtMs(c.yMax)} 를 넘어 맨 위에 붙인 요청 ${c.over}건</span>` : '';
@@ -1574,7 +1628,7 @@ function drawGameFrames() {
   const X = (t) => box.L + ((t - (now - WINDOW)) / WINDOW) * (w - box.L - box.R);
   const Y = (v) => box.T + (1 - Math.min(v, yMax) / yMax) * (h - box.T - box.B);
   gFrames.geo = { pts, X, Y };
-  drawFrame(g, box, now, yMax, (v) => `${v}ms`);
+  drawFrame(g, box, now, yMax, (v) => `${v}ms`, WINDOW, !calm.matches);
   g.setLineDash([4, 4]);
   g.strokeStyle = C.axis;
   for (const ref of [16.7, 33.3]) {
@@ -1596,6 +1650,7 @@ function drawGameFrames() {
   }
   g.stroke();
 }
+flowExtra.push(flowing(gFrames.cv, drawGameFrames, () => showing('game-dash'), () => WINDOW));
 gFrames.cv.addEventListener('mousemove', (e) => {
   const geo = gFrames.geo;
   if (!geo) return;
