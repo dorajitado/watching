@@ -18,7 +18,7 @@ module.exports = function createDbmon({ note, storage, touch, broadcast, setAler
     CREATE TABLE IF NOT EXISTS db_stats (name TEXT PRIMARY KEY, t REAL, body TEXT);
     CREATE TABLE IF NOT EXISTS db_snaps (name TEXT, t REAL, body BLOB, PRIMARY KEY (name, t)) WITHOUT ROWID;
   `);
-  for (const col of ['deadlocks', 'temp', 'slow_n', 'rollback', 'lag']) { try { db.exec(`ALTER TABLE db_samples ADD COLUMN ${col} REAL`); } catch { /* 이미 있다 */ } }
+  for (const col of ['deadlocks REAL', 'temp REAL', 'slow_n REAL', 'rollback REAL', 'lag REAL', 'extra TEXT']) { try { db.exec(`ALTER TABLE db_samples ADD COLUMN ${col}`); } catch { /* 이미 있다 */ } }
   try { db.exec('ALTER TABLE db_slow ADD COLUMN dbn TEXT'); } catch { /* 이미 있다 */ }
   db.exec(`
     CREATE TABLE IF NOT EXISTS db_sizes (name TEXT, day REAL, tbl TEXT, n REAL, size REAL, PRIMARY KEY (name, day, tbl)) WITHOUT ROWID;
@@ -32,7 +32,7 @@ module.exports = function createDbmon({ note, storage, touch, broadcast, setAler
   const keyOf = (sql) => crypto.createHash('sha1').update(sql).digest('hex').slice(0, 12);
   const putStats = db.prepare('INSERT INTO db_stats (name, t, body) VALUES (?, ?, ?) ON CONFLICT(name) DO UPDATE SET t = excluded.t, body = excluded.body');
   const getStats = db.prepare('SELECT body FROM db_stats WHERE name = ?');
-  const insSample = db.prepare('INSERT INTO db_samples (name, t, conn, max_conn, tps, qps, hit, active, waiting, idle_tx, rows_read, rows_write, size, down, deadlocks, temp, slow_n, rollback, lag) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)');
+  const insSample = db.prepare('INSERT INTO db_samples (name, t, conn, max_conn, tps, qps, hit, active, waiting, idle_tx, rows_read, rows_write, size, down, deadlocks, temp, slow_n, rollback, lag, extra) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)');
   const insSlow = db.prepare('INSERT INTO db_slow (name, t, ms, shape, sql, usr, app, client, lock, dbn) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)');
   const insSnap = db.prepare('INSERT OR REPLACE INTO db_snaps VALUES (?, ?, ?)');
   const RANK = { lock: 0, 'idle-tx': 1, active: 2, idle: 3 };
@@ -44,19 +44,22 @@ module.exports = function createDbmon({ note, storage, touch, broadcast, setAler
     const ss = busy.sort((a, b) => blocks.has(b.id) - blocks.has(a.id) || RANK[a.state] - RANK[b.state] || b.runMs - a.runMs).slice(0, SNAP_MAX).map((x) => ({ ...x, sql: x.sql.slice(0, 500) }));
     insSnap.run(name, s.t, zlib.deflateRawSync(JSON.stringify({ ss, idle: s.sessions.length - busy.length, more: busy.length - ss.length })));
   }
-  // 값만 다른 같은 문장을 하나로 묶는다. 숫자는 1.5e0 · 0x1f 로도 적힌다
-  const shape = (sql) => String(sql).replace(/'(?:[^'\\]|\\.|'')*'/g, '?').replace(/\b0x[0-9a-f]+\b|\b\d+(?:\.\d+)?(?:e[+-]?\d+)?\b/gi, '?').replace(/\(\s*\?(\s*,\s*\?)+\s*\)/g, '(?)').replace(/\s+/g, ' ').trim().slice(0, 600);
+  // 값만 다른 같은 문장을 하나로 묶는다. 숫자는 1.5e0 · 0x1f 로도 적힌다.
+  // Oracle · SQL Server 는 글자 안의 \ 를 그냥 글자로 보고('C:\'), N'..' 과 q'[..]' 로도 적는다
+  const TEXT = { oracle: /\bN?Q'(?:\[.*?\]|\{.*?\}|\(.*?\)|<.*?>|([^\s[{(<]).*?\1)'|\bN?'(?:[^']|'')*'|'(?:[^']|'')*'/gi, mssql: /\bN'(?:[^']|'')*'|'(?:[^']|'')*'/gi };
+  const shape = (sql, engine) => String(sql).replace(TEXT[engine] || /'(?:[^'\\]|\\.|'')*'/g, '?').replace(/\b0x[0-9a-f]+\b|\b\d+(?:\.\d+)?(?:e[+-]?\d+)?\b/gi, '?').replace(/\(\s*\?(\s*,\s*\?)+\s*\)/g, '(?)').replace(/\s+/g, ' ').trim().slice(0, 600);
 
   // ---------- 에이전트가 보낸 값 다듬기 ----------
   const str = (v, n) => (v == null ? '' : String(v)).slice(0, n);
   const nn = (v) => { const x = Number(v); return Number.isFinite(x) && x >= 0 ? x : 0; }; // 0 이상의 숫자
   const opt = (v) => { if (v == null || v === '') return null; const x = Number(v); return Number.isFinite(x) && x >= 0 ? x : null; }; // 없으면 null
   const arr = (v, n) => (Array.isArray(v) ? v : []).slice(0, n).filter((x) => x && typeof x === 'object');
+  const numbers = (o, n) => Object.fromEntries(Object.entries(o && typeof o === 'object' && !Array.isArray(o) ? o : {}).slice(0, n).filter(([k, v]) => /^[a-zA-Z]\w{0,30}$/.test(k) && v != null && Number.isFinite(Number(v))).map(([k, v]) => [k, Number(v)])); // 숫자만 받는다
   const cleanRepl = (r) => {
     if (!r || typeof r !== 'object') return null;
     return {
       role: ['primary', 'replica', 'none', 'unknown'].includes(r.role) ? r.role : 'unknown', lagSec: opt(r.lagSec), source: str(r.source, 80), io: str(r.io, 20), sql: str(r.sql, 20),
-      denied: !!r.denied, error: str(r.error, 200),
+      denied: !!r.denied, error: str(r.error, 200), stopped: r.stopped === undefined ? undefined : !!r.stopped,
       replicas: arr(r.replicas, 20).map((x) => ({ name: str(x.name, 60), client: str(x.client, 60), state: str(x.state, 20), sync: str(x.sync, 20), lagSec: opt(x.lagSec), lagBytes: opt(x.lagBytes) })),
     };
   };
@@ -66,8 +69,9 @@ module.exports = function createDbmon({ note, storage, touch, broadcast, setAler
       t: now, since: nn(st.since),
       tables: arr(st.tables, 100).map((x) => ({ name: str(x.name, 130), rows: nn(x.rows), size: nn(x.size), idxSize: nn(x.idxSize), seqScan: opt(x.seqScan), seqRows: opt(x.seqRows), idxScan: opt(x.idxScan), idxRows: opt(x.idxRows), dead: opt(x.dead), ins: opt(x.ins), upd: opt(x.upd), del: opt(x.del), vac: opt(x.vac), ana: opt(x.ana) })),
       params: arr(st.params, 80).map((x) => ({ name: str(x.name, 80), value: str(x.value, 300), set: x.set == null ? null : !!x.set, wait: !!x.wait })),
+      spaces: arr(st.spaces, 200).map((x) => ({ name: str(x.name, 130), kind: ['data', 'log', 'temp', 'undo'].includes(x.kind) ? x.kind : 'data', used: nn(x.used), size: opt(x.size), max: opt(x.max), note: str(x.note, 40) })),
       unused: arr(st.unused, 50).map((x) => ({ table: str(x.table, 130), name: str(x.name, 130), size: opt(x.size) })),
-      stmts: arr(st.stmts, 50).map((x) => ({ sql: str(x.sql, 600), calls: nn(x.calls), totalMs: nn(x.totalMs), avgMs: nn(x.avgMs), maxMs: nn(x.maxMs), rows: nn(x.rows), examined: opt(x.examined), noIndex: opt(x.noIndex), last: opt(x.last), devMs: opt(x.devMs), disk: opt(x.disk), hitPct: opt(x.hitPct), tmp: opt(x.tmp), user: str(x.user, 60), changed: opt(x.changed), lockMs: opt(x.lockMs), errs: opt(x.errs), k: keyOf(str(x.sql, 600)), dCalls: opt(x.dCalls), dMs: opt(x.dMs) })),
+      stmts: arr(st.stmts, 50).map((x) => ({ sql: str(x.sql, 600), calls: nn(x.calls), totalMs: nn(x.totalMs), avgMs: nn(x.avgMs), maxMs: opt(x.maxMs), rows: nn(x.rows), examined: opt(x.examined), noIndex: opt(x.noIndex), last: opt(x.last), devMs: opt(x.devMs), disk: opt(x.disk), hitPct: opt(x.hitPct), tmp: opt(x.tmp), user: str(x.user, 60), changed: opt(x.changed), lockMs: opt(x.lockMs), errs: opt(x.errs), k: keyOf(str(x.id || x.sql, 600)), dCalls: opt(x.dCalls), dMs: opt(x.dMs) })),
       stmtState: ['ok', 'no-ext', 'no-preload', 'denied', 'error'].includes(st.stmtState) ? st.stmtState : 'error', stmtError: str(st.stmtError, 200), stmtSec: nn(st.stmtSec),
       notes: (Array.isArray(st.notes) ? st.notes : []).slice(0, 10).map((x) => str(x, 20)),
     };
@@ -89,15 +93,18 @@ module.exports = function createDbmon({ note, storage, touch, broadcast, setAler
       waiting: ss.filter((x) => x.state === 'lock').length,
       idleTx: ss.filter((x) => x.state === 'idle-tx').length,
       longest: Math.max(0, ...ss.map((x) => x.runMs || 0)),
+      blind: !ss.length && (s.limits || []).includes('process'), // 권한이 없어 세션이 하나도 보이지 않는다
     };
   };
+
+  const fullest = (name) => { const l = ((statsOf(name) || {}).spaces || []).filter((x) => x.max > 0 && x.kind !== 'undo'); return l.length ? Math.max(...l.map((x) => (x.used / x.max) * 100)) : null; };
 
   function ingest(name, msg) {
     const now = Date.now();
     const s = {
-      t: now, engine: msg.engine === 'mysql' ? 'mysql' : 'postgresql', version: String(msg.version || '').slice(0, 80), dbname: String(msg.dbname || '').slice(0, 80), dbhost: String(msg.dbhost || '').slice(0, 120),
+      t: now, engine: /^[a-z][a-z0-9]{1,19}$/.test(msg.engine) ? msg.engine : 'postgresql', version: String(msg.version || '').slice(0, 80), dbname: String(msg.dbname || '').slice(0, 80), dbhost: String(msg.dbhost || '').slice(0, 120),
       control: msg.control !== false, slowMs: Number(msg.slowMs) || 1000, down: msg.down ? String(msg.down).slice(0, 300) : '',
-      m: Object.fromEntries(Object.entries(msg.m && typeof msg.m === 'object' && !Array.isArray(msg.m) ? msg.m : {}).slice(0, 40).filter(([, v]) => v != null && Number.isFinite(Number(v))).map(([k, v]) => [k, Number(v)])), // 숫자만 받는다
+      m: numbers(msg.m, 40), x: numbers(msg.x, 12), // x: 그 DB 에만 있는 지표 (이름과 단위는 화면의 db-engines.js 에)
       sessions: arr(msg.sessions, 500).map((x) => ({
         id: Number(x.id) || 0, user: String(x.user || '').slice(0, 60), app: String(x.app || '').slice(0, 80), client: String(x.client || '').slice(0, 80),
         state: ['active', 'lock', 'idle-tx', 'idle'].includes(x.state) ? x.state : 'idle', wait: String(x.wait || '').slice(0, 100),
@@ -109,7 +116,7 @@ module.exports = function createDbmon({ note, storage, touch, broadcast, setAler
       limits: (Array.isArray(msg.limits) ? msg.limits : []).slice(0, 10).map((x) => str(x, 20)), // 권한이 모자라 못 본 것
     };
     const prev = state.get(name);
-    if (s.down && prev) { s.version = prev.version; s.dbname = prev.dbname; s.repl = prev.repl; s.limits = prev.limits; }
+    if (s.down && prev) { s.version = prev.version; s.dbname = prev.dbname; s.repl = prev.repl; s.limits = prev.limits; s.x = prev.x; }
     state.set(name, s);
     // 대기 이벤트: 5초치씩 받아 최근 10분만 메모리에 둔다
     if (msg.waits && typeof msg.waits === 'object' && !s.down) {
@@ -131,11 +138,11 @@ module.exports = function createDbmon({ note, storage, touch, broadcast, setAler
     touch('db', name, { engine: s.engine });
     const sum = summary(name, s);
     const m = s.m;
-    insSample.run(name, now, m.conn ?? null, m.maxConn ?? null, m.tps ?? null, m.qps ?? null, m.hit ?? null, sum.active, sum.waiting, sum.idleTx, m.rowsRead ?? null, m.rowsWrite ?? null, m.size ?? null, s.down ? 1 : 0, m.deadlocks ?? null, m.tempBytes ?? m.tempFiles ?? null, m.slowLogged ?? null, m.rollback ?? null, s.repl && s.repl.role === 'replica' ? s.repl.lagSec : null);
+    insSample.run(name, now, m.conn ?? null, m.maxConn ?? null, m.tps ?? null, m.qps ?? null, m.hit ?? null, sum.active, sum.waiting, sum.idleTx, m.rowsRead ?? null, m.rowsWrite ?? null, m.size ?? null, s.down ? 1 : 0, m.deadlocks ?? null, m.tempBytes ?? m.tempFiles ?? null, m.slowLogged ?? null, m.rollback ?? null, s.repl && s.repl.role === 'replica' ? s.repl.lagSec : null, Object.keys(s.x).length ? JSON.stringify(s.x) : null);
     if (m.deadlocks > 0 && !s.down) pushEvent('warning', 'DB 교착 상태(데드락)', `서로가 쥔 락을 기다리다 DB 가 한쪽을 강제로 취소했습니다 (${Math.round(m.deadlocks)}번). 취소된 쪽 애플리케이션은 에러를 받습니다. 두 작업이 테이블을 같은 순서로 고치게 바꾸면 생기지 않습니다`, { kind: 'db', name });
     for (const q of (Array.isArray(msg.slow) ? msg.slow : []).slice(0, 50)) {
       if (!q || !q.sql) continue;
-      insSlow.run(name, Number(q.t) || now, Number(q.ms) || 0, shape(q.sql), String(q.sql).slice(0, 1500), String(q.user || '').slice(0, 60), String(q.app || '').slice(0, 80), String(q.client || '').slice(0, 80), q.lock ? 1 : 0, str(q.db, 80));
+      insSlow.run(name, Number(q.t) || now, Number(q.ms) || 0, shape(q.sql, s.engine), String(q.sql).slice(0, 1500), String(q.user || '').slice(0, 60), String(q.app || '').slice(0, 80), String(q.client || '').slice(0, 80), q.lock ? 1 : 0, str(q.db, 80));
     }
     if (!s.down) keepSnap(name, s);
     broadcast('db', sum);
@@ -144,7 +151,7 @@ module.exports = function createDbmon({ note, storage, touch, broadcast, setAler
     if (!s.down) {
       const runs = s.sessions.filter((x) => x.state === 'active' || x.state === 'lock').map((x) => x.runMs);
       checkCustom('db', name, { conn: m.conn ?? null, connPct: m.maxConn ? (m.conn / m.maxConn) * 100 : null, active: sum.active, waiting: sum.waiting, idleTx: sum.idleTx, longest: runs.length ? Math.max(...runs) / 1000 : 0,
-        tps: m.tps ?? null, qps: m.qps ?? null, hit: m.hit ?? null, lagSec: s.repl && s.repl.role === 'replica' ? s.repl.lagSec ?? null : null, sizeGb: m.size != null ? m.size / 1073741824 : null });
+        tps: m.tps ?? null, qps: m.qps ?? null, hit: m.hit ?? null, lagSec: s.repl && s.repl.role === 'replica' ? s.repl.lagSec ?? null : null, sizeGb: m.size != null ? m.size / 1073741824 : null, spacePct: fullest(name) });
     }
     // 알림: 접속 불가, 접속 수가 한도에 가까움, 락 대기가 이어짐
     setAlert(`db:${name}:down`, !!s.down, 'critical', 'DB 접속 불가', s.down || '', tg);
@@ -152,10 +159,16 @@ module.exports = function createDbmon({ note, storage, touch, broadcast, setAler
       const pct = m.maxConn ? (m.conn / m.maxConn) * 100 : 0;
       setAlert(`db:${name}:conn`, held(`db:${name}:conn`, pct >= 90, 10), 'serious', 'DB 접속 수가 한도에 가까움', `${m.conn} / ${m.maxConn} (${pct.toFixed(0)}%)`, tg, true);
       setAlert(`db:${name}:lock`, held(`db:${name}:lock`, sum.waiting > 0, 15), 'serious', 'DB 락 대기가 이어짐', `${sum.waiting}개 세션이 다른 세션을 기다리는 중`, tg, true);
+      // 테이블스페이스 · 데이터 파일이 거의 참. 임시 · UNDO 는 차고 비기를 되풀이하는 자리라 뺀다
+      const st = msg.stats && !msg.stats.error ? stats.get(name) : null;
+      if (st) {
+        const full = (st.spaces || []).filter((x) => x.max > 0 && (x.kind === 'data' || x.kind === 'log') && x.used / x.max >= 0.9).sort((a, b) => b.used / b.max - a.used / a.max);
+        setAlert(`db:${name}:space`, full.length > 0, 'serious', 'DB 저장 공간이 거의 참', full.slice(0, 3).map((x) => `${x.name} ${((x.used / x.max) * 100).toFixed(0)}%`).join(', ') + (full.length > 3 ? ` 외 ${full.length - 3}개` : ''), tg);
+      }
       // 복제본일 때: 복제가 멈췄거나 원본보다 1분 넘게 뒤처진 채 이어지면 알린다
       const r = s.repl;
       const isRep = !!r && r.role === 'replica';
-      const stopped = isRep && ((s.engine === 'mysql' && (r.io !== 'Yes' || r.sql !== 'Yes')) || (s.engine !== 'mysql' && r.io === 'stopped'));
+      const stopped = isRep && (r.stopped !== undefined ? r.stopped : s.engine === 'mysql' ? r.io !== 'Yes' || r.sql !== 'Yes' : r.io === 'stopped');
       const lagging = isRep && !stopped && r.lagSec != null && r.lagSec >= 60;
       setAlert(`db:${name}:repl`, held(`db:${name}:repl`, stopped || lagging, 30), 'serious', stopped ? 'DB 복제가 멈춤' : 'DB 복제가 뒤처짐',
         stopped ? `원본${r.source ? `(${r.source})` : ''}에서 변경을 받아 오지 못하고 있습니다${r.error ? ' — ' + r.error : ''}` : isRep ? `원본보다 ${Math.round(r.lagSec || 0)}초 늦습니다` : '', tg, true);
@@ -209,10 +222,11 @@ module.exports = function createDbmon({ note, storage, touch, broadcast, setAler
     else {
       c.pid = Number(cmd.pid) || 0;
       const target = s.sessions.find((x) => x.id === c.pid);
+      c.since = nn(cmd.since) || (target ? target.since : 0); // 번호가 다시 쓰였을 때 엉뚱한 세션을 끊지 않게, 화면에서 본 접속의 시각을 함께 보낸다
       c.what = target ? `${target.user}@${target.client} · ${target.sql.slice(0, 120)}` : '';
     }
     cmds.set(id, c);
-    queue.set(name, [...(queue.get(name) || []), { id, kind: c.kind, sql: c.sql, pid: c.pid }]);
+    queue.set(name, [...(queue.get(name) || []), { id, kind: c.kind, sql: c.sql, pid: c.pid, since: c.since }]);
     if (cmds.size > 200) cmds.delete(cmds.keys().next().value);
     return { id };
   }
@@ -229,8 +243,9 @@ module.exports = function createDbmon({ note, storage, touch, broadcast, setAler
     const s = state.get(name);
     const span = Math.max(60000, to - from);
     const step = Math.max(5000, Math.ceil(span / 240 / 5000) * 5000);
+    const extra = Object.keys((s && s.x) || {}).map((k) => `, AVG(json_extract(extra, '$.${k}')) AS x_${k}`).join(''); // 이름은 받을 때 영문자 · 숫자만 남겼다
     const rows = db.prepare(`SELECT CAST(t / ? AS INTEGER) * ? AS t, AVG(conn) AS conn, MAX(max_conn) AS maxConn, AVG(tps) AS tps, AVG(qps) AS qps, AVG(hit) AS hit, MAX(active) AS active, MAX(waiting) AS waiting, MAX(idle_tx) AS idleTx,
-      AVG(rows_read) AS rowsRead, AVG(rows_write) AS rowsWrite, MAX(size) AS size, MAX(down) AS down, SUM(deadlocks) AS deadlocks, AVG(temp) AS temp, SUM(slow_n) AS slowN, AVG(rollback) AS rollback, MAX(lag) AS lag FROM db_samples WHERE name = ? AND t >= ? AND t <= ? GROUP BY 1 ORDER BY 1`).all(step, step, name, from, to);
+      AVG(rows_read) AS rowsRead, AVG(rows_write) AS rowsWrite, MAX(size) AS size, MAX(down) AS down, SUM(deadlocks) AS deadlocks, AVG(temp) AS temp, SUM(slow_n) AS slowN, AVG(rollback) AS rollback, MAX(lag) AS lag${extra} FROM db_samples WHERE name = ? AND t >= ? AND t <= ? GROUP BY 1 ORDER BY 1`).all(step, step, name, from, to);
     const slow = db.prepare(`SELECT shape, COUNT(*) AS n, AVG(ms) AS avg, MAX(ms) AS max, SUM(ms) AS total, MAX(t) AS last, SUM(lock) AS locked,
       (SELECT sql FROM db_slow b WHERE b.name = a.name AND b.shape = a.shape AND b.t >= ? AND b.t <= ? ORDER BY ms DESC LIMIT 1) AS sample
       FROM db_slow a WHERE name = ? AND t >= ? AND t <= ? GROUP BY shape ORDER BY total DESC LIMIT 50`).all(from, to, name, from, to);
