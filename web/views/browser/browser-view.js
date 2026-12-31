@@ -163,7 +163,6 @@
 
   // ---------- 서버 호출 ----------
   function renderAjax(d) {
-    const top = Math.max(1, ...d.ajax.map((a) => a.total));
     const a0 = d.ajax[0];
     const worst = [...d.ajax].sort((a, b) => b.fail - a.fail)[0];
     $('wAjaxVerdict').innerHTML = a0

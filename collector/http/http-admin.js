@@ -7,7 +7,7 @@ const { buildMail } = require('../alert/mail-template');
 const { KINDS } = require('../report/report-kinds');
 
 module.exports = function createAdminRoutes(S) {
-  const { project, SCHEME, sha256, setProj, storage, auth, targets, servers, apps, broadcast, publicRules, checkWatches, DASH_URL, alertState, report, sendReport, ops, logs, dbmon, sourcemaps, funnelsOf, geo, rum, setCustomRules, customState, removeTarget, removeUrl, diagQueue, sendJson } = S;
+  const { project, SCHEME, sha256, setProj, storage, auth, targets, servers, apps, broadcast, publicRules, checkWatches, DASH_URL, report, sendReport, ops, logs, dbmon, sourcemaps, funnelsOf, geo, rum, setCustomRules, customState, removeTarget, removeUrl, diagQueue, sendJson } = S;
 
   function adminRoutes(req, res, url, me, local) {
     // 다른 웹사이트가 이 PC의 브라우저를 통해 설정을 바꾸지 못하게 한다

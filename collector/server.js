@@ -23,7 +23,6 @@ if (!globalThis.watchingActive && require('./ha/standby')(require('./core/config
 
 const http = require('node:http');
 const https = require('node:https');
-const fs = require('node:fs');
 const path = require('node:path');
 const cfg = require('./core/config');
 const { PORT, HOST, project, tlsFiles, SCHEME, WEB_DIR, DASH_URL, TRUST_PROXY, DATA_DIR } = cfg;

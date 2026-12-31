@@ -5,7 +5,7 @@ const { openStream } = require('./send');
 const live = require('../core/live');
 
 module.exports = function createReadRoutes(S) {
-  const { PORT, project, HOST, lanIps, tlsFiles, SCHEME, tlsInfo, RETENTION_MS, storage, auth, targets, servers, apps, games, txById, urlChecks, events, clients, scoped, can, txPoint, publicRules, anomaly, otel, otelMore, report, ops, logs, releases, dbmon, netmon, sourcemaps, funnelsOf, geo, TRUST_PROXY, rum, customState, topology, rtInfo, sendJson, PASS } = S;
+  const { PORT, project, HOST, lanIps, tlsFiles, SCHEME, tlsInfo, RETENTION_MS, storage, auth, targets, servers, apps, games, txById, urlChecks, events, clients, scoped, can, txPoint, publicRules, anomaly, otelMore, report, ops, logs, releases, dbmon, netmon, sourcemaps, funnelsOf, geo, TRUST_PROXY, rum, customState, topology, rtInfo, sendJson, PASS } = S;
 
   // 요청을 부른 화면: 브라우저 모니터링을 붙인 사이트의 기록에서 같은 번호를 찾는다
   function fromPage(me, x) {
@@ -236,7 +236,7 @@ module.exports = function createReadRoutes(S) {
       if (when(p.at)) return sendJson(res, 200, { ...base, past: true, ...S.procs.at(name, when(p.at)) });
       // 같은 서버에서 도는, 에이전트를 붙인 애플리케이션: 프로세스 번호로 잇는다
       const hosts = new Set([name, ((sv.samples.slice(-5).reverse().find((x) => x.info) || {}).info || {}).host].filter(Boolean)), appOf = {};
-      for (const [k, t] of targets) if (t.kind === 'app' && hosts.has(t.host) && can(me, 'app', t.name)) for (const id of S.appPids(t.name)) appOf[id] = t.name;
+      for (const t of targets.values()) if (t.kind === 'app' && hosts.has(t.host) && can(me, 'app', t.name)) for (const id of S.appPids(t.name)) appOf[id] = t.name;
       return sendJson(res, 200, { ...base, ...(S.procs.live(name) || { t: 0, rows: [] }), apps: appOf });
     }
     // 상시 프로파일링: 고른 기간에 CPU 를 쓴 호출 경로

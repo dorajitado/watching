@@ -1,17 +1,12 @@
 {
   "name": "watching",
   "version": "0.1.0",
-  "description": "실시간 모니터링 데모 (수집 서버 + 서버 에이전트 + APM 트레이서 + 대시보드)",
+  "description": "실시간 모니터링 (수집 서버 + 에이전트 + 대시보드)",
   "private": true,
   "scripts": {
     "start": "node start.js",
-    "start:no-demo": "node start.js --no-demo",
     "collector": "node collector/server.js",
-    "agent": "node agent/server-agent.js",
-    "demo-app": "node demo-app/app.js",
-    "test": "node --test \"test/*/*.test.js\"",
-    "test:docker": "docker compose -f docker-compose.test.yml run --rm --build test",
-    "test:quick": "node --test test/collector/unit.test.js"
+    "agent": "node agent/server-agent.js"
   },
   "engines": {
     "node": ">=22.5"

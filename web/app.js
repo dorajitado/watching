@@ -2187,7 +2187,6 @@ function renderHome() {
   const now = Date.now();
   const all = [...D.targets.values()].filter((t) => (!window.PROJECT || (t.project || 'default') === window.PROJECT) && (!GROUP || metaOf(t).group === GROUP)).sort((a, b) => nameOf(a).localeCompare(nameOf(b))); // 왼쪽 목록과 같은 대상만
   const of = (k) => all.filter((t) => t.kind === k);
-  const down = all.filter((t) => !alive(t)).length;
   const ev5 = D.events.filter((e) => e.level !== 'ok' && e.t >= now - WINDOW);
   // ① 지금 문제가 있는가
   const hs = all.map((t) => [t, health(t)]);
@@ -2367,8 +2366,7 @@ let ruleScope = ''; // '' = 전체 기준, 'server:이름' / 'app:이름' = 그 
 function renderRuleRows() {
   const R = RULES;
   if (!R) return;
-  const [sk, ...rest] = ruleScope.split(':');
-  const sn = rest.join(':');
+  const [sk] = ruleScope.split(':');
   const own = (ruleScope && R.overrides && R.overrides[ruleScope]) || {};
   const rows = RULE_ROWS.filter(([g]) => !ruleScope || g === sk);
   $('ruleScopeNote').textContent = ruleScope ? '"따로 정함"을 켠 항목만 이 대상에 다르게 적용되고, 나머지는 전체 기준을 따릅니다.' : '따로 정하지 않은 모든 대상에 적용됩니다.';
@@ -2601,7 +2599,6 @@ $('side').addEventListener('click', (e) => {
 const sideRow = (icon, to, label, on, tag = '') => `<button data-go="${to}/" aria-current="${on}"><svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><path d="${SIDE_ICON[icon]}"/></svg><span class="nm">${label}</span>${tag}</button>`;
 function renderSide() {
   if (document.activeElement && ['projSel', 'groupSel'].includes(document.activeElement.id) && !renderSide.force) return; // 프로젝트를 고르는 중에는 목록을 다시 그리지 않는다 (펼친 칸이 닫히지 않게)
-  const now = Date.now();
   const inProj = [...D.targets.values()].filter((t) => !window.PROJECT || (t.project || 'default') === window.PROJECT); // 프로젝트를 골랐으면 그 프로젝트의 대상만
   const groups = groupsOf(inProj);
   if (GROUP && !groups.includes(GROUP)) GROUP = '';

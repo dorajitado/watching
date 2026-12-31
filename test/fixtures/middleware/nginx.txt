@@ -1,4 +1,0 @@
-Active connections: 2 
-server accepts handled requests
- 224 202 320 
-Reading: 0 Writing: 1 Waiting: 1 
