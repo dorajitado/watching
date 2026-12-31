@@ -32,7 +32,12 @@ const storage = require('./store/storage'); // 디스크 저장 (메모리에는
 
 // S: 모듈들이 함께 쓰는 것을 올려 두는 곳. 각 모듈은 만들어질 때 자기 함수와 상태를 여기에 더한다.
 const S = { ...cfg, storage, PASS: Symbol('이 모듈이 맡는 주소가 아님') };
-const auth = (S.auth = require('./http/auth')(storage, { secure: !!tlsFiles, port: PORT }));
+// 접속 제한은 프록시가 적어 준 맨 오른쪽 주소로 센다 (왼쪽은 방문자가 지어낼 수 있다)
+const hopIp = (S.hopIp = (req) => (TRUST_PROXY ? String(req.headers['x-forwarded-for'] || '').split(',').pop().trim() : '') || req.socket.remoteAddress || '');
+const auth = (S.auth = require('./http/auth')(storage, {
+  secure: !!tlsFiles, port: PORT, ipOf: hopIp, resetFile: require('./core/paths').RESET_FILE,
+  onReset: (name) => { console.log(`${name} 계정의 비밀번호를 재설정했습니다`); S.ops.auth({ name: '(수집 서버)', role: '' }, 'RESET', name, {}, 200, ''); },
+}));
 require('./core/core')(S);
 require('./core/meta')(S);
 S.verOf = (v) => S.sha256(JSON.stringify(v)).slice(0, 12); // 여럿이 함께 고치는 설정의 판 번호
@@ -93,8 +98,6 @@ S.funnelsOf = (app) => { const v = S.webFunnels[app]; if (!Array.isArray(v) || !
 // 접속 지역: 방문자 IP 를 나라로 바꾼다 (IP 는 저장하지 않는다)
 const geo = (S.geo = require('./browser/geo')({ dataDir: DATA_DIR }));
 const clientIp = (req) => { const f = TRUST_PROXY ? String(req.headers['x-forwarded-for'] || '').split(',')[0].trim() : ''; return f || req.socket.remoteAddress || ''; };
-// 접속 제한은 프록시가 적어 준 맨 오른쪽 주소로 센다 (왼쪽은 방문자가 지어낼 수 있다)
-const hopIp = (req) => (TRUST_PROXY ? String(req.headers['x-forwarded-for'] || '').split(',').pop().trim() : '') || req.socket.remoteAddress || '';
 // 브라우저의 서버 호출과 서버 쪽 요청 잇기: 에이전트가 응답의 Server-Timing 에 적은 요청 번호를 브라우저가 알려 온다.
 // 이은 요청은 상세(구간)를 남긴다. 요청 기록보다 브라우저의 소식이 먼저 오면 기록이 올 때까지 기억해 둔다.
 const wanted = (S.wanted = new Map());

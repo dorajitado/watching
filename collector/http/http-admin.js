@@ -30,7 +30,7 @@ module.exports = function createAdminRoutes(S) {
       }
       const a = auth.handle(req, res, url.pathname, body, me, local);
       if (a) {
-        ops.auth(me, req.method, url.pathname, body, a[0], req.socket.remoteAddress);
+        if (a[2] !== false) ops.auth(me, req.method, url.pathname, body, a[0], S.hopIp(req)); // false: 아직 끝나지 않은 단계라 남길 것이 없다
         return sendJson(res, a[0], a[1]);
       }
       if (!me) return sendJson(res, 401, { error: '로그인이 필요합니다' });

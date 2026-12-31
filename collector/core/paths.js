@@ -9,6 +9,8 @@ const WEB_DIR = path.join(ROOT, 'web');
 const DATA_DIR = process.env.WATCHING_DATA || path.join(COLLECTOR_DIR, 'data');
 const KEY_FILE = process.env.WATCHING_PROJECT_FILE || path.join(COLLECTOR_DIR, 'project.json'); // 테스트는 임시 파일을 쓴다
 
+const RESET_FILE = path.join(DATA_DIR, 'reset-password.json'); // reset-password.js 가 남기고 수집 서버가 가져간다
+
 // 설치할 때 내려받는 이름(/install/<이름>) → agent 폴더 안의 자리.
 // 이름은 이미 설치된 에이전트가 자동 업데이트에 쓰므로 바꾸지 않는다. 여기 없는 이름은 내주지 않는다.
 const AGENT_FILES = {
@@ -20,4 +22,4 @@ const AGENT_FILES = {
 };
 const agentFile = (name) => (Object.hasOwn(AGENT_FILES, name) ? path.join(AGENT_DIR, AGENT_FILES[name]) : null);
 
-module.exports = { COLLECTOR_DIR, AGENT_DIR, WEB_DIR, DATA_DIR, KEY_FILE, agentFile };
+module.exports = { COLLECTOR_DIR, AGENT_DIR, WEB_DIR, DATA_DIR, KEY_FILE, RESET_FILE, agentFile };

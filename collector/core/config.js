@@ -2,6 +2,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const crypto = require('node:crypto');
+const { lock, lockDir } = require('./private');
 
 const PORT = Number(process.env.WATCHING_PORT || 7700);
 
@@ -21,6 +22,8 @@ if (!project.browserKey) {
   project.browserKey = 'wb_' + crypto.randomBytes(12).toString('hex');
   fs.writeFileSync(KEY_FILE, JSON.stringify(project, null, 2));
 }
+for (const d of [DATA_DIR, path.join(DATA_DIR, 'tls'), process.env.WATCHING_BACKUP_DIR || path.join(DATA_DIR, 'backup')]) lockDir(d);
+lock(KEY_FILE);
 // 기본은 이 PC 안에서만 수신. 다른 서버의 에이전트를 받으려면 project.json 에 "host": "0.0.0.0" 을 넣거나
 // WATCHING_HOST=0.0.0.0 으로 띄운다.
 const HOST = process.env.WATCHING_HOST || project.host || '127.0.0.1';

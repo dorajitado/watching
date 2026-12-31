@@ -459,7 +459,7 @@ const COMPARE = [
        [1, "SIEM: 로그 압축·보관 주기. 성능 지표는 못 찾음", "https://www.brainz.co.kr/tech-story/view/id/364"],
        [2, "추적 기본 60일, HBase TTL 로 조절", "https://github.com/pinpoint-apm/pinpoint/blob/master/hbase/scripts/hbase-create.hbase"],
        [2, "기본 XLog 30일 · 카운터 70일, 조절 가능", "https://github.com/scouter-project/scouter/blob/master/scouter.document/main/Configuration_kr.md"]]],
-    ["SSO · 2단계 인증", [0, ""],
+    ["SSO · 2단계 인증", [1, "인증 앱(OTP) 2단계 인증. SSO 는 없음"],
       [[2, "Okta·Entra ID SSO, OTP/메일 2단계 인증", "https://docs.whatap.io/account/sso"],
        [2, "OTP 2단계 인증 · SSO/LDAP 로그인 어댑터", "https://docs.jennifersoft.com/ko/jennifer5_releasenote/5_6_2"],
        [2, "exemONE: Azure(Entra ID) SSO, Google OTP", "https://docs.exemone.com/docs/관리/계정_및_권한/SSO_인증"],
