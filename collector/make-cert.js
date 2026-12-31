@@ -13,7 +13,7 @@ const os = require('node:os');
 const net = require('node:net');
 const path = require('node:path');
 
-const DIR = path.join(process.env.WATCHING_DATA || path.join(__dirname, 'data'), 'tls');
+const DIR = path.join(require('./core/paths').DATA_DIR, 'tls');
 const names = new Set(['localhost', '127.0.0.1', '::1', os.hostname(), 'host.docker.internal', ...process.argv.slice(2)]);
 for (const list of Object.values(os.networkInterfaces())) for (const a of list || []) if (!a.internal && a.family === 'IPv4') names.add(a.address);
 const san = [...names].filter(Boolean).map((n) => (net.isIP(n) ? `IP:${n}` : `DNS:${n}`)).join(',');

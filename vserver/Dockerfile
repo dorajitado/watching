@@ -3,8 +3,8 @@ FROM node:22-slim
 WORKDIR /app
 # 샘플 애플리케이션이 쓰는 PostgreSQL · MySQL 드라이버와 HTTP 클라이언트
 RUN npm install --no-audit --no-fund pg@8 mysql2@3 axios@1
-COPY agent/server-agent.js agent/tracer.js agent/auto.js agent/methods.js agent/reqinfo.js agent/mq.js agent/db-agent.js ./
-COPY agent/vendor ./vendor
+COPY agent/server-agent.js agent/db-agent.js agent/node/*.js ./
+COPY agent/node/vendor ./vendor
 COPY vserver/shop-api.js vserver/pay-api.js vserver/loadgen.js ./
 # 다섯 가지가 함께 돈다.
 #   server-agent.js : 서버 자원 수집

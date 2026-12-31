@@ -3,7 +3,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const crypto = require('node:crypto');
-const net = require('./ha-net');
+const net = require('./ha/ha-net');
 
 const args = process.argv.slice(2), opt = (k) => { const i = args.indexOf(k); return i < 0 ? '' : args.splice(i, 2)[1] || ''; };
 const myUrl = opt('--url').replace(/\/+$/, ''), force = args.includes('--force');
@@ -14,7 +14,7 @@ if (myUrl && !/^https?:\/\/[^\s,]+$/.test(myUrl)) die('--url 에는 http:// 또�
 
 (async () => {
   if (!force && !net.load() && fs.existsSync(path.join(net.DIR, 'watching.db'))) die(`이 컴퓨터에는 이미 수집 서버의 기록이 있습니다 (${path.join(net.DIR, 'watching.db')}).\n예비 서버가 되면 주 서버의 기록으로 바뀝니다. 그래도 괜찮으면 명령 끝에 --force 를 붙이세요. 지금 기록은 watching-before-standby.db 로 남겨 둡니다.`);
-  const cfg = require('./config'), CODE = code.toUpperCase();
+  const cfg = require('./core/config'), CODE = code.toUpperCase();
   const id = crypto.randomBytes(6).toString('hex');
   const hash = crypto.createHash('sha256').update('join:' + CODE).digest('hex').slice(0, 16);
   let res;

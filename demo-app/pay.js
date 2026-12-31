@@ -2,8 +2,8 @@
 // 여러 서비스를 거치는 요청이 추적 번호 하나로 이어지는 것(분산 추적)을 보여 주기 위한 것이다.
 // DB 와 카드사 호출은 지연만 흉내 낸다.
 const http = require('node:http');
-const { createTracer } = require('../agent/tracer');
-const reqinfo = require('../agent/reqinfo');
+const { createTracer } = require('../agent/node/tracer');
+const reqinfo = require('../agent/node/reqinfo');
 
 const PORT = Number(process.env.PAY_PORT || Number(process.env.DEMO_PORT || 7701) + 1);
 const tracer = createTracer({ agent: 'demo-pay', collector: process.env.WATCHING_URL || 'http://127.0.0.1:7700' });
