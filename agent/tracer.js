@@ -16,17 +16,29 @@ try {
 } catch (e) {
   console.error(`[watching] 인증서 파일을 읽을 수 없습니다: ${e.message}`);
 }
-function callCollector(url, { method = 'GET', headers = {}, body } = {}) {
-  if (!CA || !url.startsWith('https:')) return fetch(url, { method, headers, body, signal: AbortSignal.timeout(10000) });
+// fetch 를 쓰지 않는 까닭: 답 없이 멈춘 수집 서버로 보내던 연결이 남아 있으면 애플리케이션이 그만큼(최대 10초) 늦게 꺼진다.
+// http.request 는 연결을 붙잡지 않게 할 수 있다. 0.5초까지는 기다려(끝날 때 보내던 기록을 마저 보낸다) 그 뒤로는 놓아준다.
+const netOf = { 'http:': require('node:http'), 'https:': require('node:https') };
+const requestOf = { 'http:': netOf['http:'].request, 'https:': netOf['https:'].request }; // auto.js 가 바꾸기 전의 것
+const agentOf = {}; // 애플리케이션이 쓰는 기본 연결 묶음과 섞이지 않게 따로 둔다
+function callCollector(url, { method = 'GET', headers = {}, body } = {}, hop = 0) {
   return new Promise((resolve, reject) => {
-    const req = require('node:https').request(url, { method, headers, ca: CA, timeout: 10000 }, (res) => {
+    const u = new URL(url), pool = agentOf[u.protocol] || (agentOf[u.protocol] = new netOf[u.protocol].Agent({ keepAlive: true }));
+    const req = requestOf[u.protocol](u, { method, headers, agent: pool, ...(CA && u.protocol === 'https:' ? { ca: CA } : {}) }, (res) => {
+      if ((res.statusCode === 307 || res.statusCode === 308) && res.headers.location && hop < 3) {
+        res.resume(); clearTimeout(late); clearTimeout(letGo);
+        try { return resolve(callCollector(new URL(res.headers.location, u).href, { method, headers, body }, hop + 1)); } catch (e) { return reject(e); }
+      }
       let text = '';
       res.setEncoding('utf8');
       res.on('data', (d) => (text += d));
-      res.on('end', () => resolve({ ok: res.statusCode >= 200 && res.statusCode < 300, status: res.statusCode, text: async () => text }));
+      res.on('error', reject);
+      res.on('end', () => { clearTimeout(late); clearTimeout(letGo); resolve({ ok: res.statusCode >= 200 && res.statusCode < 300, status: res.statusCode, text: async () => text }); });
     });
-    req.on('timeout', () => req.destroy(new Error('timeout')));
-    req.on('error', reject);
+    const late = setTimeout(() => req.destroy(new Error('timeout')), 10000);
+    const letGo = setTimeout(() => { if (req.socket) req.socket.unref(); else req.once('socket', (s) => s.unref()); }, 500);
+    late.unref(); letGo.unref();
+    req.on('error', (e) => { clearTimeout(late); clearTimeout(letGo); reject(e); });
     req.end(body);
   });
 }
@@ -444,7 +456,7 @@ function createTracer({ agent, collector: where = 'http://127.0.0.1:7700', key =
       closeFunctions(tx, thrown);
       const end = Date.now();
       autoProfile(end - tx.start, tx.service);
-      finished.push({
+      finish({
         id: tx.id,
         trace: tx.parent || tx.out ? tx.trace : undefined,
         parent: tx.parent,
@@ -554,16 +566,43 @@ function createTracer({ agent, collector: where = 'http://127.0.0.1:7700', key =
   if (!RELEASE) { try { RELEASE = String(JSON.parse(require('fs').readFileSync(require('path').join(process.cwd(), 'package.json'), 'utf8')).version || '').slice(0, 60); } catch {} }
   const logBuf = [];
   // 수집 서버에 닿지 않으면 끝난 요청을 모아 두었다가 다시 보낸다 (애플리케이션 메모리를 지키려고 이 건수까지만).
+  // 건수만 세면 SQL 이 많은 요청이 쌓일 때 애플리케이션이 메모리 부족으로 죽는다: 크기로도 막는다. WATCHING_HOLD_MB(기본 20)
   const MAX_HELD = Math.max(0, Number(process.env.WATCHING_HOLD_TX || 20000));
+  const MAX_BYTES = Math.max(1, Number(process.env.WATCHING_HOLD_MB) || 20) * 1e6;
+  const SEND_BYTES = 1500000, TRY_BYTES = 200000; // 한 번에 보내는 크기 · 닿지 않는 동안 다시 해 볼 때의 크기 (글로 바꾸는 동안 애플리케이션이 멈추므로 작게)
+  const SIZE = Symbol('size'); // 이름이 글자가 아니므로 보내는 글에는 들어가지 않는다
+  let held = 0; // finished 에 든 것의 크기를 모두 더한 값 (어림)
+  const len = (v) => (typeof v === 'string' ? v.length : 0);
+  function sizeOf(x) {
+    let n = 1000;
+    for (const s of x.steps) {
+      n += 150 + len(s.name) + len(s.target) + len(s.err) + len(s.stack) + len(s.raw);
+      if (s.params) for (const v of s.params) n += 10 + len(v);
+      if (s.preview) n += 200 + s.preview.rows.length * s.preview.cols.length * 40;
+    }
+    if (x.stk) for (const k of x.stk) n += 50 + len(k.s);
+    return n;
+  }
+  function trim() {
+    if (held <= MAX_BYTES && finished.length <= MAX_HELD) return;
+    let i = 0; // 한도의 9할까지 한꺼번에 덜어 낸다 (한 건 올 때마다 배열을 밀지 않게)
+    while (i < finished.length && (held > MAX_BYTES * 0.9 || finished.length - i > MAX_HELD * 0.9)) held -= finished[i++][SIZE];
+    finished.splice(0, i); // 오래된 것부터 버린다
+    lostTx += i;
+  }
+  function finish(x) { x[SIZE] = sizeOf(x); held += x[SIZE]; finished.push(x); trim(); }
+  function take(max) {
+    let i = 0, n = 0;
+    while (i < finished.length && i < 2000 && (!i || n + finished[i][SIZE] <= max)) n += finished[i++][SIZE];
+    held -= n;
+    return finished.splice(0, i);
+  }
   const INST = `${os.hostname()}:${process.pid}${isMainThread ? '' : `:${threadId}`}`; // 같은 이름으로 여러 대가 돌 때 서로를 구분한다
   let lostTx = 0, lostSaid = 0;
   function keep(batch) {
+    for (const x of batch) held += x[SIZE];
     finished = batch.concat(finished);
-    if (finished.length > MAX_HELD) lostTx += finished.splice(0, finished.length - MAX_HELD).length; // 오래된 것부터 버린다
-    // 구간이 많은 요청은 건수가 적어도 메모리를 많이 쓴다: 구간 수로도 막는다 (MAX_HELD 의 20배)
-    let sum = 0, i = finished.length;
-    while (i > 0 && (sum += finished[i - 1].steps.length) <= MAX_HELD * 20) i--;
-    if (i > 0 && finished.length > 1) lostTx += finished.splice(0, Math.min(i, finished.length - 1)).length;
+    trim();
   }
   setInterval(() => {
     if (lostTx > lostSaid) { console.error(`[watching] 요청 기록 ${lostTx - lostSaid}건을 보내지 못하고 버렸습니다 (수집 서버에 닿지 않음). 애플리케이션에는 영향이 없습니다.`); lostSaid = lostTx; }
@@ -597,7 +636,7 @@ function createTracer({ agent, collector: where = 'http://127.0.0.1:7700', key =
     if (sending || (!round && now < restUntil)) return;
     if (!isMainThread && !took) return; // 일꾼 스레드(worker_threads): 요청을 직접 받는 스레드만 보낸다. 아니면 같은 앱이 두 벌로 보인다
     sending = true;
-    const batch = finished.splice(0, 2000);
+    const batch = take(failed ? TRY_BYTES : SEND_BYTES);
     sampleStacks(now);
     const payload = {
       type: 'app',
@@ -632,7 +671,7 @@ function createTracer({ agent, collector: where = 'http://127.0.0.1:7700', key =
     let body;
     try {
       for (body = JSON.stringify(payload); Buffer.byteLength(body) > 4e6; body = JSON.stringify(payload)) {
-        if (batch.length > 1) finished = batch.splice(Math.ceil(batch.length / 2)).concat(finished);
+        if (batch.length > 1) keep(batch.splice(Math.ceil(batch.length / 2)));
         else if (batch.length && !slim(batch[0])) batch.pop();
         else if (!batch.length) { delete payload.logs; break; }
       }
@@ -655,7 +694,7 @@ function createTracer({ agent, collector: where = 'http://127.0.0.1:7700', key =
         sending = false; failed = 0;
         tell(res.ok ? 'ok' : res.status);
         if (res.ok) { lastOk = Date.now(); urls.ok(); }
-        if (finished.length && round < 4) flush(round + 1); // 밀린 것이 있으면 이어서 보낸다
+        if (finished.length && round < 12) flush(round + 1); // 밀린 것이 있으면 이어서 보낸다
         if (res.status !== 200) return;
         const back = JSON.parse(await res.text());
         if (back.ctl && CONTROL_ON) setControl(back.ctl);

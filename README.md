@@ -53,6 +53,7 @@ npm run test:docker # 도커 안에서 전체. 실제 Redis · Kafka · Tomcat �
 | `collector-storage.test.js` | 재시작 뒤 유지, 저장 파일 잠금, 꺼져 있던 사이의 알림 |
 | `collector-smoke.test.js` | 모든 주소를 한 번씩 불러 서버 오류가 없는지 |
 | `agent.test.js` | SQL 값 가리기, 에이전트가 붙은 앱의 예외 전달, ESM 앱, 서버 에이전트 |
+| `agent-load.test.js` | 에이전트가 앱에 부담을 주지 않는지: 수집 서버가 꺼지거나 멈췄을 때의 메모리와 종료, 같은 SQL 을 되풀이할 때의 CPU (Node.js · Python) |
 | `flow.test.js` | 함수 흐름(부른 순서 · 깊이 · 예외 · 동시에 도는 요청 · 횟수 제한)과 로그 자동 수집: Node.js · Python · Java |
 | `java-agent.test.js` | Java 에이전트의 외부 호출 추적 (send · sendAsync · OkHttp), JBoss 처럼 켜지는 프로그램. JDK 가 없으면 건너뜀 |
 | `collector-upkeep.test.js` | 알림 재전송, 알림 잠시 끄기, 다시 켠 뒤의 "해소", 상태 확인 주소, 살아 있다는 신호, 백업, 알림 기록 조회, 시계 차이 · 늦은 기록, URL 내용 · 느림 확인 |
@@ -161,6 +162,7 @@ Java · Node.js · Python 이 같은 이름을 씁니다.
 | `WATCHING_STACK_MS=1000` | 이 시간(ms)을 넘긴 요청이 지금 멈춰 있는 코드 자리(액티브 스택)를 뜹니다. `0` 이면 끔 |
 | `WATCHING_MQ=0` | Redis · MongoDB · RabbitMQ · Kafka · Celery 를 기록하지 않습니다 |
 | `WATCHING_PROFILE=0` | 상시 프로파일링을 끕니다. 켜 두어도 앱이 거의 쉬고 있으면 뜨지 않습니다 (Node.js) |
+| `WATCHING_HOLD_MB=20` | 수집 서버에 닿지 않는 동안 앱의 메모리에 모아 둘 기록의 크기(MB, 어림). 넘으면 오래된 것부터 버립니다 (Node.js · Python) |
 | `WATCHING_DIAG=0` | 화면에서 스레드 덤프 · 설정 보기 같은 진단을 실행하지 못하게 합니다 |
 
 - 캐시와 메시지 큐는 **명령과 키의 모양만** 남깁니다(`user:1042` → `user:?`). 값 · 문서 · 메시지 내용은 남기지 않습니다.
@@ -175,6 +177,8 @@ gunicorn 의 기본 방식(sync)은 프로세스 하나가 한 번에 한 건만
 ## DB · 네트워크 장비
 
 화면의 명령 한 줄이 서비스로 설치하므로 재부팅해도 저절로 다시 켜집니다 (`install.sh --db` · `--snmp`, 윈도우는 `install.ps1 -Db` · `-Snmp`). 같은 PC 에서 다른 DB 나 장비로 한 번 더 실행하면 목록에 더해지고, `--remove <이름>` 으로 하나만 뺍니다.
+
+리눅스에서 systemd 서비스로 설치한 에이전트는 CPU 를 코어 하나의 절반, 메모리를 300MB 까지만 씁니다. 전에 설치한 서버는 설치 명령을 다시 실행해야 적용됩니다. 바꾸려면 `systemctl edit <서비스 이름>` 을 씁니다.
 
 ## 보관 기간과 되살리기
 
