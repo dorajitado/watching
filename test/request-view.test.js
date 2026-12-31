@@ -57,10 +57,9 @@ test('요청 정보: 푼 값 · 가린 값 · 끊긴 요청을 사람 말로 적
   assert.equal(V.info({ id: 'c', otel: true }), '');
 });
 
-test('호출 그림에서 고른 상자의 요약: 보던 요청이면 옮겨 가는 단추가 없고, 다른 요청이면 단추로만 간다', () => {
-  const EVIL = '"><img src=x onerror=1>', rows = [{ id: 'a', app: 'shop', service: 'POST /orders', elapsed: 380 }, { id: EVIL, app: EVIL, service: EVIL, elapsed: 250, error: EVIL, st: 500 }];
-  assert.doesNotMatch(V.pickLine(rows, 'a', 'a', () => '#000'), /data-go/);
-  const h = V.pickLine(rows, 'a', EVIL, () => '#000');
-  assert.match(h, /data-go/); assert.match(h, /실패 500/); assert.doesNotMatch(h, /<img/);
-  assert.equal(V.pickLine(rows, 'a', 'none', () => '#000'), '');
+test('호출 그림: 서비스와 DB 를 모두 누를 수 있고, DB 는 어느 요청이 무엇으로 불렀는지 함께 적는다', () => {
+  const rows = [{ id: 'a', app: 'shop', service: 'POST /orders', start: 0, end: 100, elapsed: 100, leaf: [{ k: 'sql', on: 'shop@db', sum: 5, n: 2, err: 0, max: 3, top: 'SELECT 1' }] }];
+  const html = V.map(rows, 'a', () => '#000', 900);
+  assert.match(html, /<button type="button" class="tb[^>]*data-tx="a"/);
+  assert.match(html, /<button type="button" class="tleaf[^>]*data-tx="a" data-k="sql" data-to="shop@db"/);
 });

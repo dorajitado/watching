@@ -126,7 +126,8 @@
   function map(rows, sel, color, avail, leaf = true) {
     const tree = group(rows), total = Math.max(1, Math.max(...rows.map((r) => r.end)) - Math.min(...rows.map((r) => r.start)));
     const all = [], ends2 = []; let deep = 0;
-    (function each(l, d) { for (const n of l) { n.d = d; if (!leaf) n.leaf = []; deep = Math.max(deep, d); all.push(n); each(n.kids, d + 1); } })(tree, 0);
+    // key: 나무에서의 자리(/0/1/). 고른 상자와 이어진 길을 찾는 데 쓴다. to: 상자를 누르면 볼 요청 (실패한 것, 없으면 가장 오래 걸린 것)
+    (function each(l, d, up) { l.forEach((n, i) => { n.d = d; n.key = `${up}${i}/`; n.to = (n.fails[0] || [...n.rows].sort((p, q) => q.elapsed - p.elapsed)[0]).id; if (!leaf) n.leaf = []; deep = Math.max(deep, d); all.push(n); each(n.kids, d + 1, n.key); }); })(tree, 0, '/');
     // 자리가 넉넉하면 DB · 외부 서비스도 따로 상자로 그리고, 좁으면 서비스 상자의 아랫줄에 적는다
     const GX = avail < 700 ? 26 : 56, GY = 12, LW = 168, LH = 46, ends = Math.max(0, ...all.filter((n) => n.leaf.length).map((n) => n.d + 1)), apart = ends && avail >= (deep + 1) * 150 + deep * GX + (ends > deep ? GX + LW : 0) + 6;
     const W = Math.max(138, Math.min(230, Math.floor((avail - 6 - deep * GX - (apart && ends > deep ? GX + LW : 0)) / (deep + 1)))), H = 72, high = (n) => H + (n.leaf.length && !apart ? 19 : 0);
@@ -134,64 +135,57 @@
     let y = 0;
     const put = (n) => { // 아래 것을 먼저 놓고, 그 가운데에 자신을 놓는다
       const h = high(n), x = n.d * (W + GX), from = y, ys = n.kids.map((k) => [put(k), k]);
-      if (apart) for (const f of n.leaf) { ys.push([y + LH / 2, { fails: f.err ? [1] : [] }]); ends2.push({ f, x: x + W + GX, y }); y += LH + GY; }
+      if (apart) n.leaf.forEach((f, i) => { const key = `${n.key}L${i}/`; ys.push([y + LH / 2, { fails: f.err ? [1] : [], key }]); ends2.push({ f, x: x + W + GX, y, key, to: n.to }); y += LH + GY; });
       let top = ys.length ? Math.max(from, (ys[0][0] + ys.at(-1)[0]) / 2 - h / 2) : from;
       y = Math.max(y, top + h + GY);
       boxes.push({ n, x, y: top, h });
-      for (const [ky, k] of ys) lines.push({ x1: x + W, y1: top + h / 2, x2: x + W + GX, y2: ky, bad: k.fails.length });
+      for (const [ky, k] of ys) lines.push({ x1: x + W, y1: top + h / 2, x2: x + W + GX, y2: ky, bad: k.fails.length, key: k.key });
       return top + h / 2;
     };
     tree.forEach(put);
     boxes.sort((a, b) => a.x - b.x || a.y - b.y); // 키보드(Tab)로도 부르는 순서대로 옮겨 다닌다
     const w = Math.max((deep + 1) * W + deep * GX, ...ends2.map((e) => e.x + LW)), h = Math.max(H, y - GY), pct = (v) => Math.max(2, Math.min(100, (v / total) * 100));
-    const arrow = (l) => { const m = (l.x1 + l.x2) / 2, c = l.bad ? C.crit : C.axis; return `<path d="M${l.x1} ${l.y1} C${m} ${l.y1} ${m} ${l.y2} ${l.x2 - 7} ${l.y2}" fill="none" stroke="${c}" stroke-width="1.5"/><path d="M${l.x2} ${l.y2} l-8 -4 v8 z" fill="${c}"/>`; };
+    const arrow = (l) => { const m = (l.x1 + l.x2) / 2, c = l.bad ? C.crit : C.axis; return `<g data-key="${l.key}"><path d="M${l.x1} ${l.y1} C${m} ${l.y1} ${m} ${l.y2} ${l.x2 - 7} ${l.y2}" fill="none" stroke="${c}" stroke-width="1.5"/><path d="M${l.x2} ${l.y2} l-8 -4 v8 z" fill="${c}"/></g>`; };
     const boxHtml = ({ n, x, y: t, h: bh }) => {
-      const st = n.rows.length === 1 ? n.rows[0].st : (n.fails[0] || {}).st, here = n.rows.some((r) => r.id === sel), to = (n.fails[0] || [...n.rows].sort((p, q) => q.elapsed - p.elapsed)[0]).id;
+      const st = n.rows.length === 1 ? n.rows[0].st : (n.fails[0] || {}).st, here = n.rows.some((r) => r.id === sel);
       const mark = n.fails.length ? `<span class="st critical">✕ ${n.rows.length > 1 ? `${n.fails.length}건 실패` : st || '실패'}</span>` : st >= 400 ? `<span class="st warning">! ${st}</span>` : '';
       const tip = `${n.app} · ${n.service}${n.fails.length ? ' · ' + n.fails[0].error : ''}\n걸린 시간 ${fmtMs(n.el)} · 그중 이 서비스가 쓴 시간 ${fmtMs(n.own)}${n.leaf.map((f) => ` · ${f.name} ${fmtMs(f.el)}`).join('')}`;
-      return `<button type="button" class="tb${n.fails.length ? ' bad' : ''}${here ? ' on' : ''}" style="left:${x}px;top:${t}px;width:${W}px;height:${bh}px" data-ids="${esc(n.rows.map((r) => r.id).join(' '))}" data-tx="${esc(to)}" title="${esc(tip)}">` +
-        `<span class="t1"><span class="badge" style="background:${color(n.app)}">${esc(n.app)}</span>${n.rows.length > 1 ? `<span class="xn">×${n.rows.length}</span>` : ''}${mark}</span><span class="t2 mono">${esc(n.service)}</span>` +
+      return `<button type="button" class="tb${n.fails.length ? ' bad' : ''}${here ? ' on' : ''}" style="left:${x}px;top:${t}px;width:${W}px;height:${bh}px" data-key="${n.key}" data-ids="${esc(n.rows.map((r) => r.id).join(' '))}" data-tx="${esc(n.to)}" title="${esc(tip)}">` +
+        `<span class="t1"><span class="badge" style="background:${color(n.app)}">${esc(n.app)}</span>${n.rows.length > 1 ? `<span class="xn">×${n.rows.length}</span>` : ''}${mark}${here ? '<span class="now" title="위쪽에 열려 있는 요청입니다">보는 중</span>' : ''}</span><span class="t2 mono">${esc(n.service)}</span>` +
         `<span class="t3"><span class="tbar"><i style="width:${pct(n.el)}%"></i><i style="width:${pct(n.own)}%;background:${n === worst ? C.orange : C.blue}"></i></span><b>${fmtMs(n.el)}</b></span>` +
         (n.leaf.length && !apart ? `<span class="t4">${n.leaf.map((f) => `${esc(f.name)} <b>${fmtMs(f.el)}</b>`).join(' · ')}</span>` : '') + '</button>';
     };
-    const endHtml = ({ f, x, y: t }) => `<div class="tleaf${f.err ? ' bad' : ''}" style="left:${x}px;top:${t}px;width:${LW}px;height:${LH}px" title="${esc(`${f.kind === 'db' ? 'DB' : f.prod || '외부 서비스'} ${f.name}${f.n ? `\n${f.n}번 불러 ${fmtMs(f.el)}${f.err ? ` · ${f.err}번 실패` : ''}\n가장 오래 걸린 것 ${fmtMs(f.max)}: ${f.top}` : ''}`)}">` +
+    const endHtml = ({ f, x, y: t, key, to }) => `<button type="button" class="tleaf${f.err ? ' bad' : ''}" data-key="${key}" data-tx="${esc(to)}" data-k="${f.kind === 'db' ? 'sql' : 'api'}" data-to="${esc(f.name)}" style="left:${x}px;top:${t}px;width:${LW}px;height:${LH}px" title="${esc(`${f.kind === 'db' ? 'DB' : f.prod || '외부 서비스'} ${f.name}${f.n ? `\n${f.n}번 불러 ${fmtMs(f.el)}${f.err ? ` · ${f.err}번 실패` : ''}\n가장 오래 걸린 것 ${fmtMs(f.max)}: ${f.top}` : ''}`)}">` +
       `<svg width="18" height="20" viewBox="0 0 18 20" aria-hidden="true">${f.kind === 'db' ? '<ellipse cx="9" cy="4" rx="7" ry="2.6"/><path d="M2 4v12c0 1.4 3.1 2.6 7 2.6s7-1.2 7-2.6V4M2 10c0 1.4 3.1 2.6 7 2.6s7-1.2 7-2.6"/>' : '<circle cx="9" cy="10" r="7"/><path d="M2 10h14M9 3c2.6 2.2 2.6 11.8 0 14M9 3c-2.6 2.2-2.6 11.8 0 14"/>'}</svg>` +
-      `<span><span class="mono">${esc(f.name)}</span><span class="note">${f.n ? `${f.n}번 · ` : ''}<b>${fmtMs(f.el)}</b>${f.err ? ` · <span class="st critical">✕ ${f.err}번 실패</span>` : ''}</span></span></div>`;
+      `<span><span class="mono">${esc(f.name)}</span><span class="note">${f.n ? `${f.n}번 · ` : ''}<b>${fmtMs(f.el)}</b>${f.err ? ` · <span class="st critical">✕ ${f.err}번 실패</span>` : ''}</span></span></button>`;
     return `<div class="tmap"><div class="tmi" style="width:${w}px;height:${h}px"><svg width="${w}" height="${h}" aria-hidden="true">${lines.map(arrow).join('')}</svg>${boxes.map(boxHtml).join('')}${ends2.map(endHtml).join('')}</div></div>` +
       `<div class="legend"><span><i class="sw" style="background:var(--line)"></i>걸린 시간</span><span><i class="sw" style="background:${C.blue}"></i>그 서비스가 스스로 쓴 시간</span><span><i class="sw" style="background:${C.orange}"></i>가장 오래 걸린 곳</span></div>`;
-  }
-  // 그림에서 고른 상자의 요약 한 줄. 보던 요청은 그대로 두고, 옮겨 가는 것은 단추를 눌렀을 때만 한다
-  function pickLine(rows, sel, id, color) {
-    const r = rows.find((v) => v.id === id);
-    if (!r) return '';
-    const res = r.error ? `<span class="st critical">✕ 실패${r.st ? ' ' + r.st : ''}</span>` : r.st >= 400 ? `<span class="st warning">! ${r.st}</span>` : '<span class="st ok">✓ 성공</span>';
-    return `<div class="tmsel" role="status"><span class="badge" style="background:${color(r.app)}">${esc(r.app)}</span><b class="mono">${esc(r.service)}</b><b>${fmtMs(r.elapsed)}</b>${res}` +
-      (r.id === sel ? '<span class="note">지금 보는 요청입니다</span>' : `<button class="chip" type="button" data-go="${esc(r.id)}">이 요청의 상세 보기 →</button>`) + (r.error ? `<div class="note">${esc(String(r.error).slice(0, 200))}</div>` : '') + '</div>';
   }
   // 패널을 넓히거나 창 크기를 바꾸면 폭에 맞춰 다시 그린다
   // 돌려주는 것: zoom(배율 | 'fit') · leaf(DB · 외부 서비스를 보일지)
   const eyes = new WeakMap(); // 그림이 놓인 자리 → 폭을 지켜보는 것
   function mount(host, rows, sel, color, pick) {
     if (eyes.has(host)) eyes.get(host).disconnect();
-    let w = 0, z = 1, leaf = true, now = sel; // now: 그림에서 고른 요청
+    let w = 0, z = 1, leaf = true, pin = null;
+    // 고른 상자에 테두리를 두르고, dim 이면 그 상자와 이어지지 않은 것을 흐리게 한다
+    const mark = () => {
+      const i = host.querySelector('.tmi');
+      if (!i) return;
+      const all = [...i.querySelectorAll('[data-key]')], box = pin && all.find((b) => b.dataset.ids && b.dataset.ids.split(' ').includes(pin.id));
+      const leafOf = box && pin.on != null ? all.find((b) => b.dataset.k === pin.k && b.dataset.to === pin.on && b.dataset.key.startsWith(box.dataset.key) && b.dataset.key.slice(box.dataset.key.length).startsWith('L')) : null, at = leafOf || box;
+      i.classList.toggle('dim', !!(at && pin.dim));
+      for (const b of all) { b.classList.toggle('pick', b === at); b.classList.toggle('rel', !!at && (b.dataset.key.startsWith(at.dataset.key) || at.dataset.key.startsWith(b.dataset.key))); if (b.tagName === 'BUTTON') b.setAttribute('aria-pressed', b === at); }
+    };
     const draw = () => {
       if (!host.isConnected) { if (eyes.has(host)) eyes.get(host).disconnect(); return; }
       const cw = host.clientWidth; if (!cw || Math.abs(cw - w) < 8) return;
-      w = cw; host.innerHTML = map(rows, now, color, w, leaf) + `<div class="tmline">${pickLine(rows, sel, now, color)}</div>`;
+      w = cw; host.innerHTML = map(rows, sel, color, w, leaf);
       host.querySelector('.tmi').style.zoom = z;
+      mark();
       const on = host.querySelector('.tb.on'), m = host.querySelector('.tmap');
       if (on) { m.scrollLeft = Math.max(0, on.offsetLeft - 20); m.scrollTop = Math.max(0, on.offsetTop - 60); }
     };
-    const choose = (id) => {
-      now = id;
-      host.querySelectorAll('.tb').forEach((b) => { const on = b.dataset.ids.split(' ').includes(id); b.classList.toggle('on', on); b.setAttribute('aria-pressed', on); });
-      host.querySelector('.tmline').innerHTML = pickLine(rows, sel, id, color);
-    };
-    host.addEventListener('click', (e) => {
-      const go = e.target.closest('[data-go]'), t = e.target.closest('[data-tx]');
-      if (go) return pick(go.dataset.go);
-      if (t && (!dragged || !e.detail)) choose(t.dataset.tx); // 키보드로 누른 것(detail 0)은 끌기와 헷갈리지 않는다
-    });
+    host.addEventListener('click', (e) => { const t = e.target.closest('[data-tx]'); if (dragged && e.detail) return; if (t) pick(t.dataset.tx, t.dataset.k ? { k: t.dataset.k, on: t.dataset.to } : null); else if (e.target.closest('.tmap')) pick(null); }); // 빈 곳은 선택 풀기. 키보드로 누른 것(detail 0)은 끌기와 헷갈리지 않는다
     // 빈 곳을 잡고 끌면 그림이 움직인다
     let from = null, dragged = false;
     host.addEventListener('pointerdown', (e) => { const m = e.target.closest('.tmap'); dragged = false; if (!m || e.button || e.pointerType === 'touch') return; from = { x: e.clientX, y: e.clientY, l: m.scrollLeft, t: m.scrollTop, m }; });
@@ -200,7 +194,8 @@
     draw();
     const eye = new ResizeObserver(draw); eye.observe(host); eyes.set(host, eye);
     const again = () => { w = 0; draw(); };
-    return {
+    const api = {
+      onzoom: null, // Ctrl+휠로 배율이 바뀌면 부른다
       zoom(to) {
         const m = host.querySelector('.tmap'), i = host.querySelector('.tmi');
         if (!i) return z;
@@ -209,8 +204,20 @@
         return z;
       },
       leaf(on) { leaf = on; again(); },
+      pin(v) { pin = v; mark(); }, // { id, k, on, dim } 고른 요청(과 그 요청이 부른 DB · 외부 서비스)
     };
+    // Ctrl(⌘)+휠: 마우스가 가리키는 곳을 그대로 두고 키우거나 줄인다
+    host.addEventListener('wheel', (e) => {
+      const m = e.target.closest('.tmap');
+      if (!m || !(e.ctrlKey || e.metaKey)) return;
+      e.preventDefault();
+      const b = m.getBoundingClientRect(), k = b.width / m.offsetWidth || 1, px = (e.clientX - b.left) / k, py = (e.clientY - b.top) / k, was = z;
+      api.zoom(z * (e.deltaY < 0 ? 1.1 : 1 / 1.1));
+      m.scrollLeft = (m.scrollLeft + px) * (z / was) - px; m.scrollTop = (m.scrollTop + py) * (z / was) - py;
+      if (api.onzoom) api.onzoom(z);
+    }, { passive: false });
+    return api;
   }
 
-  window.requestView = { country, info, wire, whoHtml, map, mount, pickLine, group, curl, say, level };
+  window.requestView = { country, info, wire, whoHtml, map, mount, group, curl, say, level };
 })();

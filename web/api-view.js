@@ -22,7 +22,7 @@
     if (url) list.push(['URL 응답시간', `/api/history?kind=url&name=${enc(url)}`, '확인할 때마다의 응답시간과 성공 여부.']);
     if (net) list.push(['네트워크 장비', `/api/net/${enc(net)}`, '포트별 연결 상태와 통신량.']);
     if (mw) list.push(['미들웨어', `/api/mw/${enc(mw)}`, '웹서버 · 메시지 큐 · 캐시의 지금 값(last)과 시간순 값(points). from, to (밀리초 시각)로 기간을 정합니다.']);
-    list.push(['보고서', '/api/report', '기간 요약(요청 수 · 응답 · 에러율 · 자원 · 알림). from, to 를 안 주면 최근 24시간.']);
+    list.push(['보고서', '/api/report', '기간 요약. from, to 를 안 주면 최근 24시간. kind 로 종류(server, app, db, web, url, net, mw, alert), name 으로 대상, unit(day, week, month)으로 견줄 앞 기간을 정합니다.']);
     list.push(['사용량', '/api/usage?days=30', '대상별로 받은 데이터 양.']);
     return list;
   }

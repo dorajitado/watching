@@ -1,19 +1,25 @@
 // 보고서(기간 요약)와 사용자 지정 대시보드 저장.
 // 보고서: 고른 기간 동안 대상마다 얼마나 일했고 문제가 있었는지 한 장으로 정리한다. 화면에서 보거나, 매일 · 매주 메일로 받는다.
-module.exports = function createReport({ storage, targets }) {
+const createKinds = require('./report-kinds');
+const { KINDS, shiftOf } = createKinds;
+
+module.exports = function createReport({ storage, targets, servers, limit }) {
   const db = storage.db;
+  const kinds = db ? createKinds({ storage, targets, servers, limit }) : null;
   const one = (sql, ...a) => db.prepare(sql).get(...a) || {};
   const all = (sql, ...a) => db.prepare(sql).all(...a);
   const has = (t) => !!one("SELECT name FROM sqlite_master WHERE type = 'table' AND name = ?", t).name;
 
-  function build(from, to) {
-    const out = one1(from, to), len = to - from, floor = Date.now() - storage.keepMs;
-    // 앞의 같은 길이와 견준다. 그때의 기록이 남아 있을 때만 (없는데 0과 견주면 "크게 늘었다"가 된다)
-    const before = one1(from - len, from);
+  // to 는 들어가지 않는다 (어제 = 어제 0시부터 오늘 0시 앞까지)
+  function build(from, to, unit) {
+    const out = one1(from, to - 1), len = to - from, floor = Date.now() - storage.keepMs, [pf, pt] = shiftOf(from, to, unit);
+    Object.assign(out, { kind: 'all', title: KINDS.all, to, pf, pt });
+    // 앞의 같은 기간과 견준다 (어제 · 지난주 · 지난달의 같은 만큼). 그때의 기록이 남아 있을 때만 (없는데 0과 견주면 "크게 늘었다"가 된다)
+    const before = one1(pf, pt - 1);
     const pick = (list, name) => list.find((x) => x.name === name);
     const cmp = (a, b, keys) => { for (const x of a) { const o = pick(b, x.name); x.prev = o && (o.cover == null || o.cover >= 50) ? Object.fromEntries(keys.map((k) => [k, o[k]])) : null; } };
     cmp(out.apps, before.apps, ['n', 'avg', 'errRate']); cmp(out.servers, before.servers, ['cpu', 'mem']); cmp(out.dbs, before.dbs, ['conn', 'slow']); cmp(out.urls, before.urls, ['up', 'ms']);
-    out.alerts.prev = from - len >= floor ? before.alerts.total : null;
+    out.alerts.prev = pf >= floor ? before.alerts.total : null;
     // 추이: 하루 이하면 1시간, 길면 하루씩
     const step = len <= 2 * 86400000 ? 3600000 : 86400000, off = new Date(from).getTimezoneOffset() * 60000;
     const cell = (t) => Math.floor((t - off) / step) * step + off, bars = new Map();
@@ -25,7 +31,7 @@ module.exports = function createReport({ storage, targets }) {
     for (const e of all("SELECT t FROM events WHERE t BETWEEN ? AND ? AND level NOT IN ('resolved', 'ok')", from, to)) { const b = bars.get(cell(e.t)); if (b) b.alerts++; }
     out.trend = { step, rows: [...bars.values()].map((b) => ({ t: b.t, n: Math.round(b.n), err: Math.round(b.err), avg: b.n ? b.w / b.n : null, alerts: b.alerts })) };
     out.services = all('SELECT name AS app, service, SUM(n) AS n, SUM(total) AS total, MAX(mx) AS mx, SUM(err) AS err FROM svc_stats WHERE minute BETWEEN ? AND ? GROUP BY name, service ORDER BY total DESC LIMIT 10', from, to).map((r) => ({ ...r, avg: r.n ? r.total / r.n : 0, errRate: r.n ? (r.err / r.n) * 100 : 0 }));
-    const old = new Map(all('SELECT name AS app, service, SUM(n) AS n, SUM(total) AS total FROM svc_stats WHERE minute BETWEEN ? AND ? GROUP BY name, service', from - len, from - 1).map((r) => [r.app + '\0' + r.service, r.n ? r.total / r.n : null]));
+    const old = new Map(all('SELECT name AS app, service, SUM(n) AS n, SUM(total) AS total FROM svc_stats WHERE minute BETWEEN ? AND ? GROUP BY name, service', pf, pt - 1).map((r) => [r.app + '\0' + r.service, r.n ? r.total / r.n : null]));
     for (const s of out.services) s.prevAvg = old.get(s.app + '\0' + s.service) || null;
     out.webErrs = has('rum_errs') ? all("SELECT app, name, COUNT(*) AS n, COUNT(DISTINCT sid) AS sids FROM rum WHERE type = 'error' AND t BETWEEN ? AND ? GROUP BY app, name ORDER BY n DESC LIMIT 5", from, to) : [];
     return out;
@@ -79,14 +85,14 @@ module.exports = function createReport({ storage, targets }) {
   const ms = (v) => (v == null ? '–' : v >= 1000 ? (v / 1000).toFixed(2) + '초' : Math.round(v) + 'ms');
   // 앞 기간보다 얼마나 달라졌는지 (5% 안쪽은 같은 것으로 본다)
   const diff = (now, was) => { if (!was || !now) return ''; const p = Math.round((now / was - 1) * 100); return Math.abs(p) < 5 ? '' : ` <span style="color:#667;font-size:12px">${p > 0 ? '▲' : '▼'}${Math.abs(p)}%</span>`; };
-  function mail(r, title, dashUrl) {
+  function mail(r, title, dashUrl, link = `${dashUrl}/#/report/`) {
     const th = 'style="text-align:left;padding:6px 10px;font-size:12px;color:#667;border-bottom:1px solid #dde"';
     const td = 'style="padding:6px 10px;font-size:13px;border-bottom:1px solid #eef"';
     const table = (heads, rows) => (rows.length ? `<table cellspacing="0" cellpadding="0" style="width:100%;border-collapse:collapse;margin:6px 0 18px"><tr>${heads.map((h) => `<th ${th}>${h}</th>`).join('')}</tr>${rows.map((c) => `<tr>${c.map((x) => `<td ${td}>${x}</td>`).join('')}</tr>`).join('')}</table>` : '');
     const sec = (name, body) => (body ? `<h3 style="font-size:14px;margin:14px 0 2px">${name}</h3>${body}` : '');
     const head = r.verdict.ok ? '✓ 큰 문제 없이 지나갔습니다' : `! 확인이 필요한 일이 있었습니다`;
     const html = `<div style="font-family:system-ui,'Malgun Gothic',sans-serif;max-width:720px;margin:0 auto;color:#223">
-<div style="border-top:4px solid ${r.verdict.ok ? '#2e9d5b' : '#d98a00'};padding:16px 0 6px"><div style="font-size:12px;color:#667">Watching · ${esc(title)} · ${stamp(r.from)} ~ ${stamp(r.to)}</div>
+<div style="border-top:4px solid ${r.verdict.ok ? '#2e9d5b' : '#d98a00'};padding:16px 0 6px"><div style="font-size:12px;color:#667">Watching · ${esc(title)} · ${stamp(r.from)} ~ ${stampEnd(r.to)}</div>
 <div style="font-size:20px;font-weight:700;margin-top:4px">${head}</div>
 <div style="font-size:13px;color:#445;margin-top:6px">알림 ${r.alerts.total}건${r.verdict.worst.length ? ' · ' + r.verdict.worst.map(esc).join(' · ') : ''}</div></div>
 ${sec('애플리케이션', table(['이름', '요청 수', '평균 응답', '에러율', '가장 바쁠 때'], r.apps.map((a) => [esc(a.name), Math.round(a.n).toLocaleString() + diff(a.n, a.prev && a.prev.n), ms(a.avg) + diff(a.avg, a.prev && a.prev.avg), a.errRate.toFixed(2) + '%', `1초에 ${Math.round(a.peak)}건`])))}
@@ -96,17 +102,52 @@ ${sec('시간을 많이 쓴 기능', table(['애플리케이션', '기능', '요
 ${sec('URL', table(['이름', '접속 성공률', '평균 응답', '실패'], r.urls.map((u) => [esc(u.name), u.up.toFixed(2) + '%', ms(u.ms), u.fail + '번'])))}
 ${sec('시간을 가장 많이 쓴 SQL', table(['애플리케이션', 'SQL', '실행', '평균'], r.slow.map((s) => [esc(s.app), `<code style="font-size:12px">${esc(s.sql.slice(0, 120))}</code>`, Math.round(s.n).toLocaleString() + '번', ms(s.avg)])))}
 ${sec('알림', table(['언제', '대상', '내용'], r.alerts.list.slice(0, 15).map((e) => [stamp(e.t), esc(e.tname || ''), esc(e.title) + (e.detail ? ` <span style="color:#667">— ${esc(e.detail)}</span>` : '')])))}
-<div style="margin:18px 0"><a href="${esc(dashUrl)}/#/report/" style="background:#2f6fde;color:#fff;text-decoration:none;padding:9px 16px;border-radius:6px;font-size:13px">대시보드에서 자세히 보기</a></div>
+<div style="margin:18px 0"><a href="${esc(link)}" style="background:#2f6fde;color:#fff;text-decoration:none;padding:9px 16px;border-radius:6px;font-size:13px">대시보드에서 자세히 보기</a></div>
 <div style="font-size:11px;color:#889">이 메일은 Watching 의 보고서 설정에 따라 자동으로 보낸 것입니다.</div></div>`;
-    const text = [`Watching ${title} (${stamp(r.from)} ~ ${stamp(r.to)})`, head, `알림 ${r.alerts.total}건`, ...r.verdict.worst,
+    const text = [`Watching ${title} (${stamp(r.from)} ~ ${stampEnd(r.to)})`, head, `알림 ${r.alerts.total}건`, ...r.verdict.worst,
       ...r.apps.map((a) => `[앱] ${a.name}: 요청 ${Math.round(a.n)} · 평균 ${ms(a.avg)} · 에러율 ${a.errRate.toFixed(2)}%`),
       ...r.servers.map((s) => `[서버] ${s.name}: CPU ${s.cpu.toFixed(0)}% (최고 ${s.cpuMax.toFixed(0)}%) · 메모리 ${s.mem.toFixed(0)}%`),
-      ...r.dbs.map((d) => `[DB] ${d.name}: 접속 ${d.conn.toFixed(0)} · 느린 쿼리 ${d.slow}번`), `${dashUrl}/#/report/`].join('\n');
+      ...r.dbs.map((d) => `[DB] ${d.name}: 접속 ${d.conn.toFixed(0)} · 느린 쿼리 ${d.slow}번`), link].join('\n');
     return { subject: `[Watching] ${title} · ${r.verdict.ok ? '정상' : '확인 필요'} · 알림 ${r.alerts.total}건`, text, html };
   }
 
+  // 종류별 보고서의 메일: 화면과 같은 내용을 표로 보낸다. 막대는 메일에서 깨지기 쉬워 빼고, 날짜별 칸은 열이 많으면(시간별 · 월간) 화면으로 넘긴다.
+  const stampEnd = (t) => (t === new Date(t).setHours(0, 0, 0, 0) ? stamp(t - 60000).replace(/\d\d:\d\d$/, '24:00') : stamp(t)); // 하루의 끝은 24시로 적는다
+  const LEAD = { critical: '#c62828', warning: '#a65f00' };
+  function mailDoc(r, title, link) {
+    const cell = (c) => { const o = c && typeof c === 'object' ? c : { v: c }; const d = o.d != null && Math.abs(o.d) >= 5 ? ` <span style="color:#667;font-size:12px">${o.d > 0 ? '▲' : '▼'}${Math.abs(o.d)}%</span>` : ''; const v = esc(o.v); return `<span style="${o.lv ? `color:${LEAD[o.lv] || '#223'};font-weight:600;` : ''}${o.mono ? 'font-family:Consolas,monospace;font-size:12px;' : ''}">${o.lv ? '! ' : ''}${v}</span>${d}${o.note ? ` <span style="color:#667;font-size:12px">${esc(o.note)}</span>` : ''}`; };
+    const box = (h, body, note) => `<h3 style="font-size:14px;margin:18px 0 2px">${esc(h)}${note ? ` <span style="font-weight:400;font-size:12px;color:#667">${esc(note)}</span>` : ''}</h3>${body}`;
+    const tb = (heads, rows) => `<table cellspacing="0" cellpadding="0" style="width:100%;border-collapse:collapse;margin:6px 0 4px"><tr>${heads.map(([h, n]) => `<th style="text-align:${n ? 'right' : 'left'};padding:6px 8px;font-size:12px;color:#667;border-bottom:1px solid #dde">${esc(h)}</th>`).join('')}</tr>${rows.map((row) => `<tr>${row.map((c, i) => `<td style="text-align:${heads[i] && heads[i][1] ? 'right' : 'left'};padding:6px 8px;font-size:13px;border-bottom:1px solid #eef;vertical-align:top;word-break:break-word">${cell(c)}</td>`).join('')}</tr>`).join('')}</table>`;
+    const parts = r.sections.map((s) => {
+      if (s.type === 'table') return box(s.title, s.rows.length ? tb(s.heads, s.rows.slice(0, 15)) + (s.rows.length > 15 ? `<div style="font-size:12px;color:#667">15줄까지만 담았습니다. 나머지 ${s.rows.length - 15}줄은 대시보드에 있습니다.</div>` : '') : `<div style="font-size:13px;color:#667;margin:6px 0">${esc(s.empty || '')}</div>`, s.note);
+      if (s.type === 'grid' && s.heads.length <= 8) return box(s.title, tb([['이름', 0], ...s.heads.map((h) => [h, 1])], s.rows.map((x) => [x.name, ...x.cells.map((c) => (c ? { v: c.v, lv: c.lv } : '–'))])), s.note);
+      return '';
+    }).join('');
+    const head = r.empty ? '이 기간에 받은 데이터가 없습니다' : r.ok ? '✓ 큰 문제 없이 지나갔습니다' : '! 확인이 필요한 일이 있었습니다', good = r.ok && !r.empty;
+    const html = `<div style="font-family:system-ui,'Malgun Gothic',sans-serif;max-width:820px;margin:0 auto;color:#223">
+<div style="border-top:4px solid ${good ? '#2e9d5b' : '#d98a00'};padding:16px 0 6px"><div style="font-size:12px;color:#667">Watching · ${esc(title)}${r.name ? ' · ' + esc(r.name) : ''} · ${stamp(r.from)} ~ ${stampEnd(r.to)}</div>
+<div style="font-size:20px;font-weight:700;margin-top:4px">${head}</div>${r.worst.length ? `<div style="font-size:13px;color:#445;margin-top:6px;line-height:1.7">${r.worst.map(esc).join('<br>')}</div>` : ''}</div>
+${r.tiles.length ? `<table cellspacing="0" cellpadding="0" style="width:100%;border-collapse:collapse;margin:10px 0"><tr>${r.tiles.map(([t, v, u, s]) => `<td style="padding:10px;border:1px solid #dde;vertical-align:top;width:${Math.floor(100 / r.tiles.length)}%"><div style="font-size:12px;color:#667">${esc(t)}</div><div style="font-size:20px;font-weight:700">${esc(v)}<span style="font-size:12px;font-weight:400"> ${esc(u)}</span></div><div style="font-size:12px;color:#667">${esc(s)}</div></td>`).join('')}</tr></table>` : ''}
+${parts}
+<div style="margin:20px 0"><a href="${esc(link)}" style="background:#2f6fde;color:#fff;text-decoration:none;padding:9px 16px;border-radius:6px;font-size:13px">대시보드에서 자세히 보기</a></div>
+<div style="font-size:11px;color:#889">이 메일은 Watching 의 보고서 화면에서 보낸 것입니다.</div></div>`;
+    const plain = (c) => { const o = c && typeof c === 'object' ? c : { v: c }; return `${o.v}${o.note ? ` (${o.note})` : ''}`; }, main = r.sections.find((s) => s.type === 'table');
+    const text = [`Watching ${title}${r.name ? ' · ' + r.name : ''} (${stamp(r.from)} ~ ${stampEnd(r.to)})`, head, ...r.worst, ...r.tiles.map(([t, v, u, s]) => `${t}: ${v}${u} (${s})`), ...(main ? main.rows.slice(0, 15).map((x) => x.map((c, i) => (i ? `${main.heads[i][0]} ${plain(c)}` : `[${plain(c)}]`)).join(' · ')) : []), link].join('\n');
+    return { subject: `[Watching] ${title}${r.name ? ' · ' + r.name : ''} · ${r.empty ? '데이터 없음' : r.ok ? '정상' : '확인 필요'}`, text, html };
+  }
+  const ymd = (t) => { const d = new Date(t); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`; };
+  // 메일의 단추: 같은 종류 · 같은 기간의 보고서가 바로 열리는 주소
+  const linkOf = (dash, { kind, name, unit, from, to }) => `${dash}/#/report?k=${kind || 'all'}${unit ? `&u=${unit}&d=${ymd(from)}` : `&t=${from}-${to}`}${name ? '&n=' + encodeURIComponent(name) : ''}`;
+  // 보낼 메일 하나. kind 를 안 주면 종합 보고서
+  function letter(title, from, to, { kind = 'all', name = '', unit = '' } = {}, dash) {
+    const link = linkOf(dash, { kind, name, unit, from, to });
+    if (kind === 'all') return mail(build(from, to, unit), title.replace('보고서', '종합 보고서'), dash, link);
+    return mailDoc(kinds.build(kind, name, from, to, unit), title.replace('보고서', KINDS[kind] + ' 보고서'), link);
+  }
+  const cleanKinds = (l) => { const k = Object.keys(KINDS).filter((x) => Array.isArray(l) && l.includes(x)); return k.length ? k : ['all']; };
+
   // ---------- 설정: 정기 메일 · 사용자 지정 대시보드 ----------
-  const SCHED_DEF = { daily: false, weekly: false, hour: 9, lastDaily: '', lastWeekly: '' };
+  const SCHED_DEF = { daily: false, weekly: false, hour: 9, lastDaily: '', lastWeekly: '', kinds: ['all'] };
   let sched = { ...SCHED_DEF, ...(storage.getSetting('reportSched') || {}) };
   const METRICS = {
     server: ['cpu', 'mem', 'disk', 'ioUtil', 'us', 'sy', 'wa', 'st', 'swap', 'cache', 'gpu', 'gpuMem', 'rx', 'tx'], app: ['tps', 'avg', 'err', 'errRate', 'active', 'heap', 'rss', 'lag', 'gcMs', 'pcpu', 'threads'],
@@ -122,11 +163,14 @@ ${sec('알림', table(['언제', '대상', '내용'], r.alerts.list.slice(0, 15)
   }));
   let boards = cleanBoards(storage.getSetting('dashboards'));
   return {
-    build, mail,
+    build, mail, letter,
+    kind: (k, name, from, to, unit) => (Object.hasOwn(KINDS, k) && k !== 'all' ? kinds.build(k, name, from, to, unit) : build(from, to, unit)),
+    // 정기 메일로 보낼 종류. 등록된 대상이 하나도 없는 종류는 빈 보고서가 가지 않게 뺀다
+    mailKinds: () => cleanKinds(sched.kinds).filter((k) => k === 'all' || k === 'alert' || [...targets.values()].some((t) => t.kind === k)),
     sched: () => sched,
     setSched(p, now = Date.now()) {
       const was = { ...sched };
-      sched = { ...sched, daily: !!(p && p.daily), weekly: !!(p && p.weekly), monthly: !!(p && p.monthly), hour: Math.min(23, Math.max(0, Math.round(Number(p && p.hour)) || 0)) };
+      sched = { ...sched, daily: !!(p && p.daily), weekly: !!(p && p.weekly), monthly: !!(p && p.monthly), hour: Math.min(23, Math.max(0, Math.round(Number(p && p.hour)) || 0)), kinds: cleanKinds(p && p.kinds ? p.kinds : sched.kinds) };
       // 방금 켠 것은 다음 때부터 보낸다 (켜자마자 지난주 · 지난달 것이 날아가지 않게)
       const key = (d) => `${d.getFullYear()}-${d.getMonth() + 1}-${d.getDate()}`;
       for (const [k, last, ok] of [['daily', 'lastDaily', () => true], ['weekly', 'lastWeekly', (d) => d.getDay() === 1], ['monthly', 'lastMonthly', (d) => d.getDate() === 1]]) {
@@ -151,12 +195,12 @@ ${sec('알림', table(['언제', '대상', '내용'], r.alerts.list.slice(0, 15)
       const key = (d) => `${d.getFullYear()}-${d.getMonth() + 1}-${d.getDate()}`;
       const out = [];
       const daily = sched.daily && latest(() => true);
-      if (daily && sched.lastDaily !== key(daily)) { sched.lastDaily = key(daily); out.push({ title: '일일 보고서', from: daily.getTime() - 86400000, to: daily.getTime() }); }
+      if (daily && sched.lastDaily !== key(daily)) { sched.lastDaily = key(daily); out.push({ title: '일일 보고서', unit: 'day', from: daily.getTime() - 86400000, to: daily.getTime() }); }
       const weekly = sched.weekly && latest((d) => d.getDay() === 1);
-      if (weekly && sched.lastWeekly !== key(weekly)) { sched.lastWeekly = key(weekly); out.push({ title: '주간 보고서', from: weekly.getTime() - 7 * 86400000, to: weekly.getTime() }); }
+      if (weekly && sched.lastWeekly !== key(weekly)) { sched.lastWeekly = key(weekly); out.push({ title: '주간 보고서', unit: 'week', from: weekly.getTime() - 7 * 86400000, to: weekly.getTime() }); }
       // 매달 1일: 지난달 1일 0시 ~ 이번 달 1일 0시
       const monthly = sched.monthly && latest((d) => d.getDate() === 1);
-      if (monthly && sched.lastMonthly !== key(monthly)) { sched.lastMonthly = key(monthly); out.push({ title: '월간 보고서', from: new Date(monthly.getFullYear(), monthly.getMonth() - 1, 1).getTime(), to: monthly.getTime() }); }
+      if (monthly && sched.lastMonthly !== key(monthly)) { sched.lastMonthly = key(monthly); out.push({ title: '월간 보고서', unit: 'month', from: new Date(monthly.getFullYear(), monthly.getMonth() - 1, 1).getTime(), to: monthly.getTime() }); }
       if (out.length) storage.setSetting('reportSched', sched);
       return out;
     },
