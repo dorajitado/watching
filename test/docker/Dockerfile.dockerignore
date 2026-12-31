@@ -1,0 +1,13 @@
+.git
+.env
+**/*.log
+**/*.pem
+**/*.key
+**/*.crt
+**/__pycache__
+collector/data
+collector/project.json
+watching.conf
+/node_modules
+test/lib-java
+test/lib-python

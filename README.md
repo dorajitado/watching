@@ -39,6 +39,7 @@ node start.js
 ```
 npm test            # 전체 (약 1분 반)
 npm run test:quick  # 서버를 띄우지 않는 단위 테스트만 (1초)
+npm run test:docker # 도커 안에서 전체. 실제 Redis · Kafka · Tomcat 등으로 하는 테스트까지 건너뛰지 않는다
 ```
 
 테스트는 실행할 때마다 빈 포트에 시험용 수집 서버를 따로 띄우고 임시 폴더에 저장합니다. 돌고 있는 수집 서버와 그 데이터 · 프로젝트 키는 건드리지 않습니다. 따로 설치할 것은 없습니다 (Node.js 내장 `node:test`). 윈도우와 리눅스(도커, JDK 21 · Python 3.14)에서 모두 돌려 봤습니다.
@@ -77,6 +78,10 @@ npm run test:quick  # 서버를 띄우지 않는 단위 테스트만 (1초)
 ### 실제 라이브러리로 하는 테스트 (선택)
 
 OkHttp · Apache HttpClient · Tomcat · Flask · FastAPI 로 확인하는 테스트는 라이브러리가 있을 때만 돌고, 없으면 건너뜁니다. 저장소에는 라이브러리를 넣지 않습니다.
+
+**도커로 한 번에**: 도커만 있으면 `npm run test:docker` 로 라이브러리와 서버를 모두 갖춰 전체 테스트를 돌립니다. 처음에는 이미지를 받느라 오래 걸립니다. 하나라도 건너뛰면 실패로 끝납니다. 파일 하나만 돌리려면 `npm run test:docker -- test/mq.test.js`, 띄워 둔 서버를 내리려면 `docker compose -f docker-compose.test.yml down` 입니다. 버전은 `test/docker/` 에 있습니다.
+
+직접 갖추려면:
 
 - **Java**: `test/lib-java/` 폴더에 Maven Central 의 jar 를 둡니다 — `okhttp-4.12.0`, `okio-jvm-3.6.0`, `kotlin-stdlib-1.9.10`, `okhttp-3.14.9`, `okio-1.17.2`, `httpclient-4.5.14`, `httpcore-4.4.16`, `commons-logging-1.2`, `commons-codec-1.11`, `httpclient5-5.3.1`, `httpcore5-5.2.4`, `httpcore5-h2-5.2.4`, `slf4j-api-1.7.36`, `tomcat-embed-core-10.1.31`, `jakarta.annotation-api-2.1.1`
 - **Python**: `python -m venv test/lib-python` 으로 가상 환경을 만들고 그 안에 `pip install flask requests fastapi uvicorn httpx aiohttp`
