@@ -370,10 +370,10 @@ function lineChart(id, getData, opt) {
     const win = own ? own.to - own.from : hist ? H.to - Math.min(H.from, H.rows.length ? H.rows[0].t : H.from) : LIVE; // 첫 칸이 기간보다 조금 먼저 시작하면 거기에 맞춘다
     const now = own ? own.to : hist ? H.to : flow ? flowNow(all) : Date.now();
     const from = now - win - (flow ? 5000 : 0); // 흐를 때는 왼쪽 밖의 값도 조금 남겨, 선이 끝에서 뚝 잘리지 않고 밀려 나가게 한다
-    const box = { L: 40, T: 8, R: 10, B: 20, w, h };
     const data = own ? getData().filter((d) => d.v != null) : hist ? H.rows.map((r) => ({ t: r.t, v: HIST[id](r) })).filter((d) => d.v != null) : (all || getData()).filter((d) => d.t >= from);
     const before = opt.ghost ? opt.ghost().filter((d) => d.t >= now - win && d.t <= now) : [];
     const yMax = opt.max || niceCeil(Math.max(opt.min || 1, ...data.map((d) => d.v), ...before.map((d) => d.v)));
+    const box = { L: Math.max(40, Math.ceil(Math.max(...[yMax, yMax / 2].map((v) => g.measureText(opt.fmt(v)).width))) + 8), T: 8, R: 10, B: 20, w, h }; // 긴 눈금 글자(예: 19.1 MB)가 잘리지 않게
     const X = (t) => box.L + ((t - (now - win)) / win) * (w - box.L - box.R);
     const Y = (v) => box.T + (1 - Math.min(v, yMax) / yMax) * (h - box.T - box.B);
     drawFrame(g, box, now, yMax, opt.fmt, win, glide);
@@ -2049,8 +2049,9 @@ function describe(t) {
     const s = (D.dbs[t.name] || EMPTY.db).last;
     if (!s) return '';
     if (s.down) return `DB 에이전트가 DB 에 접속하지 못하고 있습니다 — ${s.down}`;
-    const rate = s.engine === 'mysql' ? `1초에 쿼리 ${(s.m.qps || 0).toFixed(1)}건` : `1초에 트랜잭션 ${(s.m.tps || 0).toFixed(1)}건`;
-    return `접속 ${s.m.conn}개(한도 ${s.m.maxConn}), ${rate}을 처리하고 있습니다. 지금 실행 중인 쿼리는 ${s.active}개, 락을 기다리는 세션은 ${s.waiting}개입니다.`;
+    if (s.blind) return 'DB 에이전트의 계정에 권한이 모자라 다른 세션과 쿼리를 볼 수 없습니다. "세션 · 락"에서 줄 권한을 확인하세요.';
+    const e = DBE.of(s.engine), rate = `${e.rateName.replace('초당', '1초에')} ${(s.m[e.rate] || 0).toFixed(1)}건`;
+    return `접속 ${s.m.conn ?? '?'}개(한도 ${s.m.maxConn ?? '?'}), ${rate}을 처리하고 있습니다. 지금 실행 중인 쿼리는 ${s.active}개, 락을 기다리는 세션은 ${s.waiting}개입니다.`;
   }
   if (t.kind === 'url') {
     const u = D.urls[t.name] || EMPTY.url;
@@ -2133,9 +2134,9 @@ function cardData(t, h, asList) {
     line = b.samples.map((x) => (x.inBps + x.outBps) / 1e6); what = '통신량 (Mbps)'; sub = t.host || 'SNMP';
   } else if (t.kind === 'db') {
     const b = D.dbs[t.name] || EMPTY.db;
-    const s = b.last;
-    if (s && !s.down) nums = [['접속', `${Math.round(s.m.conn)} / ${Math.round(s.m.maxConn)}`], [s.engine === 'mysql' ? '초당 쿼리' : '초당 트랜잭션', (s.engine === 'mysql' ? s.m.qps || 0 : s.m.tps || 0).toFixed(1)], ['락 대기', `${s.waiting}개`]];
-    line = b.samples.map((x) => x.active); what = '실행 중인 쿼리 수'; sub = t.engine === 'mysql' ? 'MySQL' : t.engine ? 'PostgreSQL' : '';
+    const s = b.last, e = DBE.of(t.engine || (s && s.engine));
+    if (s && !s.down) nums = [['접속', s.m.conn == null ? '?' : `${Math.round(s.m.conn)} / ${Math.round(s.m.maxConn)}`], [e.rateName, (s.m[e.rate] || 0).toFixed(1)], ['락 대기', s.blind ? '?' : `${s.waiting}개`]];
+    line = b.samples.map((x) => x.active); what = '실행 중인 쿼리 수'; sub = t.engine ? e.name : '';
   } else if (t.kind === 'job') {
     ({ nums, line, what, sub } = window.jobCard(t));
   } else if (t.kind === 'url') {

@@ -106,6 +106,8 @@ fi
 # DB 드라이버: 적은 주소에 맞는 것만 받는다
 case "$LIST" in *=postgres*) PKGS="$PKGS pg@8" ;; esac
 case "$LIST" in *=mysql:*|*=mariadb:*) PKGS="$PKGS mysql2@3" ;; esac
+case "$LIST" in *=oracle:*) PKGS="$PKGS oracledb@6" ;; esac
+case "$LIST" in *=mssql:*|*=sqlserver:*) PKGS="$PKGS tedious@19" ;; esac
 if [ "$ROLE" != server ] && [ -z "$LIST$REMOVE" ] && [ ! -f "$DIR/watching.conf" ]; then
   echo "무엇을 지켜볼지 적어 주세요. 예: --db '이름=postgres://계정:비밀번호@주소:5432/DB이름'  또는  --snmp '이름=주소@커뮤니티'" >&2
   exit 1

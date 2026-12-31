@@ -51,7 +51,7 @@ location / {
 | 폴더 | 내용 |
 |---|---|
 | `collector/` | 수집 서버 (수신 · 저장 · 알림 · 로그인 · 대시보드 제공) |
-| `agent/` | 서버 에이전트, 애플리케이션 자동 추적(Node.js), JVM 에이전트(`java/`), Python 에이전트(`python/`), DB 에이전트(`db-agent.js` · PostgreSQL · MySQL), 네트워크 장비 에이전트(`snmp-agent.js` · SNMP v2c), 브라우저 스크립트, 설치 스크립트 |
+| `agent/` | 서버 에이전트, 애플리케이션 자동 추적(Node.js), JVM 에이전트(`java/`), Python 에이전트(`python/`), DB 에이전트(`db-agent.js` · PostgreSQL · MySQL · MariaDB · Oracle · SQL Server), 네트워크 장비 에이전트(`snmp-agent.js` · SNMP v2c), 브라우저 스크립트, 설치 스크립트 |
 | `web/` | 대시보드 화면 |
 
 자동 테스트와 데모 앱, 연습용 가상 서버는 `test` 브랜치에 있습니다. 쓰는 법은 그 브랜치의 `test/README.md` 에 적혀 있습니다.
@@ -169,6 +169,18 @@ gunicorn 의 기본 방식(sync)은 프로세스 하나가 한 번에 한 건만
 ## DB · 네트워크 장비
 
 화면의 명령 한 줄이 서비스로 설치하므로 재부팅해도 저절로 다시 켜집니다 (`install.sh --db` · `--snmp`, 윈도우는 `install.ps1 -Db` · `-Snmp`). 같은 PC 에서 다른 DB 나 장비로 한 번 더 실행하면 목록에 더해지고, `--remove <이름>` 으로 하나만 뺍니다.
+
+| DB | 접속 주소 | 모니터링 계정에 줄 권한 |
+|---|---|---|
+| PostgreSQL | `postgres://계정:비밀번호@주소:5432/DB이름` | `pg_monitor` |
+| MySQL · MariaDB | `mysql://계정:비밀번호@주소:3306/` | `PROCESS, REFERENCES, REPLICATION CLIENT`, `performance_schema` 읽기 |
+| Oracle 12.1 이상 | `oracle://계정:비밀번호@주소:1521/서비스이름` | `CREATE SESSION, SELECT_CATALOG_ROLE` |
+| SQL Server 2014 이상 | `mssql://계정:비밀번호@주소:1433/?trustServerCertificate=true` | `VIEW SERVER STATE, VIEW ANY DEFINITION, CONNECT ANY DATABASE` |
+
+- 어느 DB 든 테이블의 내용은 읽지 못하는 권한입니다. 만드는 SQL 은 "＋ 대상 추가"에 나옵니다.
+- DB 하나에 접속 하나만 쓰고, 조회는 차례로 하나씩 합니다. Oracle · SQL Server 에서 테이블 크기처럼 무거울 수 있는 조회는 5~10분마다 하고, 오래 걸리면 걸린 시간의 200배를 쉽니다.
+- Oracle 의 유료 옵션(Diagnostics Pack)이 있어야 볼 수 있는 자료는 읽지 않습니다. RAC 는 인스턴스마다 하나씩 더합니다.
+- 새 DB 종류를 더하는 자리는 `agent/db-agent.js` 의 `ENGINES` 와 `web/views/db/db-engines.js` 입니다.
 
 리눅스에서 systemd 서비스로 설치한 에이전트는 CPU 를 코어 하나의 절반, 메모리를 300MB 까지만 씁니다. 전에 설치한 서버는 설치 명령을 다시 실행해야 적용됩니다. 바꾸려면 `systemctl edit <서비스 이름>` 을 씁니다.
 

@@ -5,7 +5,7 @@
   const KINDS = [
     ['server', '서버', 'CPU · 메모리 · 디스크 · 프로세스', '명령 한 줄', '리눅스 윈도우 linux windows ubuntu centos 우분투 pc 호스트 gpu'],
     ['app', '애플리케이션', '요청별 응답시간 · SQL · 에러', '명령 두 줄 · 코드 수정 없음', 'java 자바 spring boot 스프링 jsp tomcat 톰캣 was node nodejs 노드 express nest python 파이썬 flask django fastapi gunicorn apm jar 앱'],
-    ['db', '데이터베이스', '접속 수 · 락 · 느린 쿼리', 'DB 에 설치할 것 없음', 'postgresql postgres mysql mariadb 디비 db sql'],
+    ['db', '데이터베이스', '접속 수 · 락 · 느린 쿼리', 'DB 에 설치할 것 없음', 'postgresql postgres mysql mariadb oracle 오라클 mssql ms-sql sqlserver sql server 디비 db sql'],
     ['url', 'URL · 포트', '사이트가 열리는지 · 포트가 열려 있는지', '주소만 입력', 'tcp port 포트 열림 접속 메일 smtp ftp ssh 웹사이트 홈페이지 http https 사이트 인증서 핑'],
     ['web', '브라우저', '방문자가 겪는 로딩 속도 · 화면 에러', '스크립트 한 줄', '프론트 프론트엔드 웹페이지 rum 자바스크립트 react vue 방문자'],
     ['job', '정기 작업', '백업 · 배치가 제때 끝났는지', '명령 한 줄', 'cron 크론 백업 backup 배치 batch 정산 스케줄 schedule 작업 스케줄러'],
@@ -14,7 +14,7 @@
   ];
   const LOCAL = /^(localhost|127\.\d+\.\d+\.\d+|\[::1\])$/;
   const BAD_NAME = /[\s"'`$\\<>%&|^!()=;,]/;
-  const password = () => { const a = 'abcdefghijkmnpqrstuvwxyzABCDEFGHJKLMNPQRSTUVWXYZ23456789'; return [...crypto.getRandomValues(new Uint32Array(20))].map((n) => a[n % a.length]).join(''); };
+  const password = () => { const a = 'abcdefghijkmnpqrstuvwxyzABCDEFGHJKLMNPQRSTUVWXYZ23456789'; for (;;) { const p = [...crypto.getRandomValues(new Uint32Array(20))].map((n) => a[n % a.length]).join(''); if (/[a-z]/.test(p) && /[A-Z]/.test(p) && /\d/.test(p)) return p; } }; // 소문자 · 대문자 · 숫자가 모두 있어야 받는 DB 가 있다 (SQL Server)
   let S = null; // 지금 안내하고 있는 것
   const P = () => project || { port: 7700, key: '', external: false, addrs: [], attach: 1 };
 
@@ -122,12 +122,18 @@
   const appName = () => (S.name || (DULL.has(guess(S.cmd)) ? 'my-app' : guess(S.cmd))).trim();
 
   const DB = {
-    pg: { name: 'PostgreSQL', scheme: 'postgres', port: 5432, pkg: 'pg', base: 'postgres', tail: '',
+    pg: { name: 'PostgreSQL', scheme: 'postgres', port: 5432, pkg: 'pg', ver: 8, base: 'postgres', tail: '',
       sql: (pw) => `CREATE USER watching PASSWORD '${pw}';\nGRANT pg_monitor TO watching;` },
-    mysql: { name: 'MySQL', scheme: 'mysql', port: 3306, pkg: 'mysql2', base: '', tail: `?ssl=${encodeURIComponent('{"rejectUnauthorized":false}')}`,
+    mysql: { name: 'MySQL', scheme: 'mysql', port: 3306, pkg: 'mysql2', ver: 3, base: '', tail: `?ssl=${encodeURIComponent('{"rejectUnauthorized":false}')}`,
       sql: (pw) => `CREATE USER 'watching'@'%' IDENTIFIED BY '${pw}';\nGRANT PROCESS, REFERENCES, REPLICATION CLIENT ON *.* TO 'watching'@'%';\nGRANT SELECT ON sys.* TO 'watching'@'%';\nGRANT SELECT ON performance_schema.* TO 'watching'@'%';` },
-    maria: { name: 'MariaDB', scheme: 'mysql', port: 3306, pkg: 'mysql2', base: '', tail: '',
+    maria: { name: 'MariaDB', scheme: 'mysql', port: 3306, pkg: 'mysql2', ver: 3, base: '', tail: '',
       sql: (pw) => `CREATE USER 'watching'@'%' IDENTIFIED BY '${pw}';\nGRANT PROCESS, REFERENCES ON *.* TO 'watching'@'%';\nGRANT SELECT ON performance_schema.* TO 'watching'@'%';` },
+    oracle: { name: 'Oracle', scheme: 'oracle', port: 1521, pkg: 'oracledb', ver: 6, base: 'ORCLPDB1', tail: '', baseName: '서비스 이름',
+      note: '12.1 이상을 지원합니다. PDB 를 쓰면 지켜볼 PDB 의 서비스 이름을 적고, 2번 SQL 도 그 PDB 안에서 실행하세요. RAC 는 인스턴스마다 하나씩 더합니다.',
+      sql: (pw) => `CREATE USER watching IDENTIFIED BY "${pw}";\nGRANT CREATE SESSION, SELECT_CATALOG_ROLE TO watching;` },
+    mssql: { name: 'SQL Server', scheme: 'mssql', port: 1433, pkg: 'tedious', ver: 19, base: '', tail: '?trustServerCertificate=true',
+      note: '2014 이상을 지원합니다. SQL Server 인증(계정과 비밀번호로 로그인)이 켜져 있어야 합니다.',
+      sql: (pw) => `CREATE LOGIN watching WITH PASSWORD = '${pw}';\nGRANT VIEW SERVER STATE, VIEW ANY DEFINITION, CONNECT ANY DATABASE TO watching;` },
   };
 
   // 컨테이너 안에서 127.0.0.1 은 그 컨테이너 자신이다. 이 PC 를 뜻한 것이면 도커가 정한 PC 의 이름으로 바꾼다
@@ -183,10 +189,10 @@
       const url = `${name}=${t.scheme}://watching:${encodeURIComponent(S.db.pw)}@${reach(S.db.host.trim() || '127.0.0.1')}:${S.db.port.trim() || t.port}/${base}${t.tail}`;
       return {
         sql: t.sql(S.db.pw),
-        ...monitor('db', url, `${t.pkg}@${t.pkg === 'pg' ? 8 : 3}`),
+        ...monitor('db', url, `${t.pkg}@${t.ver}`),
         prep: unix()
-          ? `mkdir -p watching-db && cd watching-db\n${getFile('db-agent.js')}\nnpm install --prefix . ${t.pkg}`
-          : `mkdir watching-db -Force | Out-Null; cd watching-db\n${getFile('db-agent.js')}\nnpm.cmd install --prefix . ${t.pkg}`,
+          ? `mkdir -p watching-db && cd watching-db\n${getFile('db-agent.js')}\nnpm install --prefix . ${t.pkg}@${t.ver}`
+          : `mkdir watching-db -Force | Out-Null; cd watching-db\n${getFile('db-agent.js')}\nnpm.cmd install --prefix . ${t.pkg}@${t.ver}`,
         run: withEnv({ WATCHING_URL: S.addr, WATCHING_KEY: P().key, WATCHING_DBS: url }, 'db-agent.js', 'db-agent.log'),
       };
     },
@@ -199,7 +205,7 @@
   };
   // 이미 쓰고 있는 이름은 건너뛴다: postgres-1 이 있으면 postgres-2
   const free = (base) => { let i = 1; while (S.was.has(`${base}-${i}`)) i++; return `${base}-${i}`; };
-  const dbName = () => free({ pg: 'postgres', mysql: 'mysql', maria: 'mariadb' }[S.db.type]);
+  const dbName = () => free({ pg: 'postgres', mysql: 'mysql', maria: 'mariadb', oracle: 'oracle', mssql: 'mssql' }[S.db.type]);
   const netName = () => free('switch');
   const expected = () => (S.kind === 'app' ? appName() : S.kind === 'db' ? S.name || dbName() : S.kind === 'net' ? S.name || netName() : S.kind === 'web' ? S.name || 'my-site' : S.name);
 
@@ -250,15 +256,15 @@
     db: () => head('데이터베이스 연결', 'DB 에 접속할 수 있는 PC 한 곳에서 작은 프로그램을 돌립니다. <b>DB 서버에 설치할 것은 없습니다.</b>') +
       step(1, '어떤 DB 인가요?', `<div class="quick" style="margin-top:6px">${seg('dbtype', S.db.type, Object.entries(DB).map(([k, v]) => [k, v.name]))}</div>
         <div class="two">${field('DB 주소', 'db.host', S.db.host, 'class="inp mono" placeholder="127.0.0.1"')}${field('포트', 'db.port', S.db.port, `class="inp mono" inputmode="numeric" placeholder="${DB[S.db.type].port}"`)}
-        ${field('DB 이름', 'db.base', S.db.base, `class="inp mono" placeholder="${DB[S.db.type].base || '비워 두면 모든 DB'}"`)}${field('화면에 나올 이름', 'name', S.name, `placeholder="${dbName()}" maxlength="60"`, '비워 두면 회색 글자를 씁니다')}</div>`) +
+        ${field(DB[S.db.type].baseName || 'DB 이름', 'db.base', S.db.base, `class="inp mono" placeholder="${DB[S.db.type].base || '비워 두면 모든 DB'}"`)}${field('화면에 나올 이름', 'name', S.name, `placeholder="${dbName()}" maxlength="60"`, '비워 두면 회색 글자를 씁니다')}</div>${DB[S.db.type].note ? `<span class="note">${DB[S.db.type].note}</span>` : ''}`) +
       step(2, '모니터링 전용 계정 만들기', `${code('sql', 'SQL')}<div class="two">${field('비밀번호', 'db.pw', S.db.pw, 'class="inp mono"', '방금 만든 무작위 값입니다. 이미 계정이 있으면 그 비밀번호로 바꾸세요')}</div>`, 'DB 관리자 계정으로 실행합니다. 테이블의 내용은 읽지 못합니다') +
       where(3, '프로그램을 어디에서 돌릴까요?', true) +
       installStep(4) +
       waitBox(5) +
       tryBox('DB') +
       more('잘 안 될 때', FIX_NODE + `<tr><td>계정 이름이나 비밀번호가 맞지 않습니다</td><td>2번 SQL 을 실행했는지, 그 비밀번호가 4번 명령의 것과 같은지 확인하세요.</td></tr>
-        <tr><td>DB 가 접속을 받지 않습니다</td><td>DB 주소와 포트를 확인하세요. DB 가 다른 서버에 있으면 그 서버의 방화벽과 접속 허용 설정(PostgreSQL <span class="mono">pg_hba.conf</span>, MySQL <span class="mono">bind-address</span>)도 확인합니다.</td></tr></tbody></table>`) +
-      more('더 자세히: 실행 계획 · 쿼리 취소 권한', `<p><b>실행 계획</b>을 보려면 그 계정이 해당 테이블을 읽을 수 있어야 합니다. <b>쿼리 취소 · 세션 끊기</b>는 PostgreSQL <span class="mono">pg_signal_backend</span>, MySQL <span class="mono">CONNECTION_ADMIN</span> 권한이 더 필요하고, <span class="mono">WATCHING_DB_CONTROL=0</span> 으로 아예 막아 둘 수 있습니다. 느린 쿼리 기준은 <span class="mono">WATCHING_DB_SLOW_MS</span> (기본 1000) 입니다. 여러 DB 는 이 화면에서 DB 를 바꿔 4번 명령을 한 번씩 더 실행하면 목록에 더해집니다.</p>`),
+        <tr><td>DB 가 접속을 받지 않습니다</td><td>DB 주소와 포트를 확인하세요. DB 가 다른 서버에 있으면 그 서버의 방화벽과 접속 허용 설정(PostgreSQL <span class="mono">pg_hba.conf</span>, MySQL <span class="mono">bind-address</span>, SQL Server 구성 관리자의 <span class="mono">TCP/IP</span>)도 확인합니다.</td></tr>${S.db.type === 'oracle' ? '<tr><td>그런 서비스 이름이 없습니다</td><td>DB 에서 <span class="mono">SELECT name FROM v$services;</span> 로 이름을 확인하세요. SID 로만 붙는 DB 는 접속 주소의 서비스 이름을 비우고 끝에 <span class="mono">?sid=이름</span> 을 붙입니다.</td></tr><tr><td>비밀번호 기한이 지났습니다</td><td>Oracle 은 보통 180일마다 비밀번호를 바꾸게 합니다. 모니터링 계정은 기한이 없는 프로파일에 넣어 두세요.</td></tr>' : S.db.type === 'mssql' ? '<tr><td>이름 있는 인스턴스</td><td><span class="mono">서버\\SQLEXPRESS</span> 처럼 쓰는 DB 는 그 인스턴스의 포트를 적거나, 접속 주소 끝에 <span class="mono">&amp;instanceName=SQLEXPRESS</span> 를 붙입니다.</td></tr>' : ''}</tbody></table>`) +
+      more('더 자세히: 실행 계획 · 쿼리 취소 권한', `<p><b>실행 계획</b>을 보려면 PostgreSQL · MySQL 은 그 계정이 해당 테이블을 읽을 수 있어야 합니다. Oracle · SQL Server 는 DB 가 보관한 계획을 꺼내므로 더 줄 권한이 없습니다. <b>쿼리 취소 · 세션 끊기</b>는 PostgreSQL <span class="mono">pg_signal_backend</span>, MySQL <span class="mono">CONNECTION_ADMIN</span>, Oracle <span class="mono">ALTER SYSTEM</span>, SQL Server <span class="mono">ALTER ANY CONNECTION</span> 권한이 더 필요하고, <span class="mono">WATCHING_DB_CONTROL=0</span> 으로 아예 막아 둘 수 있습니다. 느린 쿼리 기준은 <span class="mono">WATCHING_DB_SLOW_MS</span> (기본 1000) 입니다. 여러 DB 는 이 화면에서 DB 를 바꿔 4번 명령을 한 번씩 더 실행하면 목록에 더해집니다.</p>`),
     net: () => head('네트워크 장비 연결', '장비에 설치할 것은 없습니다. 장비에 닿을 수 있는 PC 한 곳이 10초마다 장비를 읽습니다 (SNMP).') +
       step(1, '장비', `<div class="two">${field('장비 주소', 'net.host', S.net.host, 'class="inp mono" placeholder="192.168.0.1"')}${field('커뮤니티', 'net.comm', S.net.comm, 'class="inp mono"', '장비의 SNMP 설정에 적힌 이름')}${field('화면에 나올 이름', 'name', S.name, `placeholder="${netName()}" maxlength="60"`, '비워 두면 회색 글자를 씁니다')}</div>
         <span class="note">장비에서 SNMP(v2c) 읽기를 켜고, 아래 PC 의 주소만 허용해 두세요.</span>`) +

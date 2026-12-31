@@ -139,7 +139,7 @@ module.exports = function createAdminRoutes(S) {
       if (url.pathname === '/api/db-cmd') {
         const kind = ['explain', 'cancel', 'terminate'].includes(body.kind) ? body.kind : '';
         if (!kind) return sendJson(res, 400, { error: 'bad kind' });
-        const r = dbmon.request(String(body.name || ''), { kind, sql: body.sql, pid: body.pid }, me.name);
+        const r = dbmon.request(String(body.name || ''), { kind, sql: body.sql, pid: body.pid, since: body.since }, me.name);
         return sendJson(res, r.error ? 409 : 200, r);
       }
       if (url.pathname === '/api/log-rules') {

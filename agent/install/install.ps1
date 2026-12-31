@@ -44,6 +44,8 @@ $List = @($Db) + @($Snmp) | Where-Object { $_ }
 $Packages = @()
 if ($List -match '=postgres') { $Packages += 'pg@8' }
 if ($List -match '=(mysql|mariadb):') { $Packages += 'mysql2@3' }
+if ($List -match '=oracle:') { $Packages += 'oracledb@6' }
+if ($List -match '=(mssql|sqlserver):') { $Packages += 'tedious@19' }
 
 function Test-Admin {
   ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
