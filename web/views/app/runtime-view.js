@@ -79,7 +79,6 @@
   DIAG.python = [['threads', '스레드 덤프', '모든 스레드가 지금 어디서 무엇을 하는지 떠 봅니다'], ['histo', '메모리를 많이 쓰는 종류', '어떤 종류의 객체가 많은지 셉니다. 객체가 아주 많으면 애플리케이션이 잠깐(1초 안팎) 멈출 수 있습니다']];
   for (const l of Object.values(DIAG)) l.push(['env', '설정 · 라이브러리', '환경 변수, 실행 옵션, 실제로 불러온 라이브러리와 버전을 봅니다. 비밀번호 · 키는 애플리케이션 안에서 가린 뒤에 보냅니다']);
   const KIND_NAME = { snapshot: '지금 상태 스냅샷', cpu: 'CPU 프로파일', heap: '힙 덤프', threads: '스레드 덤프', histo: '클래스별 메모리', env: '설정 · 라이브러리', class: '클래스 찾기' };
-  const WHO = { python: 'Python', java: 'Java', node: 'Node.js' };
   // 여러 대로 도는 애플리케이션: 대마다 한 줄. 누르면 그 한 대만 본다
   function insts() {
     const l = R.insts || [], el = $('rtInsts');

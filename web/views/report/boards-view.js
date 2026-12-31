@@ -71,7 +71,6 @@
       return;
     }
     curId = b.id;
-    const p = period();
     el.innerHTML =
       `<div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center">${allB().map((x) => `<button class="chip" data-bd="open" data-id="${x.id}" aria-pressed="${x.id === b.id}" title="${isMine(x) ? '나만 보는 대시보드' : '모두가 함께 보는 대시보드'}">${esc(x.name)}${isMine(x) ? ' <span class="note">· 나만</span>' : ''}</button>`).join('')}` +
       (admin() ? '<button class="chip" data-bd="new" title="모두가 함께 보는 대시보드">＋ 새 대시보드</button>' : '') + '<button class="chip" data-bd="newmine" title="다른 사람에게는 보이지 않습니다">＋ 나만 보는 대시보드</button><span style="flex:1"></span><button class="chip" data-bd="full" title="메뉴 없이 그래프만 크게 봅니다. Esc 를 누르면 돌아옵니다" aria-pressed="' + window.isWide() + '">' + (window.isWide() ? '크게 보기 끝내기' : '크게 보기') + '</button>' + (canEdit(b) ? `<button class="chip" data-bd="edit" aria-pressed="${editing}">${editing ? '편집 끝내기' : '편집'}</button>` : '') + '</div>' +

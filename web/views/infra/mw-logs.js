@@ -5,7 +5,6 @@
   const good = (t) => `<span class="st ok">✓ ${esc(t)}</span>`, bad = (t) => `<span class="st critical">✕ ${esc(t)}</span>`;
   const num = (n) => Number(n).toLocaleString('ko-KR');
   const pct = (a, b) => { const p = b ? (a / b) * 100 : 0; return p === 0 ? '0' : p < 0.1 ? '0.1 미만' : p < 10 ? p.toFixed(1) : p.toFixed(0); };
-  const fileName = (s) => (s ? s.replace(/\\/g, '/').split('/').slice(-2).join('/') : '콘솔에 찍은 로그');
   const quote = (v) => (/[\s"]/.test(v) ? `"${v.replace(/"/g, '')}"` : v);
   const showLogs = (name, keep) => { go('mw', name, 'logs'); window.keepLogs(keep); };
 

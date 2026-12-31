@@ -269,7 +269,7 @@ module.exports = function createDbmon({ note, storage, touch, broadcast, setAler
   setInterval(() => {
     const cutAt = Date.now() - storage.keepMs; // 보관 기간은 화면에서 바꿀 수 있어 그때그때 읽는다
     if (Date.now() - purged > 600000) { purged = Date.now(); for (const t of ['db_samples', 'db_slow', 'db_stmt_log']) storage.purgeOld(t, ['name'], 't', cutAt); storage.purgeOld('db_sizes', ['name'], 'day', Date.now() - 100 * 86400000); storage.purgeOld('db_param_log', ['name'], 't', Date.now() - 400 * 86400000); storage.purgeOld('db_snaps', ['name'], 't', Date.now() - Math.min(SNAP_MS, storage.keepMs)); }
-    for (const [id, c] of cmds) if (c.status === 'wait' && Date.now() - c.t > 30000) { c.status = 'fail'; c.result = { error: 'DB 에이전트가 30초 안에 답하지 않았습니다.' }; }
+    for (const c of cmds.values()) if (c.status === 'wait' && Date.now() - c.t > 30000) { c.status = 'fail'; c.result = { error: 'DB 에이전트가 30초 안에 답하지 않았습니다.' }; }
   }, 10000).unref();
 
   return {

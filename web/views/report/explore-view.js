@@ -50,7 +50,7 @@
   const label = (s) => `${s.name} · ${def(s)[0]}`;
   const num = (v, u) => (v == null || !isFinite(v) ? '–' : u === 'ms' ? fmtMs(v) : `${Math.abs(v) >= 100 ? v.toFixed(0) : Math.abs(v) >= 10 ? v.toFixed(1) : v.toFixed(2)}${u === '%' ? '%' : ' ' + u}`);
   const period = () => { const to = FIXED ? FIXED.to : Date.now(); return { from: FIXED ? FIXED.from : to - (RANGE || LIVE_SPAN), to }; };
-  let span = period(), data = new Map(), groups = [], draws = [], loadedKey = '', hover = null;
+  let span = period(), data = new Map(), groups = [], hover = null;
 
   const stats = (pts) => {
     if (!pts || !pts.length) return null;
@@ -121,7 +121,6 @@
     groups = [];
     for (const s of list) { const u = def(s)[1]; let grp = groups.find((x) => x.unit === u); if (!grp) groups.push((grp = { unit: u, items: [] })); grp.items.push(s); }
     const full = list.length >= MAX;
-    const p = period();
     el.innerHTML =
       '<div class="verdict">보고 싶은 수치를 직접 골라 겹쳐 보는 곳입니다. 예: 느려진 시각에 서버 CPU와 DB 연결 수가 함께 올랐는지. 단위가 같은 것은 한 그래프에, 다른 것은 아래에 따로 그립니다.</div>' +
       (gone.length ? `<div class="lim">지워진 대상의 지표를 뺐습니다: ${gone.map(esc).join(', ')}</div>` : '') +

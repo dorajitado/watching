@@ -1,6 +1,6 @@
 // 수집: 에이전트가 보낸 묶음 하나를 받아 대상별로 보관 · 저장하고, 기준을 넘었는지 본다.
 const crypto = require('node:crypto');
-const { hideEnv, badName, strict, numKeys, num, cleanTx, cleanActive, slimSample, shapeServer, shapeProcs } = require('../core/clean');
+const { hideEnv, badName, strict, num, cleanTx, cleanActive, slimSample, shapeServer, shapeProcs } = require('../core/clean');
 
 module.exports = function createIngest(S) {
   const { foreign, storage, servers, apps, games, txById, newServer, newApp, newGame, getOr, touch, broadcast, txPoint, ruleOf, held, checkWatches, pushEvent, setAlert, traceRoot, logs, releases, dbmon, netmon, checkCustom, stats } = S;
