@@ -215,7 +215,17 @@ cd watching</pre></li>
   <tr><td><code>alerts</code></td><td><code>op</code> 는 <code>&gt;</code> <code>&gt;=</code> <code>&lt;</code> <code>&lt;=</code> <code>=</code>, <code>for</code> 는 이만큼(초) 이어지면, <code>level</code> 은 <code>warning</code> 주의 · <code>serious</code> 경고 · <code>critical</code> 심각</td></tr>
 </table>
 
-<h2>9. 문제가 생겼을 때</h2>
+<h2>9. AI 에게 원인 물어보기</h2>
+<p>모아 둔 데이터를 AI 가 스스로 조회해 원인과 해결 방법을 알려 줍니다. 읽기만 하며 설정이나 서버는 바꾸지 않습니다. 처음에는 꺼져 있습니다.</p>
+<ol>
+<li>관리자로 로그인해 <b>관리 &gt; AI 조사</b>를 엽니다.</li>
+<li>GPT · 제미나이 · 클로드 · 로컬 LLM 가운데 하나를 고릅니다. 클라우드는 그 회사에서 만든 API 키를, 로컬은 Ollama 같은 실행 프로그램의 주소를 넣습니다(같은 PC 의 Ollama 는 비워 두면 됩니다).</li>
+<li><b>목록 불러오기</b>로 모델을 고르고 <b>연결 확인</b>을 누릅니다. "조회도 할 줄 압니다"라고 나오면 <b>AI 조사 켜기</b>를 고르고 저장합니다.</li>
+<li>화면 위의 <b>AI 에게 묻기</b>에 질문을 적습니다. 대상 화면 · 알림 기록 · 요청 상세의 <b>AI로 원인 분석</b> 단추로도 시킬 수 있습니다. 답에 붙은 "근거"를 누르면 그때의 화면이 열립니다.</li>
+</ol>
+<p>클라우드를 고르면 질문과 조회한 내용이 그 회사로 보내집니다. 비밀번호 · 개인정보 · SQL 에 적힌 값은 가리지만, 사람 이름처럼 모양이 정해지지 않은 것은 가리지 못합니다. AI 의 답은 틀릴 수 있으니 근거를 확인한 뒤에 조치하세요.</p>
+
+<h2>10. 문제가 생겼을 때</h2>
 <table>
   <tr><th style="width:34%">증상</th><th>확인할 것</th></tr>
   <tr><td>서버가 목록에 나타나지 않음</td><td>에이전트 로그를 봅니다. 리눅스: <code>journalctl -u watching-agent -n 50</code> (systemd 없으면 <code>/opt/watching-agent/agent.log</code>). 수집 서버 주소와 포트가 맞는지, 방화벽이 열려 있는지 확인합니다.</td></tr>
@@ -227,7 +237,7 @@ cd watching</pre></li>
   <tr><td>HTTPS 연결 실패</td><td>인증서에 에이전트가 접속하는 이름이나 IP가 들어 있어야 합니다. <code>make-cert.js</code> 뒤에 그 이름을 적어 다시 만듭니다.</td></tr>
 </table>
 
-<h2>10. 아직 확인되지 않은 것</h2>
+<h2>11. 아직 확인되지 않은 것</h2>
 <ul>
   <li>윈도우의 시작 작업 등록은 스크립트만 만들었고 실제로 돌려 보지 못했습니다. 윈도우에는 Node.js 자동 설치가 없습니다.</li>
   <li>Node.js 자동 설치는 일반 리눅스(glibc, x64)에서 확인했습니다. arm64 는 돌려 보지 못했고, Alpine(musl)은 지원하지 않습니다.</li>
