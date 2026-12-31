@@ -242,6 +242,10 @@ ExecStart="$NODE" "$DIR/$AGENT"
 WorkingDirectory=$DIR
 Restart=always
 RestartSec=5
+# 서버의 다른 프로그램이 먼저다: CPU 는 코어 하나의 절반, 메모리는 300MB 를 넘지 못한다 (바꾸려면 systemctl edit $SVC)
+Nice=10
+CPUQuota=50%
+MemoryMax=300M
 $HARDEN
 
 [Install]
@@ -258,7 +262,7 @@ EOF
 else
   stop_bg
   cd "$DIR"
-  nohup "$NODE" "$DIR/$AGENT" >> "$DIR/agent.log" 2>&1 &
+  nohup nice -n 10 "$NODE" "$DIR/$AGENT" >> "$DIR/agent.log" 2>&1 &
   echo $! > "$DIR/agent.pid"
   echo "설치 완료: systemd 가 없어 백그라운드로 실행했습니다. 재부팅하면 다시 실행해야 합니다. (로그: $DIR/agent.log)"
 fi

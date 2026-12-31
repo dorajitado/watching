@@ -122,7 +122,8 @@ test('프로파일의 이름: 내 코드 · Node 자체 · 모니터링 에이�
   const fake = await fakeCollector();
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'w-prof-')), file = path.join(dir, 'app.js');
   fs.writeFileSync(file, "const http = require('http');\nfunction mine() { let x = 0; for (let i = 0; i < 3e6; i++) x += Math.sqrt(i); return x; }\nconst s = http.createServer((q, r) => { mine(); r.end('ok'); }).listen(0, () => setInterval(() => http.get({ port: s.address().port }, (r) => r.resume()), 15));\n");
-  const child = spawn(process.execPath, ['--require', path.join(__dirname, '..', 'agent', 'auto.js'), file], { env: { ...process.env, WATCHING_URL: fake.url, WATCHING_KEY: 'k', WATCHING_APP: 'prof', WATCHING_PROFILE_EVERY_MS: '5000', WATCHING_PROFILE_SEC: '1' }, stdio: 'ignore' });
+  // V8 이 mine 을 부르는 쪽에 합쳐 버리면(에이전트가 없어도 때에 따라 생긴다) 이름이 나오지 않는다: 이름을 적는 방식만 보려고 합치기를 끈다
+  const child = spawn(process.execPath, ['--no-turbo-inlining', '--require', path.join(__dirname, '..', 'agent', 'auto.js'), file], { env: { ...process.env, WATCHING_URL: fake.url, WATCHING_KEY: 'k', WATCHING_APP: 'prof', WATCHING_PROFILE_EVERY_MS: '5000', WATCHING_PROFILE_SEC: '1' }, stdio: 'ignore' });
   try {
     let p;
     for (let i = 0; i < 80 && !(p = fake.got.find((m) => m.type === 'profile')); i++) await new Promise((r) => setTimeout(r, 250));

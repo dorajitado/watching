@@ -300,7 +300,18 @@ function scan(s, o, bs) {
   flush(n, '');
   return { out, open, amb };
 }
+// 같은 문장은 한 번만 가린다: 긴 SQL 을 여러 번 부르는 요청에서 이 일이 애플리케이션의 CPU 를 가장 많이 썼다.
+// 값을 문장에 적어 넣는 앱은 문장이 끝없이 늘어나므로, 가득 차면(1000개 또는 200만 글자) 비운다.
 const shape = (sql, o = PG) => {
+  const s = String(sql), m = o.memo || (o.memo = new Map());
+  let v = m.get(s);
+  if (v !== undefined) return v;
+  v = shapeOf(s, o);
+  if (m.size >= 1000 || (o.chars || 0) + s.length > 2e6) { m.clear(); o.chars = 0; }
+  if (s.length <= 1e5) { m.set(s, v); o.chars = (o.chars || 0) + s.length; }
+  return v;
+};
+const shapeOf = (sql, o) => {
   const s = String(sql).slice(0, 20000);
   let r = scan(s, o, !!o.bs);
   if (r.amb >= 0) {

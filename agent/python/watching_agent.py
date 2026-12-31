@@ -53,6 +53,7 @@ _active = {}
 _lost = 0
 _installed = False
 MAX_HELD = 20000
+HOLD_MB = 20  # 보내지 못한 기록을 이 크기까지만 둔다 (WATCHING_HOLD_MB). 건수만 세면 SQL 이 많은 요청이 쌓일 때 앱의 메모리가 모자란다
 MAX_STEPS = 500
 CFG = {}
 
@@ -670,8 +671,57 @@ def leave_gate(tx):
         f()
 
 
-def end_tx(tx, token, error=None):
+class _Rec(dict):
+    size = 0
+
+
+_held = [0]  # _finished 에 든 것의 크기를 모두 더한 값 (어림)
+
+
+def _size(rec):
+    n = 1500
+    for s in rec['steps']:
+        n += 400 + len(s.get('name') or '') + len(s.get('stack') or '') + len(s.get('raw') or '') + len(s.get('err') or '')
+    for k in rec.get('stk') or ():
+        n += 100 + len(k.get('s') or '')
+    return n
+
+
+def _trim():
+    """한도를 넘으면 오래된 것부터 9할까지 덜어 낸다 (_lock 을 쥐고 부른다)"""
     global _lost
+    most = CFG.get('hold', HOLD_MB) * 1000000
+    if len(_finished) <= MAX_HELD and _held[0] <= most:
+        return
+    i, n = 0, len(_finished)
+    while i < n and (_held[0] > most * 0.9 or n - i > MAX_HELD * 0.9):
+        _held[0] -= _finished[i].size
+        i += 1
+    del _finished[:i]
+    _lost += i
+
+
+def _take(most):
+    """이번에 보낼 것을 크기에 맞춰 꺼낸다"""
+    with _lock:
+        i = n = 0
+        while i < len(_finished) and i < 2000 and (not i or n + _finished[i].size <= most):
+            n += _finished[i].size
+            i += 1
+        batch = _finished[:i]
+        del _finished[:i]
+        _held[0] -= n
+    return batch
+
+
+def _give_back(batch):
+    with _lock:
+        _finished[:0] = batch
+        _held[0] += sum(getattr(r, 'size', 0) for r in batch)
+        _trim()
+
+
+def end_tx(tx, token, error=None):
     leave_gate(tx)
     try:
         _tx_var.reset(token)
@@ -687,10 +737,10 @@ def end_tx(tx, token, error=None):
     if error is None and tx.status >= 500:
         cause = _cause(tx.steps)
         error = 'HTTP %d%s' % (tx.status, ' · ' + cause if cause else '')
-    rec = {
+    rec = _Rec({
         'id': tx.id, 'service': tx.service, 'start': tx.start, 'end': end, 'elapsed': max(0, end - tx.start), 'error': error,
         'sqlTime': round(tx.sql_ns), 'sqlCount': tx.sql_count, 'apiTime': round(tx.api_ns), 'apiCount': tx.api_count, 'steps': tx.steps,
-    }
+    })
     if tx.dbc_n:
         rec['dbc'], rec['dbcN'] = round(tx.dbc, 2), tx.dbc_n
     if tx.stk:
@@ -709,13 +759,13 @@ def end_tx(tx, token, error=None):
         rec['fwd'] = tx.fwd
     if tx.http is not None:
         rec['http'] = tx.http  # 보낼 때 가려서 바꾼다
+    rec.size = _size(rec)
     with _lock:
         _active.pop(tx.id, None)
         _finished.append(rec)
+        _held[0] += rec.size
         _served[0] += 1
-        if len(_finished) > MAX_HELD:
-            _lost += len(_finished) - MAX_HELD
-            del _finished[:len(_finished) - MAX_HELD]
+        _trim()
     return rec
 
 
@@ -832,12 +882,39 @@ class Step(object):
 _DOLLAR = re.compile(r'\$(?:[^\W\d]\w*)?\$')
 
 
+# 같은 문장은 한 번만 가린다: 긴 SQL 을 여러 번 부르는 요청에서 이 일이 앱의 CPU 를 거의 다 썼다.
+# 값을 문장에 적어 넣는 앱은 문장이 끝없이 늘어나므로, 가득 차면(1000개 또는 200만 글자) 비운다.
+_shapes = {}
+_shape_chars = [0]
+_PLAIN = re.compile(r'[A-Za-z_ \t\r\n!%&()*+,.:;<=>?@\[\\\]^`{|}~]+')  # 값의 시작일 수 없는 글자들
+
+
 def shape(sql, dq_is_string=True):
+    s = str(sql)
+    key = (s, dq_is_string)
+    v = _shapes.get(key)
+    if v is None:
+        v = _shape(s, dq_is_string)
+        if len(_shapes) >= 1000 or _shape_chars[0] + len(s) > 2000000:
+            _shapes.clear()
+            _shape_chars[0] = 0
+        if len(s) <= 100000:
+            _shapes[key] = v
+            _shape_chars[0] += len(s)
+    return v
+
+
+def _shape(sql, dq_is_string):
     """문장에 적힌 값(문자열 · 숫자)을 ? 로 바꾼다. 가릴 수 없는 모양이면 그 뒤를 모두 가린다 (값이 새는 것보다 낫다)."""
     s = str(sql)[:20000]
     out = []
     i, n = 0, len(s)
     while i < n:
+        m = _PLAIN.match(s, i)
+        if m:
+            out.append(m.group())
+            i = m.end()
+            continue
         c = s[i]
         if c == "'" or (c == '"' and dq_is_string):
             j = i + 1
@@ -2808,6 +2885,7 @@ def _after_fork_child():
     global _lock
     _lock = threading.Lock()  # 갈라지는 순간 부모가 잠그고 있었을 수 있다
     del _finished[:]          # 부모가 보낼 것은 부모가 보낸다
+    _held[0] = 0
     _logs.clear()
     _active.clear()
     _agent_threads.clear()
@@ -2871,22 +2949,38 @@ def _slim(x):
     return True
 
 
+def _json(x):
+    return json.dumps(x, ensure_ascii=False, default=str).encode('utf-8', 'replace')
+
+
 def _pack(msg, batch):
-    """보낼 글(바이트)로 바꾼다. 크면 뒤쪽 절반을 다음 차례로 미룬다. batch 는 이번에 실제로 보내는 것만 남는다."""
-    while True:
-        body = json.dumps(msg, ensure_ascii=False, default=str).encode('utf-8', 'replace')
-        if len(body) <= MAX_BODY:
-            return body
-        if len(batch) > 1:
-            half = batch[(len(batch) + 1) // 2:]
-            del batch[(len(batch) + 1) // 2:]
-            with _lock:
-                _finished[:0] = half
-        elif batch:
-            if not _slim(batch[0]):
-                del batch[:]
-        elif msg.pop('logs', None) is None:
-            return body
+    """보낼 글(바이트)로 바꾼다. 크면 뒤쪽을 다음 차례로 미룬다. batch 는 이번에 실제로 보내는 것만 남는다.
+    한꺼번에 바꾸면 그동안 앱의 다른 스레드가 모두 멈춘다: 요청 하나씩 바꾸며 사이사이 자리를 내준다."""
+    msg = {k: v for k, v in msg.items() if k != 'tx'}
+    head = _json(msg)
+    if len(head) > MAX_BODY and msg.pop('logs', None) is not None:
+        head = _json(msg)
+    room = MAX_BODY - len(head)
+    parts, total, quiet, i = [], 0, 0, 0
+    while i < len(batch):
+        p = _json(batch[i])
+        if len(p) > room - total - 1 and parts:
+            _give_back(batch[i:])
+            del batch[i:]
+            break
+        while len(p) > room - 1 and _slim(batch[i]):
+            p = _json(batch[i])
+        if len(p) > room - 1:  # 더 줄일 수 없다
+            del batch[i]
+            continue
+        parts.append(p)
+        total += len(p) + 1
+        quiet += len(p)
+        i += 1
+        if quiet > 50000:
+            quiet = 0
+            time.sleep(0)
+    return b'{"tx":[' + b','.join(parts) + (b'],' + head[1:] if len(head) > 2 else b']}')
 
 
 def _post(obj, learn=False):
@@ -2926,12 +3020,16 @@ def _send_loop():
     tick = 0
     said = 0
     info_sent = False
+    failed = False
+    again = 0  # 밀린 것이 있어 쉬지 않고 이어서 보낸 횟수
     while True:
-        time.sleep(1)
+        if again and _finished:
+            time.sleep(0.01)
+        else:
+            again = 0
+            time.sleep(1)
         try:
-            with _lock:
-                batch = _finished[:2000]
-                del _finished[:len(batch)]
+            batch = _take(100000 if failed else 1000000)  # 닿지 않는 동안에는 조금만 다시 해 본다 (글로 바꾸는 일이 앱을 느리게 한다)
             for r in batch:
                 if isinstance(r.get('http'), _Http):
                     try:
@@ -2948,13 +3046,14 @@ def _send_loop():
             lines = _take_logs()
             if lines:
                 msg['logs'] = lines
-            if tick % 5 == 0 and not _quiet():
+            if not again and tick % 5 == 0 and not _quiet():
                 msg['rt'] = _runtime()
                 msg['agentV'] = _agent_v()
                 if tick % 300 == 0 or not info_sent:
                     msg['rtInfo'] = _runtime_info()
                     info_sent = True
-            tick += 1
+            if not again:
+                tick += 1
             msg['ctl'] = (_ctl[0].v if _ctl[0] else 0) if CFG.get('control', True) else -1  # 지금 따르는 "몰림 막기" 설정의 번호
             if _role['forked'] and not _served[0]:
                 msg['boss'] = True  # 일꾼만 갈라내고 요청은 받지 않는 프로세스 (gunicorn 등): 몇 개가 나눠 받는지 셀 때 뺀다
@@ -2984,20 +3083,10 @@ def _send_loop():
             if gone:
                 _lost += len(batch)
             elif not ok and batch:  # 수집 서버에 닿지 않으면 모아 두었다가 다음에 다시 보낸다
-                with _lock:
-                    _finished[:0] = batch
-                    if len(_finished) > MAX_HELD:
-                        _lost += len(_finished) - MAX_HELD
-                        del _finished[:len(_finished) - MAX_HELD]
-                    # 구간이 많은 요청은 건수가 적어도 메모리를 많이 쓴다: 구간 수로도 막는다
-                    n, i = 0, len(_finished)
-                    while i > 0 and n <= MAX_HELD * 20:
-                        i -= 1
-                        n += len(_finished[i].get('steps') or ())
-                    if i > 0:
-                        _lost += i
-                        del _finished[:i]
-            if _lost > said and tick % 60 == 0:
+                _give_back(batch)
+            again = again + 1 if ok and again < 12 else 0
+            failed = not ok and not gone
+            if _lost > said and not again and tick % 60 == 0:
                 sys.stderr.write('[watching] 요청 기록 %d건을 보내지 못하고 버렸습니다 (수집 서버에 닿지 않음). 애플리케이션에는 영향이 없습니다.\n' % (_lost - said))
                 said = _lost
         except Exception:
@@ -3061,6 +3150,7 @@ def install(entry=None):
         'http_body': env.get('WATCHING_HTTP_BODY') == '1',
         'sql_raw': env.get('WATCHING_SQL_RAW') == '1',
         'sql_params': env.get('WATCHING_SQL_PARAMS') == '1',
+        'hold': max(1.0, float(env.get('WATCHING_HOLD_MB') or HOLD_MB)),
         'stack_ms': max(0, int(float(env.get('WATCHING_STACK_MS') or 0 if env.get('WATCHING_STACK_MS') is not None else 1000))),
         'http_mask': [s.strip().lower() for s in (env.get('WATCHING_HTTP_MASK') or '').split(',') if s.strip()],
         'rum_link': env.get('WATCHING_RUM_LINK') != '0',
