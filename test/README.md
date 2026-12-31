@@ -54,6 +54,8 @@ npm run test:docker # 도커 안에서 전체. 실제 Redis · Kafka · Tomcat �
 | `monitor/procs.test.js`, `agent/env-mask.test.js` | 프로세스 하나하나의 정보와 지난 시각 / 명령 · 환경 변수의 비밀 가리기 |
 | `alert/incidents.test.js`, `monitor/logs.test.js`, `collector/restore.test.js` | 언제 났고 언제 풀렸나 / 로그 항목으로 찾기 / 백업으로 되살리기 |
 | `monitor/access-log.test.js`, `monitor/mw-logs.test.js` | 접속 로그 읽기(저절로 · 직접 정한 형식 · 이상한 줄) / 미들웨어에 로그 잇기: 에러가 많은 주소, 앱의 요청 찾기, 5xx 알림, 권한, 형식을 바꾸면 다시 읽기 |
+| `collector/account.test.js`, `collector/proxy.test.js` | 로그인 잠금 · 비밀번호 재설정 · 2단계 인증 · 비밀 파일 권한 / HTTPS 프록시 뒤에서의 접속, 다른 PC 에서 처음 설정 |
+| `collector/space.test.js`, `alert/slack.test.js` | 전체 용량 상한 · 디스크 부족 · 에이전트 업데이트 서명 / Slack 글 모양 · 전송 간격 · 실패 이유 |
 | `monitor/middleware.test.js` | 추가 → 값 → 알림 → 해소, 권한, 직접 만든 템플릿, 재시작 뒤 유지 |
 
 ## 실제 라이브러리로 하는 테스트 (선택)

@@ -49,8 +49,8 @@ test('여러 대상에서 한 번에 찾는다. 볼 수 없는 대상의 것은 
 
 test('보관 기간: 화면에서 바꾸면 저장되고, 이상한 값은 범위 안으로 맞춘다', async () => {
   const k = async (keep) => (await c.post('/api/keep', { keep })).json.keep;
-  assert.deepEqual(await k({ txHours: 48, days: 14, logDays: 7 }), { days: 14, txHours: 48, longDays: 400, logDays: 7, replayDays: 3 });
-  assert.deepEqual(await k({ txHours: 9999, days: -1, logDays: 'x', replayDays: 999 }), { days: 14, txHours: 336, longDays: 400, logDays: 7, replayDays: 30 });
+  assert.deepEqual(await k({ txHours: 48, days: 14, logDays: 7 }), { days: 14, txHours: 48, longDays: 400, logDays: 7, replayDays: 3, maxGB: 0 });
+  assert.deepEqual(await k({ txHours: 9999, days: -1, logDays: 'x', replayDays: 999 }), { days: 14, txHours: 336, longDays: 400, logDays: 7, replayDays: 30, maxGB: 0 });
   assert.equal((await c.get('/api/storage')).json.keepTxHours, 336);
   const v = await c.user('viewer'); assert.equal((await c.post('/api/keep', { keep: { days: 1 } }, v)).status, 403);
 });
