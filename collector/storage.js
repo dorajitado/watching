@@ -615,6 +615,8 @@ const api = {
       : db.prepare(`SELECT sum(tps) AS reqs, sum(avg * tps) AS w, sum(err) AS err, count(DISTINCT ${SEC}) AS secs, max(tps) AS peak, count(DISTINCT ${MINUTE}) AS mins FROM app_stats WHERE name = ? AND t BETWEEN ? AND ?`).get(name, from, to);
     return { reqs: r.reqs || 0, err: r.err || 0, secs: r.secs || 0, mins: r.mins || 0, peak: r.peak || 0, avg: r.reqs ? r.w / r.reqs : 0 };
   },
+  // 5분 칸의 줄들 (보고서가 날짜별 · 시간별로 묶어 쓴다). to 는 들어가지 않는다
+  slots: (kind, name, from, to) => db.prepare(`SELECT * FROM ${rolledRows(kind)} ORDER BY t`).all(name, from, to - 1, rolledTo),
   serverTotals(name, from, to) {
     return db.prepare(`SELECT sum(cpu * n) / sum(n) AS cpu, max(cpuMax) AS cpuMax, sum(mem * n) / sum(n) AS mem, max(coalesce(memMax, mem)) AS memMax, sum(n) AS n, sum(coalesce(mins, 5)) AS mins FROM ${rolledRows('server')}`).get(name, from, to, rolledTo);
   },

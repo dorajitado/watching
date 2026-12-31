@@ -53,3 +53,30 @@ test('구간이 없거나 부른 쪽 번호가 어긋난 기록도 트리가 만
   const t = tree({ id: 'e', service: 'x', elapsed: 5, steps: [m('a', 7, 0, 1), sql('b', 1, 0, 1), m('c', undefined, 0, 1)] });
   assert.strictEqual(t.nodes.length, 3);
 });
+
+test('함수의 파일 위치: 작업 폴더를 알면 실제 경로로, Java 는 패키지 안의 자리로 적는다', () => {
+  const { fileOf, detail } = window.flowView, x = { root: '/srv/shop/' };
+  assert.strictEqual(fileOf({ src: 'src/order.js:12' }, x), '/srv/shop/src/order.js:12');
+  assert.strictEqual(fileOf({ src: 'src/order.js:12' }, {}), 'src/order.js:12', '모르면 있는 만큼만');
+  assert.strictEqual(fileOf({ src: '/opt/lib/a.py:3' }, x), '/opt/lib/a.py:3', '이미 전체 경로면 그대로');
+  assert.strictEqual(fileOf({ src: 'D:/app/a.js:3' }, x), 'D:/app/a.js:3');
+  assert.strictEqual(fileOf({ src: 'OrderService.java:33', target: 'com.shop.OrderService' }, x), 'com/shop/OrderService.java:33');
+  const n = tree(order()).nodes[0];
+  assert.match(detail(n, { ...x, start: 0 }), /data-path-copy="\/srv\/shop\/checkUser\.js:1"/);
+  assert.ok(!detail({ ...n, s: { ...n.s, src: '<img src=x>.js:1' } }, x).includes('<img'));
+});
+
+test('요청 줄(API)을 눌러도 다른 요청으로 넘어가지 않는다: 옮기는 단추는 펼친 내용 안에만 있다', () => {
+  const code = fs.readFileSync(path.join(__dirname, '../web/flow-view.js'), 'utf8');
+  assert.ok(!/class="nmb"[^>]*data-goto/.test(code));
+  assert.strictEqual(code.split('data-goto=').length, 2);
+});
+
+test('실행 순서는 맨 처음 요청부터: 부른 쪽을 끝까지 거슬러 올라간다', () => {
+  const id = (n) => String(n).repeat(12), up = (me, rows) => plain(window.flowView.above(id(me), rows).map((r) => r.id[0]));
+  const rows = [{ id: id(1) }, { id: id(2), parent: id(1) + '3' }, { id: id(3), parent: id(2) + '0' }, { id: id(4), parent: id(9) + '1' }];
+  assert.deepStrictEqual(up(3, rows), ['1', '2']);
+  assert.deepStrictEqual(up(1, rows), [], '맨 처음 요청은 그대로');
+  assert.deepStrictEqual(up(4, rows), [], '부른 쪽의 기록이 없으면 그 요청부터');
+  assert.deepStrictEqual(up(5, [{ id: id(5), parent: id(6) + '0' }, { id: id(6), parent: id(5) + '0' }]), ['6'], '서로를 가리켜도 멈춘다');
+});

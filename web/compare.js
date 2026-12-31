@@ -429,7 +429,7 @@ const COMPARE = [
        [1, "SMS: 항목 골라 여러 장비 비교. 전용 탐색기 못 찾음", "https://www.brainz.co.kr/tech-story/view/id/361"],
        [1, "OpenTelemetry 지표에 한해 가능", "https://pinpoint-apm.gitbook.io/pinpoint/documents/otel_metric"],
        [1, "Paper 에 지표를 끌어다 겹쳐 보기", "https://scouter-contrib.github.io/scouter-paper/manual.html"]]],
-    ["정기 보고서 (일 · 주 · 월)", [2, "일 · 주 · 월 메일, 예방 점검"],
+    ["정기 보고서 (일 · 주 · 월)", [2, "서버 · 앱 · DB 등 종류별 일 · 주 · 월 보고서, 메일, 예방 점검"],
       [[2, "일·주·월간, 메일 발송 예약", "https://docs.whatap.io/java/report-apm"],
        [2, "보고서 템플릿 자동 생성 · 메일 발송", "https://docs.jennifersoft.com/ko/jennifer5_releasenote/5_2_1"],
        [2, "exemONE: 예약 메일 발송 / 맥스게이지 일일 리포트", "https://docs.exemone.com/docs/기능_가이드/리포트/설정하기"],
@@ -544,7 +544,7 @@ const COMPARE_EXTRA = [
     ["예방점검 자동화", "exemONE: 점검 기준·일정·결과서(한글 포함) 발행", "https://docs.exemone.com/docs/기능_가이드/예방점검/overview", [1,"예방 점검 화면과 메일만, 결과서 양식은 없음"]],
     ["네트워크 성능(NPM)", "exemONE: eBPF로 통신 구간 성능 수집", "https://docs.exemone.com/docs/소개/주요_기능", [1,"서버 연결 메뉴에서 연결 수까지만, 통신량 · 지연은 없음"]],
     ["쿼리·스크립트 실행 도구", "exemONE: 화면에서 DB 쿼리·서버 스크립트 실행, 이력", "https://docs.exemone.com/docs/기능_가이드/도구/script-manager-history", [0,""]],
-    ["일일 DB 점검 리포트", "맥스게이지(MaxPaper): 하루 DB 성능을 리포트로 정리", "https://www.ex-em.com/ko/blog/359ddf18253e80a39412f6a33a91b39e", [1,"정기 보고서에 DB 요약만"]],
+    ["일일 DB 점검 리포트", "맥스게이지(MaxPaper): 하루 DB 성능을 리포트로 정리", "https://www.ex-em.com/ko/blog/359ddf18253e80a39412f6a33a91b39e", [2,"데이터베이스 일간 보고서 (접속 · 처리량 · 느린 쿼리 · 락 · 알림), 메일"]],
     ["금융 전문 거래 추적", "인터맥스: Socket 전문 GUID로 송수신 구간 연결", "https://www.ex-em.com/ko/blog/388ddf18253e80889e3cf86343d0e5b7", [0,""]],
   ]],
   ["제니우스", [

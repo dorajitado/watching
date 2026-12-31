@@ -60,14 +60,14 @@ S.anomaly = require('./anomaly')({ storage, setAlert, targets });
 S.otel = require('./otel')({ ingest: (m) => S.ingest(m), scope: { get: () => [S.ingestProject, S.ingestKeyed], run: (v, f) => { [S.ingestProject, S.ingestKeyed] = v; try { f(); } finally { S.ingestProject = null; S.ingestKeyed = false; } } } });
 
 // ---------- 보고서 · 사용자 지정 대시보드 ----------
-const report = (S.report = require('./report')({ storage, targets }));
-S.sendReport = (title, from, to) => {
-  const m = report.mail(report.build(from, to), title, DASH_URL);
+const report = (S.report = require('./report')({ storage, targets, servers, limit: (kind, name, k) => (S.rules[kind] && S.rules[kind][k] ? ruleOf(kind, name, k) : null) }));
+S.sendReport = (title, from, to, what) => {
+  const m = report.letter(title, from, to, what, DASH_URL);
   return sendMail(S.rules.mail, m.subject, m.text, m.html);
 };
 setInterval(() => {
   // 실패하면 알림 메일과 같은 간격으로 다시 보낸다
-  for (const d of report.due(Date.now())) S.deliver(() => S.sendReport(d.title, d.from, d.to), (r) => { if (!r.ok) console.error(`보고서 메일 전송 실패: ${r.error}${r.retrying ? ' (다시 보냅니다)' : ''}`); });
+  for (const d of report.due(Date.now())) for (const kind of report.mailKinds()) S.deliver(() => S.sendReport(d.title, d.from, d.to, { kind, unit: d.unit }), (r) => { if (!r.ok) console.error(`보고서 메일 전송 실패: ${r.error}${r.retrying ? ' (다시 보냅니다)' : ''}`); });
 }, 60000).unref();
 
 // ---------- 감사 기록 · 사용량 ----------

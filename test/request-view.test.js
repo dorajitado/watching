@@ -56,3 +56,10 @@ test('요청 정보: 푼 값 · 가린 값 · 끊긴 요청을 사람 말로 적
   assert.match(V.info({ id: 'c' }), /WATCHING_HTTP_DETAIL/);
   assert.equal(V.info({ id: 'c', otel: true }), '');
 });
+
+test('호출 그림: 서비스와 DB 를 모두 누를 수 있고, DB 는 어느 요청이 무엇으로 불렀는지 함께 적는다', () => {
+  const rows = [{ id: 'a', app: 'shop', service: 'POST /orders', start: 0, end: 100, elapsed: 100, leaf: [{ k: 'sql', on: 'shop@db', sum: 5, n: 2, err: 0, max: 3, top: 'SELECT 1' }] }];
+  const html = V.map(rows, 'a', () => '#000', 900);
+  assert.match(html, /<button type="button" class="tb[^>]*data-tx="a"/);
+  assert.match(html, /<button type="button" class="tleaf[^>]*data-tx="a" data-k="sql" data-to="shop@db"/);
+});

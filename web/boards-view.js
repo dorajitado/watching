@@ -1,4 +1,4 @@
-// "내 대시보드"(보고 싶은 그래프만 골라 한 화면에 모으기)와 "보고서"(기간 요약 · 인쇄 · 정기 메일).
+// "내 대시보드": 보고 싶은 그래프만 골라 한 화면에 모은다. (보고서는 report-view.js)
 (() => {
   const admin = () => typeof ME !== 'undefined' && ME && ME.role === 'admin';
   const BASE = {
@@ -193,75 +193,14 @@
     render();
   });
 
-  // ================= 보고서 =================
-  const PERIODS = [['y', '어제'], ['d', '최근 24시간'], ['w', '최근 7일'], ['m', '최근 30일']];
-  let rp = 'd';
-  const rpRange = () => { const now = Date.now(), mid = new Date(new Date().setHours(0, 0, 0, 0)).getTime(); return rp === 'y' ? [mid - 86400000, mid] : [now - (rp === 'w' ? 7 : rp === 'm' ? 30 : 1) * 86400000, now]; };
-  // 숫자뿐인 열은 자릿수를 견주기 쉽게 오른쪽으로 맞춘다
-  const isNum = (c) => /^–$|^[!\s]*(1초에 )?[\d.,]+\s*[a-zA-Z%가-힣]*( \/ [\d.,]+\s*%?)?( 한도 \d+| · 최장 .*)?$/.test(String(c).replace(/<[^>]*>/g, '').trim());
-  const tbl = (heads, rows) => { const r = heads.map((_, i) => (i > 0 && rows.every((x) => isNum(x[i])) ? ' class="r"' : '')); return `<table class="rules"><thead><tr>${heads.map((h, i) => `<th${r[i]}>${h}</th>`).join('')}</tr></thead><tbody>${rows.map((x) => `<tr>${x.map((c, i) => `<td${r[i]}>${c}</td>`).join('')}</tr>`).join('')}</tbody></table>`; };
-  const sec = (title, note, body) => (body ? `<div class="panel" style="margin-top:10px"><h2>${title} <span class="note">${note}</span></h2>${body}</div>` : '');
-  const st = (t) => { const d = new Date(t); return `${d.getMonth() + 1}월 ${d.getDate()}일 ${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`; };
-  const bad = (on, text) => (on ? `<span class="st warning">! ${text}</span>` : text);
-  // 앞의 같은 기간과 견준 변화 (5% 안쪽은 같은 것으로 본다). up = 늘면 나쁜 값인지
-  const diff = (now, was, up) => { if (!was || now == null) return ''; const p = Math.round((now / was - 1) * 100); return Math.abs(p) < 5 ? '' : ` <span class="note" style="white-space:nowrap${up && p >= 30 ? ';color:var(--crit-ink)' : ''}" title="앞의 같은 기간보다">${p > 0 ? '▲' : '▼'}${Math.abs(p)}%</span>`; };
-  const barsOf = (rows, k, step, color, unit) => { const m = Math.max(1, ...rows.map((r) => r[k] || 0)), lab = (t) => { const d = new Date(t); return step >= 86400000 ? `${d.getMonth() + 1}/${d.getDate()}` : `${d.getDate()}일 ${d.getHours()}시`; }; return `<div><div style="display:flex;align-items:flex-end;gap:2px;height:80px">${rows.map((r) => `<div title="${lab(r.t)} · ${k === 'avg' ? fmtMs(r[k] || 0) : (r[k] || 0).toLocaleString() + unit}" style="flex:1;height:${r[k] ? Math.max(2, (r[k] / m) * 100) : 1}%;background:${r[k] ? color : 'var(--line)'};border-radius:2px 2px 0 0"></div>`).join('')}</div><div class="note" style="display:flex;justify-content:space-between"><span>${lab(rows[0].t)}</span><span>${k === 'avg' ? '가장 느릴 때' : '가장 많을 때'} ${k === 'avg' ? fmtMs(m) : m.toLocaleString() + unit}</span><span>${lab(rows.at(-1).t)}</span></div></div>`; };
-  async function loadReport() {
-    const el = $('reportBox');
-    const [from, to] = rpRange(), want = rp;
-    if (!el.innerHTML) el.innerHTML = '<div class="empty">보고서를 만드는 중…</div>';
-    const res = await fetch(`/api/report?from=${from}&to=${to}`).catch(() => null);
-    if (!showing('report') || want !== rp) return;
-    if (!res || !res.ok) { el.innerHTML = `<div class="empty">${res && res.status === 403 ? '일부 대상만 볼 수 있는 계정에서는 전체를 합쳐 보여 주는 보고서를 볼 수 없습니다.' : '보고서를 만들지 못했습니다. 잠시 뒤 다시 시도해 주세요.'}</div>`; return; }
-    const r = await res.json();
-    if (want !== rp) return;
-    const reqs = r.apps.reduce((a, x) => a + x.n, 0), errs = r.apps.reduce((a, x) => a + x.err, 0);
-    const n = r.servers.length + r.apps.length + r.dbs.length + r.urls.length;
-    el.innerHTML =
-      `<div class="noprint" style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;margin-bottom:10px">${PERIODS.map(([k, l]) => `<button class="chip" data-rp="${k}" aria-pressed="${rp === k}">${l}</button>`).join('')}<span style="flex:1"></span>${admin() ? `<button class="btn" data-rpact="send" ${r.mailReady ? '' : 'disabled title="알림 설정에서 메일을 먼저 설정하세요"'}>지금 메일로 보내기</button>` : ''}<span class="note" id="rpMsg"></span></div>` +
-      `<div class="verdict"><b>${st(r.from)} ~ ${st(r.to)}</b> · ${r.verdict.ok ? '<span class="st ok">✓ 큰 문제 없이 지나갔습니다</span>' : '<span class="st warning">! 확인이 필요한 일이 있었습니다</span>'}${r.verdict.worst.length ? ' — ' + r.verdict.worst.map(esc).join(' · ') : ''}</div>` +
-      `<div class="row kpis" style="margin-top:10px">${kpiTiles([['살펴본 대상', n, '개', `서버 ${r.servers.length} · 앱 ${r.apps.length} · DB ${r.dbs.length} · URL ${r.urls.length}`], ['처리한 요청', Math.round(reqs).toLocaleString(), '건', '애플리케이션 전체'], ['에러율', reqs ? ((errs / reqs) * 100).toFixed(2) : '0', '%', `에러 ${Math.round(errs).toLocaleString()}건`, reqs && errs / reqs >= 0.05 ? 'warning' : undefined], ['알림', r.alerts.total, '건', `심각 ${r.alerts.by.critical || 0} · 경고 ${r.alerts.by.serious || 0} · 주의 ${r.alerts.by.warning || 0}`, r.alerts.by.critical ? 'critical' : undefined]])}</div>` +
-      (r.trend && r.trend.rows.some((x) => x.n || x.alerts) ? `<div class="panel" style="margin-top:10px"><h2>${r.trend.step >= 86400000 ? '날짜별' : '시간별'} 추이 <span class="note">막대에 마우스를 올리면 값이 나옵니다</span></h2><div class="row c2" style="margin:0"><div><div class="note">요청 수</div>${barsOf(r.trend.rows, 'n', r.trend.step, 'var(--blue)', '건')}</div><div><div class="note">평균 응답시간</div>${barsOf(r.trend.rows, 'avg', r.trend.step, 'var(--blue)', '')}</div><div><div class="note">실패한 요청</div>${barsOf(r.trend.rows, 'err', r.trend.step, 'var(--crit)', '건')}</div><div><div class="note">알림</div>${barsOf(r.trend.rows, 'alerts', r.trend.step, 'var(--crit)', '건')}</div></div></div>` : '') +
-      sec('시간을 많이 쓴 기능', '요청 수 × 걸린 시간이 큰 순서', r.services && r.services.length && tbl(['애플리케이션', '기능', '요청 수', '평균', '앞 기간 평균', '가장 길게', '실패'], r.services.map((s) => [esc(s.app), `<span class="mono">${esc(s.service)}</span>`, Math.round(s.n).toLocaleString(), fmtMs(s.avg) + diff(s.avg, s.prevAvg, true), s.prevAvg ? fmtMs(s.prevAvg) : '–', fmtMs(s.mx), bad(s.errRate >= 5, s.errRate.toFixed(1) + '%')]))) +
-      sec('방문자가 겪은 화면 에러', '많이 난 순서', r.webErrs && r.webErrs.length && tbl(['사이트', '에러', '횟수', '방문'], r.webErrs.map((x) => [esc(x.app), esc(x.name), x.n + '건', x.sids + '곳']))) +
-      sec('애플리케이션', '요청을 얼마나 처리했고 얼마나 빨랐는지', r.apps.length && tbl(['이름', '요청 수', '평균 응답', '에러율', '가장 바쁠 때'], r.apps.map((a) => [`<b>${esc(a.name)}</b>`, Math.round(a.n).toLocaleString() + diff(a.n, a.prev && a.prev.n), fmtMs(a.avg || 0) + diff(a.avg, a.prev && a.prev.avg, true), bad(a.errRate >= 5, a.errRate.toFixed(2) + '%'), `1초에 ${Math.round(a.peak)}건`]))) +
-      sec('서버', '자원을 얼마나 썼는지', r.servers.length && tbl(['이름', '데이터가 온 시간', 'CPU 평균 / 최고', '메모리 평균 / 최고'], r.servers.map((s) => [`<b>${esc(s.name)}</b>`, bad(s.cover < 95, s.cover.toFixed(0) + '%'), `${s.cpu.toFixed(0)}% / ${s.cpuMax.toFixed(0)}%`, `${s.mem.toFixed(0)}% / ${s.memMax.toFixed(0)}%`]))) +
-      sec('데이터베이스', '접속 · 느린 쿼리 · 락', r.dbs.length && tbl(['이름', '접속 수 평균 / 최고', '초당 트랜잭션', '느린 쿼리', '락 대기 최고'], r.dbs.map((d) => [`<b>${esc(d.name)}</b>`, `${d.conn.toFixed(0)} / ${d.connMax}${d.lim ? ` <span class="note">한도 ${d.lim}</span>` : ''}`, (d.tps || 0).toFixed(1), bad(d.slow > 0, `${d.slow}번${d.slow ? ' · 최장 ' + fmtMs(d.slowMax) : ''}`), bad(d.waitMax > 0, d.waitMax + '개')]))) +
-      sec('URL', '밖에서 접속이 됐는지', r.urls.length && tbl(['이름', '접속 성공률', '평균 응답', '실패'], r.urls.map((u) => [`<b>${esc(u.name)}</b>`, bad(u.up < 99, u.up.toFixed(2) + '%'), fmtMs(u.ms || 0), u.fail + '번']))) +
-      sec('시간을 가장 많이 쓴 SQL', '실행 횟수 × 걸린 시간이 큰 순서', r.slow.length && tbl(['애플리케이션', 'SQL', '실행', '평균', '가장 길게'], r.slow.map((s) => [esc(s.app), `<span class="mono" style="word-break:break-all">${esc(s.sql)}</span>`, Math.round(s.n).toLocaleString() + '번', fmtMs(s.avg), fmtMs(s.mx)]))) +
-      sec('알림', r.alerts.top.length ? '많이 울린 대상: ' + r.alerts.top.map((t) => `${esc(t.name)} ${t.n}건`).join(' · ') : '', r.alerts.list.length ? tbl(['언제', '대상', '내용'], r.alerts.list.map((e) => [st(e.t), esc(e.tname || ''), `<span class="st ${e.level}">${(LEVEL[e.level] || LEVEL.warning)[0]}</span> ${esc(e.title)} <span class="note">${esc(e.detail || '')}</span>`])) + (r.alerts.total > r.alerts.list.length ? `<div class="note">최근 ${r.alerts.list.length}건만 보여 줍니다 (전체 ${r.alerts.total}건).</div>` : '') : '<div class="empty">이 기간에는 알림이 없었습니다.</div>') +
-      (n ? '' : '<div class="empty" style="margin-top:10px">이 기간에 저장된 데이터가 없습니다.</div>') +
-      `<div class="panel noprint" style="margin-top:10px"><h2>정기 메일 <span class="note">정해 둔 시각에 보고서를 메일로 보냅니다 — 받는 주소는 "알림 설정"의 메일 설정을 씁니다</span></h2>` +
-      (r.mailReady ? '' : '<div class="note" style="margin-bottom:6px">! 아직 메일이 설정되지 않았습니다. "알림 설정"에서 메일 서버와 받는 주소를 먼저 넣으세요.</div>') +
-      `<div style="display:flex;gap:14px;flex-wrap:wrap;align-items:center"><label><input type="checkbox" id="rpDaily" ${r.sched.daily ? 'checked' : ''} ${admin() ? '' : 'disabled'}> 매일 (어제 하루치)</label><label><input type="checkbox" id="rpWeekly" ${r.sched.weekly ? 'checked' : ''} ${admin() ? '' : 'disabled'}> 매주 월요일 (지난 7일치)</label><label><input type="checkbox" id="rpMonthly" ${r.sched.monthly ? 'checked' : ''} ${admin() ? '' : 'disabled'}> 매달 1일 (지난달)</label><label class="note">보내는 시각 <select class="inp" id="rpHour" ${admin() ? '' : 'disabled'}>${[...Array(24)].map((_, h) => `<option value="${h}" ${r.sched.hour === h ? 'selected' : ''}>${h}시</option>`).join('')}</select></label>${admin() ? '<button class="btn primary" data-rpact="sched">저장</button>' : '<span class="note">보기 전용 계정은 바꿀 수 없습니다</span>'}</div></div>`;
-  }
-  document.addEventListener('click', async (e) => {
-    const p = e.target.closest('#reportBox [data-rp]');
-    if (p) { rp = p.dataset.rp; return loadReport(); }
-    const a = e.target.closest('#reportBox [data-rpact]');
-    if (!a) return;
-    if (a.dataset.rpact === 'print') return window.print();
-    if (a.dataset.rpact === 'send') {
-      const [from, to] = rpRange();
-      $('rpMsg').textContent = '보내는 중…';
-      const r = await postJson('/api/report-send', { from, to });
-      $('rpMsg').textContent = r && r.ok ? '✓ 보냈습니다' : `✕ 보내지 못했습니다 (${(r && r.error) || '알 수 없는 오류'})`;
-    }
-    if (a.dataset.rpact === 'sched') {
-      const r = await postJson('/api/reports', { daily: $('rpDaily').checked, weekly: $('rpWeekly').checked, monthly: $('rpMonthly').checked, hour: Number($('rpHour').value) });
-      $('rpMsg').textContent = r && r.ok ? '✓ 정기 메일 설정을 저장했습니다' : '✕ 저장하지 못했습니다';
-    }
-  });
-
   let key = '', rangeKey = '';
   setInterval(async () => {
-    const k = showing('boards') ? 'boards' : showing('report') ? 'report' : '';
+    const k = showing('boards') ? 'boards' : '';
     const rk = `${RANGE}:${FIXED ? FIXED.from + '-' + FIXED.to : ''}`;
     if (k === 'boards' && key === 'boards' && rk !== rangeKey) { rangeKey = rk; render(); }
     if (k === key) return;
     key = k; rangeKey = rk;
     if (k === 'boards') { await loadBoards(); render(); }
-    if (k === 'report') { $('reportBox').innerHTML = ''; loadReport(); }
   }, 300);
   document.addEventListener('wide', () => { if (showing('boards')) render(); }); // Esc 로 크게 보기를 끝냈을 때 단추 글자도
   setInterval(() => { if (showing('boards') && !FIXED && !editing) refresh(); }, 10000);

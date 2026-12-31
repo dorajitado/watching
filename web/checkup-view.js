@@ -2,7 +2,7 @@
 // 조치가 필요한 것부터, 항목마다 "왜 문제인지"와 "무엇을 하면 되는지"를 함께 적는다.
 (() => {
   'use strict';
-  let mode = 'report', data = null, loading = false;
+  let data = null, loading = false;
   const LV = { fail: ['critical', '✕ 조치 필요'], warn: ['warning', '! 주의'], info: ['', '– 판단할 수 없음'], ok: ['ok', '✓ 정상'] };
   const st = (t) => { const d = new Date(t); return `${d.getMonth() + 1}/${d.getDate()} ${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`; };
 
@@ -34,20 +34,11 @@
     if (r) { data = r; render(); } else if (!data) $('checkupBox').innerHTML = '<div class="empty">점검 결과를 불러오지 못했습니다.</div>';
   }
 
-  function show() {
-    for (const b of document.querySelectorAll('#reportTabs [data-rtab]')) b.setAttribute('aria-pressed', String(b.dataset.rtab === mode));
-    $('reportBox').style.display = mode === 'report' ? '' : 'none';
-    $('checkupBox').style.display = mode === 'checkup' ? '' : 'none';
-    if (mode === 'checkup') { render(); load(); }
-  }
+  // 보고서 화면(report-view.js)이 "예방 점검"을 골랐을 때 부른다
+  window.checkupView = { show(on) { $('checkupBox').style.display = on ? '' : 'none'; if (on) { render(); load(); } } };
 
   document.addEventListener('click', (e) => {
-    const t = e.target.closest('#reportTabs [data-rtab]');
-    if (t) { mode = t.dataset.rtab; return show(); }
-    if (e.target.closest('#reportTabs [data-ckprint]')) return window.print();
     const a = e.target.closest('#checkupBox [data-ck-go]');
     if (a) { e.preventDefault(); const [k, ...n] = a.dataset.ckGo.split('|'); go(k, n.join('|'), 'dash'); }
   });
-  let was = false;
-  setInterval(() => { const on = showing('report'); if (on && !was) show(); was = on; }, 300);
 })();

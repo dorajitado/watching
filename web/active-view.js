@@ -37,7 +37,7 @@
     st.app = cur.name; st.pick = id || (sorted(A().active.list)[0] || {}).id || ''; st.gone = null;
     openDrawer([], '지금 처리 중인 요청');
     selectedTx = null;
-    $('txList').style.display = ''; $('txList').style.flex = '0 1 auto';
+    $('txList').style.display = '';
     $('txList').innerHTML = `<div class="quick gtbar">${[['', '전체'], ...Object.entries(BAND).map(([k, v]) => [k, v[0]])].map(([k, n]) => `<button class="chip" type="button" data-band="${k}">${n} <span class="n"></span></button>`).join('')}<input type="search" placeholder="기능 · SQL · IP 로 찾기" aria-label="처리 중인 요청에서 찾기"></div><div class="acts"></div>`;
     const input = $('txList').querySelector('input');
     input.value = st.q;

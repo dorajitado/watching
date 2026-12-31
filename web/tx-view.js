@@ -193,17 +193,17 @@
 
   // 요청 상세의 뼈대. look · tree: 바로 그려 두는 "한눈에" · "트리 뷰" 탭의 내용
   function shell(x, look, tree = '') {
-    st.x = x; st.logs = null; st.trace = null; st.flow = null; st.made = new Set(['look', 'tree']);
+    st.x = x; st.logs = null; st.trace = null; st.flow = null; st.picked = st.pinned = st.clear = null; st.made = new Set(['look', 'tree']);
     if (!tabs(x).some(([id]) => id === last)) last = 'look';
-    return `<div class="txtabs" role="tablist" aria-label="요청 상세">${bar(x)}</div><div class="txsub quick gtbar">${subbar(x)}</div>` + ['look', 'all', 'step', 'tree', 'multi', 'stk', 'fn', 'sql', 'api', 'mq', 'log'].map((id) => `<div class="txpane" role="tabpanel" data-pane="${id}"${id === last || (id === 'all' && last === 'look') ? '' : ' hidden'}>${id === 'look' ? look : id === 'tree' ? tree : ''}</div>`).join('');
+    return backBtn(x) + `<div class="txtabs" role="tablist" aria-label="요청 상세">${bar(x)}</div><div class="txsub quick gtbar">${subbar(x)}</div>` + ['look', 'all', 'step', 'tree', 'multi', 'stk', 'fn', 'sql', 'api', 'mq', 'log'].map((id) => `<div class="txpane" role="tabpanel" data-pane="${id}"${id === last || (id === 'all' && last === 'look') ? '' : ' hidden'}>${id === 'look' ? look : id === 'tree' ? tree : ''}</div>`).join('');
   }
   const pane = (id) => st.box.querySelector(`[data-pane="${id}"]`);
-  function show(id) {
+  function show(id, keep = true) { // keep: 사람이 고른 탭만 다음을 위해 기억한다
     if (id === 'all') id = 'look'; // 레코드 요약은 "한눈에"의 아래쪽에 있다
     const moved = mainOf(st.x, last) !== mainOf(st.x, id);
     last = id;
     seen[mainOf(st.x, id)] = id;
-    if (!TREE_ID) memo('wTxTab', id);
+    if (!TREE_ID && keep) memo('wTxTab', id);
     retab();
     st.box.querySelectorAll('.txpane').forEach((p) => { p.hidden = p.dataset.pane !== id && !(id === 'look' && p.dataset.pane === 'all'); });
     for (const k of id === 'look' ? ['look', 'all'] : [id]) if (!st.made.has(k)) { st.made.add(k); PANE[k](pane(k), st.x); }
@@ -239,9 +239,11 @@
       st.slim();
       slim.addEventListener('click', () => { const on = !head.classList.contains('slim'); if (mainOf(x, last) === 'look') memo('wTxSlim', on ? '1' : '0'); set(on); });
     }
-    box.onclick = (e) => { const s = e.target.closest('[data-stat]'); if (s) window.statsFor(s.dataset.app || x.agent, s.dataset.stat, s.dataset.q); };
+    const back = box.querySelector('[data-back]');
+    if (back) back.onclick = () => { const b = trail.pop(); mt = b.mt; last = b.tab; loadTx(b.id); };
+    box.onclick = (e) => { const f = e.target.closest('[data-path-copy]'); if (f) return copy(f, f.dataset.pathCopy); const s = e.target.closest('[data-stat]'); if (s) window.statsFor(s.dataset.app || x.agent, s.dataset.stat, s.dataset.q); };
     box.querySelectorAll('[data-totab]').forEach((t) => t.addEventListener('click', () => show(t.dataset.totab)));
-    show(last);
+    { const y = box.scrollTop; show(last, false); box.scrollTop = y; } // 보던 탭을 여느라 맨 위의 결론이 밀려 올라가지 않게
     loadLogs(x);
   }
   const empty = (title, why) => `<div class="empty">${title}${why ? `<br><span class="note">${why}</span>` : ''}</div>`;
@@ -387,7 +389,7 @@
     };
     const g = grid(el.querySelector('.gth'), cols, rows, { sort: 3, more, cls: (r) => (r.err ? 'bad' : '') });
     el.querySelector('[data-csv]').onclick = () => save(fileOf(x, `${kind}.csv`), g.csv(), 'text/csv');
-    el.onclick = (e) => { const b = e.target.closest('[data-go]'); if (b) loadTx(b.dataset.go); };
+    el.onclick = (e) => { const b = e.target.closest('[data-go]'); if (b) move(b.dataset.go); };
   }
 
   // ---------- 메소드 요약 ----------
@@ -415,6 +417,85 @@
   }
 
   // ---------- 멀티 트랜잭션 ----------
+  // 고른 요청: { trace, id, k, on: 고른 DB · 외부 서비스, hand: 사람이 골랐나 }
+  let mt = null;
+  const full = new Map(); // 요청 ID → 상세 (고를 때마다 다시 받지 않게)
+  const getTx = async (id) => {
+    if (st.x && st.x.id === id) return st.x;
+    if (!full.has(id)) { const r = await fetch('/api/tx/' + encodeURIComponent(id)).catch(() => null), v = r && r.ok ? await r.json() : null; if (!v) return null; if (full.size > 60) full.clear(); full.set(id, v); }
+    return full.get(id);
+  };
+  const toOf = (s) => String(s.target || (s.t === 'sql' ? 'DB' : s.name || '외부 서비스'));
+  // 그림 · 표 · 막대에서 요청이나 DB 를 골랐다. 다른 탭의 그림에서 골라도 이 탭으로 와서 보여 준다
+  function pickTx(id, to) {
+    if (!st.x) return;
+    // 빈 곳이나 고른 것을 다시 누르면 선택을 푼다
+    if (!id || (last === 'multi' && mt && mt.hand && mt.trace === st.x.trace && mt.id === id && mt.k === (to ? to.k : '') && mt.on === (to ? to.on : null))) { unpick(); return; }
+    mt = { trace: st.x.trace, id, k: to ? to.k : '', on: to ? to.on : null, hand: true };
+    if (last !== 'multi') show('multi', false);
+    if (st.picked) st.picked(true);
+  }
+  // 사람이 고른 것이 있으면 풀고 true. Esc 가 상세를 닫기 전에 먼저 부른다
+  function unpick() {
+    if (last !== 'multi' || !mt || !mt.hand || !st.clear) return false;
+    mt = { trace: st.x.trace, id: null, k: '', on: null, hand: false };
+    st.clear();
+    return true;
+  }
+  // 단추를 눌러 다른 요청으로 옮긴다. 돌아올 때 보던 탭으로 오게 적어 둔다. tab: 옮긴 뒤 처음 보일 탭 (없으면 보던 탭)
+  function move(id, tab) {
+    if (st.x && st.x.id !== id) trail.push({ to: id, id: st.x.id, name: st.x.service, mt, tab: last });
+    if (tab) last = tab;
+    st.box.scrollTop = 0;
+    return loadTx(id);
+  }
+  // "상세 전체 보기"로 옮겨 온 길. 맨 위가 지금 요청이면 돌아가는 단추를 보인다
+  let trail = [];
+  const backBtn = (x) => {
+    while (trail.length && trail.at(-1).to !== x.id) trail.pop(); // 목록 등에서 다른 요청을 열었으면 길이 끊긴 것
+    const b = trail.at(-1);
+    return b ? `<button class="chip txback" type="button" data-back>← 이전 요청으로 <span class="mono">${esc(b.name)}</span></button>` : '';
+  };
+  // 고른 요청 하나의 분석: 걸린 시간을 어디서 썼고, 어떤 함수 · SQL · 외부 호출을 했나
+  async function nodeInfo(host, x, r, up, c, color) {
+    const mine2 = mt, y = await getTx(r.id);
+    if (mt !== mine2 || !host.isConnected) return;
+    const here = r.id === x.id, same = c.order.map(([v]) => v).filter((v) => v.app === r.app && v.service === r.service && String(v.parent || '').slice(0, 12) === String(r.parent || '').slice(0, 12));
+    const pct = (v) => Math.max(0, Math.min(100, (v / Math.max(1, r.elapsed)) * 100)), h = (y && y.http) || {};
+    const v = y ? window.flowView.verdict(y).html.replace(/<div class="fway">.*$/, '') : '';
+    const facts = [['스스로 쓴 시간', ms(r.own)], ['SQL', r.sqlCount || r.sqlTime ? `${ms(r.sqlTime)}${r.sqlCount ? ` · ${cnt(r.sqlCount)}번` : ''}` : '없음'], ['외부 호출', r.apiCount || r.apiTime ? `${ms(r.apiTime)}${r.apiCount ? ` · ${cnt(r.apiCount)}번` : ''}` : '없음'], ['오가며 기다린 시간', r.net == null ? null : ms(r.net)], ['시작', `+${ms(r.at - c.t0)}`], ['서버', r.inst]];
+    host.innerHTML = `<div class="mtd"><div class="mhd"><span class="badge" style="background:${color(r.app)}">${esc(r.app)}</span><b class="mono">${esc(r.service)}</b><b class="big2">${ms(r.elapsed)}</b>${r.error ? `<span class="st critical">✕ 실패${r.st ? ' ' + r.st : ''}</span>` : r.st >= 400 ? `<span class="st warning">! ${r.st}</span>` : `<span class="st ok">✓ 성공${r.st ? ' ' + r.st : ''}</span>`}` +
+      `<button class="btn" type="button" data-whole="${esc(r.id)}">${here ? '이 요청의 "한눈에" 보기' : '이 요청의 상세 전체 보기'} →</button></div>` +
+      `<div class="note">${up ? `<b>${esc(up.app)}</b> 의 <span class="mono">${esc(up.service)}</span> 가 불렀습니다` : '이 흐름의 첫 요청입니다'}${h.url ? ` · <span class="mono">${esc(`${h.m} ${(h.h || {}).host || ''}${h.url}`)}</span>` : ''}</div>` +
+      (same.length > 1 ? `<div class="quick gtbar mts"><span class="note">같은 기능을 ${same.length}번 불렀습니다</span>${same.slice(0, 30).map((s, i) => `<button class="chip" type="button" data-same="${esc(s.id)}" aria-pressed="${s.id === r.id}">${i + 1}번째 · ${ms(s.elapsed)}${s.error ? ' ✕' : ''}</button>`).join('')}${same.length > 30 ? `<span class="note">외 ${same.length - 30}번은 "테이블"에서 볼 수 있습니다</span>` : ''}</div>` : '') +
+      (r.error ? `<div class="mte"><span class="st critical">✕</span> ${esc(String(r.error).slice(0, 400))}</div>` : '') +
+      (v ? `<div class="mtv">${v.replace(/^\s*(<br>)?/, '')}</div>` : '') +
+      `<div class="txfacts">${facts.filter((f) => f[1]).map(([k, t]) => `<span><i>${k}</i> <b>${esc(t)}</b></span>`).join('')}</div><div class="quick gtbar mtk"></div><div class="mtg"></div></div>`;
+    const box = host.querySelector('.mtg'), bar2 = host.querySelector('.mtk');
+    if (!y) { box.innerHTML = empty('이 요청의 단계 기록을 찾지 못했습니다', '보관 기간이 지났을 수 있습니다'); return; }
+    if (!y.steps.length) { box.innerHTML = y.sampledOut ? empty('이 요청의 단계는 보관되지 않았습니다', '10분이 지나면 에러 · 느린 요청(300ms 이상) · 그 밖의 10건 중 1건만 단계까지 남깁니다') : empty('이 요청 안에서 기록된 함수 · SQL · 외부 호출이 없습니다'); return; }
+    const t = window.flowView.tree(y), deep = new Map(), to = new Map();
+    for (const n of t.nodes) {
+      deep.set(n, n.up ? deep.get(n.up) + 1 : 0);
+      if (n.s.t === 'sql' || n.s.t === 'api') { const k = n.s.t + '|' + toOf(n.s), g = to.get(k) || { k: n.s.t, on: toOf(n.s), n: 0, el: 0 }; g.n += n.s.n || 1; g.el += n.s.el; to.set(k, g); }
+    }
+    const list = [...to.values()].sort((a, b) => b.el - a.el), LIM = 200;
+    const steps = () => {
+      const one = mt.on != null && (to.get(mt.k + '|' + mt.on) || (list.some((g) => g.k === mt.k) ? { k: mt.k, on: null } : null)); // 상대 이름이 없는 예전 기록은 종류로만 거른다
+      bar2.innerHTML = `<span class="note">이 요청이 한 일</span><button class="chip" type="button" data-to2="" aria-pressed="${!one}">전체 ${cnt(t.nodes.length)}단계</button>` + list.slice(0, 8).map((g, i) => `<button class="chip" type="button" data-to2="${i}" aria-pressed="${!!one && one.k === g.k && (one.on === null || one.on === g.on)}">${g.k === 'sql' ? 'SQL' : '외부'} · <span class="mono">${esc(g.on.length > 40 ? g.on.slice(0, 40) + '…' : g.on)}</span> ${cnt(g.n)}번 · ${ms(g.el)}</button>`).join('');
+      let rows = one ? t.nodes.filter((n) => n.s.t === one.k && (one.on === null || toOf(n.s) === one.on)) : t.nodes;
+      const many = rows.length;
+      if (many > LIM) { const keep = new Set([...rows].sort((a, b) => (b.s.err ? 1 : 0) - (a.s.err ? 1 : 0) || b.s.el - a.s.el).slice(0, LIM)); rows = rows.filter((n) => keep.has(n)); }
+      grid(box, [
+        { t: '한 일 (실행된 순서)', main: true, v: (n) => n.s.name, h: (n) => `<div style="padding-left:${one ? 0 : Math.min(8, deep.get(n)) * 14}px">${badge(kk(n.s))}<span class="mono nm">${esc(nameOf(n.s))}</span>${n.s.n > 1 ? ` <span class="note">${n.s.n}번</span>` : ''} <span class="note">${esc([n.s.t === 'method' ? n.s.src : one && one.on ? '' : n.s.target, n.s.rows != null ? `${cnt(n.s.rows)}행` : '', n.s.status ? `HTTP ${n.s.status}` : ''].filter(Boolean).join(' · '))}</span>${n.s.err ? `<div class="st critical">✕ ${esc(String(n.s.err).slice(0, 200))}</div>` : ''}</div><div class="under"><div class="fill" style="margin-left:${Math.min(99, pct(n.s.off))}%;width:${Math.max(0.6, Math.min(100 - pct(n.s.off), pct(n.s.el)))}%;background:${n.s.err ? 'var(--crit)' : KIND[n.s.t][1]}"></div></div>` },
+        { t: '시작', num: true, v: (n) => n.s.off, h: (n) => `+${ms(n.s.off)}` },
+        { t: '걸린 시간', num: true, v: (n) => n.s.el, h: (n) => `<b>${ms(n.s.el)}</b>` },
+      ], rows, { more: (n) => window.flowView.detail(n, y), cls: (n) => (n.s.err ? 'bad' : '') });
+      box.insertAdjacentHTML('beforeend', `<div class="note" style="margin-top:6px">줄을 누르면 SQL 전체 · 넣은 값 · 소스 위치가 펼쳐집니다.${many > LIM ? ` ${cnt(many)}단계 가운데 오래 걸린 ${LIM}단계만 보입니다.` : ''}</div>`);
+    };
+    bar2.onclick = (e) => { const b = e.target.closest('[data-to2]'); if (!b) return; const g = list[b.dataset.to2]; Object.assign(mt, { k: g && b.dataset.to2 !== '' ? g.k : '', on: g && b.dataset.to2 !== '' ? g.on : null }); steps(); if (st.pinned) st.pinned(); };
+    steps();
+  }
   const cut = { leaf: true, bad: false, view: memo('wMtView') || 'map' };
   const hidden = new Set((memo('wMtHide') ?? '접속 IP,시작 시각,요청 ID').split(',').filter(Boolean)); // 테이블에서 숨긴 칸
   function multiPane(el, x) {
@@ -429,23 +510,40 @@
       `<div class="quick gtbar"><span class="note">추적 번호 <span class="mono" id="mtId">${esc(x.trace)}</span></span><button class="chip" type="button" data-copyid>복사</button></div>` +
       `<div class="quick gtbar"><span class="seg" role="group" aria-label="보는 방법">${[['map', '차트'], ['table', '테이블'], ['tree', '트리']].map(([v, n]) => `<button type="button" data-view="${v}">${n}</button>`).join('')}</span><span class="fright"><span data-on="map"><button class="chip" type="button" data-z="-" aria-label="작게">−</button><button class="chip" type="button" data-z="1" title="원래 크기로">100%</button><button class="chip" type="button" data-z="+" aria-label="크게">+</button><button class="chip" type="button" data-z="fit" title="전체가 한눈에 들어오게">맞춤</button></span>` +
       `<button class="chip" type="button" data-cut="leaf" data-on="map tree">DB · 외부 서비스</button>${bad.length ? '<button class="chip" type="button" data-cut="bad" data-on="tree">실패만</button>' : ''}<details class="colpick" data-on="table"><summary>보일 칸</summary><div></div></details><button class="chip" type="button" data-csv data-on="table">CSV 로 받기</button></span></div>` +
-      '<div data-show="map"><div class="tmhost"></div><div class="note">상자를 누르면 그 요청의 상세로 갑니다. 빈 곳을 잡고 끌면 그림이 움직입니다.</div></div><div data-show="table"><div class="gth"></div><div class="note" style="margin-top:6px">제목을 누르면 정렬되고, 줄을 누르면 그 요청으로 갑니다.</div></div><div data-show="tree"><div class="mtc"></div></div>';
+      '<div data-show="map"><div class="tmhost"></div><div class="note">상자나 DB 를 누르면 이어진 것만 밝아지고, 아래에 그곳에서 한 일이 나옵니다. 다시 누르거나 빈 곳을 누르면 선택이 풀립니다. 빈 곳을 잡고 끌면 움직이고, Ctrl+휠로 크기를 바꿉니다.</div></div><div data-show="table"><div class="gth"></div><div class="note" style="margin-top:6px">제목을 누르면 정렬되고, 줄을 누르면 아래에 그 요청이 한 일이 나옵니다.</div></div><div data-show="tree"><div class="mtc"></div></div><div class="mtdh"></div>';
     let eye = null, g = null;
+    const zoomed = (v) => { cut.z = v; el.querySelector('[data-z="1"]').textContent = `${Math.round(v * 100)}%`; };
+    // 처음에는 먼저 볼 곳(실패가 시작된 곳, 없으면 가장 오래 일한 곳)을 골라 둔다. 같은 흐름에서 사람이 고른 것은 그대로 둔다
+    if (!mt || mt.trace !== x.trace || !c.byId.has(mt.id)) mt = { trace: x.trace, id: (first || worst).id, k: '', on: null, hand: false };
+    st.pinned = () => { if (eye) eye.pin({ id: mt.id, k: mt.k, on: mt.on, dim: mt.hand }); if (cut.view === 'tree') chart(); el.querySelectorAll('.gth tr[data-row]').forEach((tr) => tr.classList.toggle('sel', c.order[tr.dataset.row][0].id === mt.id)); };
+    st.clear = () => { st.pinned(); el.querySelector('.mtdh').innerHTML = '<div class="note" style="margin-top:10px">선택을 풀었습니다. 상자 · DB · 줄을 누르면 그곳에서 한 일이 여기에 나옵니다.</div>'; };
+    st.picked = async (go) => {
+      if (!c.byId.has(mt.id)) return;
+      st.pinned();
+      const host = el.querySelector('.mtdh'), r = c.byId.get(mt.id), up = r.parent && c.byId.get(String(r.parent).slice(0, 12));
+      await nodeInfo(host, x, r, up && up !== r ? up : null, c, color);
+      const d = host.firstElementChild, box = st.box;
+      if (!d || !go || !box || el.hidden) return;
+      // 그림 아래에 가려 있으면 그림과 함께 보일 만큼만 끌어올린다
+      const b = box.getBoundingClientRect(), z = b.height / box.offsetHeight || 1, over = d.getBoundingClientRect().top - (b.top + b.height * 0.55);
+      if (over > 0) box.scrollBy({ top: over / z, behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth' });
+      d.classList.add('flash');
+    };
     const view = () => {
       el.querySelectorAll('[data-view]').forEach((b) => b.setAttribute('aria-pressed', b.dataset.view === cut.view));
       el.querySelectorAll('[data-show]').forEach((b) => { b.hidden = b.dataset.show !== cut.view; });
       el.querySelectorAll('[data-on]').forEach((b) => { b.hidden = !b.dataset.on.split(' ').includes(cut.view); });
       el.querySelectorAll('[data-cut]').forEach((b) => b.setAttribute('aria-pressed', cut[b.dataset.cut]));
-      if (cut.view === 'map' && !eye) { eye = window.requestView.mount(el.querySelector('.tmhost'), rows, x.id, color, loadTx); cut.z = 1; /* 앞 요청의 배율을 이어 쓰지 않는다 */ if (!cut.leaf) eye.leaf(false); }
+      if (cut.view === 'map' && !eye) { eye = window.requestView.mount(el.querySelector('.tmhost'), rows, x.id, color, pickTx); cut.z = 1; /* 앞 요청의 배율을 이어 쓰지 않는다 */ eye.onzoom = zoomed; if (!cut.leaf) eye.leaf(false); st.pinned(); }
       if (cut.view === 'tree') chart();
       if (cut.view === 'table') table();
     };
     const chart = () => {
       el.querySelector('.mtc').innerHTML = `<div class="mtr mth"><span></span><span class="ax">${[0, 0.25, 0.5, 0.75, 1].map((v) => `<i>${ms(c.span * v)}</i>`).join('')}</span><span></span></div>` + c.order.filter(([r]) => !cut.bad || r.error).map(([r, d]) => {
-        const here = r.id === x.id, tip = `${r.app} · ${r.service}\n+${ms(r.at - c.t0)} 시작 · ${ms(r.elapsed)} 걸림 · 스스로 쓴 시간 ${ms(r.own)}${r.net >= 1 ? ` · 오가며 기다린 시간 ${ms(r.net)}` : ''}${r.moved ? `\n(서버 시계가 ${ms(Math.abs(r.moved))} 달라 맞춰 그렸습니다)` : ''}`;
+        const here = r.id === mt.id, tip = `${r.app} · ${r.service}\n+${ms(r.at - c.t0)} 시작 · ${ms(r.elapsed)} 걸림 · 스스로 쓴 시간 ${ms(r.own)}${r.net >= 1 ? ` · 오가며 기다린 시간 ${ms(r.net)}` : ''}${r.moved ? `\n(서버 시계가 ${ms(Math.abs(r.moved))} 달라 맞춰 그렸습니다)` : ''}`;
         return `<button type="button" class="mtr${here ? ' on' : ''}" data-tx="${esc(r.id)}" title="${esc(tip)}"><span class="nm" style="padding-left:${d * 14}px"><span class="badge" style="background:${color(r.app)}">${esc(r.app)}</span>${r.st >= 400 || r.error ? `<span class="st ${r.error ? 'critical' : 'warning'}">${r.error ? '✕' : '!'} ${r.st || ''}</span> ` : ''}<span class="mono">${esc(r.service)}</span></span>` +
           `<span class="tr"><i style="left:${pct(r.at - c.t0)}%;width:${pct(r.elapsed)}%;background:${r.error ? 'var(--crit)' : color(r.app)}"></i></span><span class="ms">${ms(r.elapsed)}</span></button>` +
-          (cut.leaf ? (r.leaf || []).map((l) => `<div class="mtr leaf" title="${esc(`${l.on}\n${l.n}번 · 합계 ${ms(l.sum)} · 가장 긴 것 ${ms(l.max)}\n${l.top}`)}"><span class="nm" style="padding-left:${d * 14 + 18}px">${badge(l.kind || l.k)}<span class="mono">${esc(l.on)}</span> <span class="note">${l.n}번</span>${l.err ? ` <span class="st critical">✕ ${l.err}번 실패</span>` : ''}</span><span class="tr"><i style="left:${pct(r.at - c.t0 + l.off)}%;width:${pct(l.end - l.off)}%;background:${KIND[l.k][1]};opacity:.35"></i><i style="left:${pct(r.at - c.t0 + l.off)}%;width:${pct(Math.min(l.sum, l.end - l.off))}%;background:${KIND[l.k][1]}"></i></span><span class="ms">${ms(l.sum)}</span></div>`).join('') : '');
+          (cut.leaf ? (r.leaf || []).map((l) => `<button type="button" class="mtr leaf${here && mt.k === l.k && mt.on === l.on ? ' on' : ''}" data-tx="${esc(r.id)}" data-k="${l.k}" data-to="${esc(l.on)}" title="${esc(`${l.on}\n${l.n}번 · 합계 ${ms(l.sum)} · 가장 긴 것 ${ms(l.max)}\n${l.top}`)}"><span class="nm" style="padding-left:${d * 14 + 18}px">${badge(l.kind || l.k)}<span class="mono">${esc(l.on)}</span> <span class="note">${l.n}번</span>${l.err ? ` <span class="st critical">✕ ${l.err}번 실패</span>` : ''}</span><span class="tr"><i style="left:${pct(r.at - c.t0 + l.off)}%;width:${pct(l.end - l.off)}%;background:${KIND[l.k][1]};opacity:.35"></i><i style="left:${pct(r.at - c.t0 + l.off)}%;width:${pct(Math.min(l.sum, l.end - l.off))}%;background:${KIND[l.k][1]}"></i></span><span class="ms">${ms(l.sum)}</span></button>`).join('') : '');
       }).join('') + `<div class="note mtn">막대의 자리는 실제 시각입니다. DB · 외부 줄의 옅은 부분은 처음 부른 때부터 마지막까지, 진한 부분은 그중 실제로 기다린 시간입니다.${rows.some((r) => r.slim) ? ' 오래된 요청은 DB · 외부 줄이 나오지 않을 수 있습니다.' : ''} <button class="lnk" type="button" data-full>함수 · SQL 까지 펼친 트리 보기 →</button></div>`;
     };
     const cols = [
@@ -464,19 +562,26 @@
       { t: '시작 시각', v: (r) => r.start, h: (r) => `<span class="mono">${clock(r.start)}</span>` },
       { t: '요청 ID', v: (r) => r.id, h: (r) => `<span class="mono">${esc(r.id)}</span>` },
     ];
-    const table = () => { g = grid(el.querySelector('.gth'), cols.filter((v) => v.main || !hidden.has(v.t)), c.order.map(([r]) => r), { pick: (r) => loadTx(r.id), cls: (r) => `can${r.id === x.id ? ' sel' : ''}` }); };
+    const table = () => { g = grid(el.querySelector('.gth'), cols.filter((v) => v.main || !hidden.has(v.t)), c.order.map(([r]) => r), { pick: (r) => pickTx(r.id), cls: (r) => `can${r.id === mt.id ? ' sel' : ''}` }); };
     const pick = el.querySelector('.colpick > div');
     pick.innerHTML = cols.filter((v) => !v.main).map((v) => `<label><input type="checkbox" value="${esc(v.t)}"${hidden.has(v.t) ? '' : ' checked'}> ${v.t}</label>`).join('');
     pick.onchange = (e) => { e.target.checked ? hidden.delete(e.target.value) : hidden.add(e.target.value); memo('wMtHide', [...hidden].join(',')); table(); };
     view();
+    st.picked();
     el.onclick = (e) => {
       const b = e.target.closest('button');
       if (!b) return;
       if (b.dataset.view) { cut.view = b.dataset.view; memo('wMtView', cut.view); return view(); }
-      if (b.dataset.z) { const now = eye.zoom(b.dataset.z === 'fit' ? 'fit' : b.dataset.z === '1' ? 1 : (cut.z || 1) + (b.dataset.z === '+' ? 0.2 : -0.2)); cut.z = now; el.querySelector('[data-z="1"]').textContent = `${Math.round(now * 100)}%`; return; }
+      if (b.dataset.z) { const now = eye.zoom(b.dataset.z === 'fit' ? 'fit' : b.dataset.z === '1' ? 1 : (cut.z || 1) + (b.dataset.z === '+' ? 0.2 : -0.2)); zoomed(now); return; }
       if (b.dataset.full !== undefined) return show('tree');
       if (b.dataset.cut) { cut[b.dataset.cut] = !cut[b.dataset.cut]; if (b.dataset.cut === 'leaf' && eye) eye.leaf(cut.leaf); return view(); }
-      if (b.dataset.tx && b.closest('.mtc')) return loadTx(b.dataset.tx); // 차트의 상자는 그림이 스스로 받는다
+      if (b.dataset.tx && b.closest('.mtc')) return pickTx(b.dataset.tx, b.dataset.k ? { k: b.dataset.k, on: b.dataset.to } : null); // 차트의 상자는 그림이 스스로 받는다
+      if (b.dataset.same) return pickTx(b.dataset.same);
+      if (b.dataset.whole) { // 그 요청으로 옮긴다. 바뀐 것이 바로 보이게 "한눈에"부터 연다
+        st.box.scrollTop = 0;
+        if (b.dataset.whole === x.id) return show('look');
+        return move(b.dataset.whole, 'look');
+      }
       if (b.dataset.csv !== undefined) return save(`watching-trace-${x.trace}.csv`, g.csv(), 'text/csv');
       if (b.dataset.copyid !== undefined) return copy(b, x.trace);
     };
@@ -577,7 +682,7 @@
     ];
     el.innerHTML = `<div class="quick gtbar" style="margin-top:14px"><b>모든 값</b><span class="note" title="레코드 요약">이 요청에 대해 가진 값을 모두 적었습니다</span><span class="fright"><button class="chip" type="button" data-ctxt>모두 복사</button><button class="chip" type="button" data-json title="구간 · 스택까지 담긴 원본 자료입니다">JSON 받기</button></span></div>` +
       `<div class="allg">${T.map(([t, r]) => `<section><h2 class="rh">${t}</h2><dl class="rq">${r.filter(Boolean).map(([k, v]) => `<dt>${k}</dt><dd>${v}</dd>`).join('')}</dl></section>`).join('')}</div>`;
-    el.onclick = (e) => { const b = e.target.closest('button'); if (!b) return; if (b.dataset.go) loadTx(b.dataset.go); else if (b.dataset.ctxt !== undefined) copy(b, [...el.querySelectorAll('section')].map((v) => `[${v.querySelector('h2').textContent}]\n` + [...v.querySelectorAll('dt')].map((d) => { const dd = d.nextElementSibling.cloneNode(true); dd.querySelectorAll('button').forEach((n) => n.remove()); return `${d.textContent}: ${dd.textContent.trim()}`; }).join('\n')).join('\n\n')); else if (b.dataset.json !== undefined) save(fileOf(x, 'json'), JSON.stringify(x, null, 2), 'application/json'); };
+    el.onclick = (e) => { const b = e.target.closest('button'); if (!b) return; if (b.dataset.go) move(b.dataset.go); else if (b.dataset.ctxt !== undefined) copy(b, [...el.querySelectorAll('section')].map((v) => `[${v.querySelector('h2').textContent}]\n` + [...v.querySelectorAll('dt')].map((d) => { const dd = d.nextElementSibling.cloneNode(true); dd.querySelectorAll('button').forEach((n) => n.remove()); return `${d.textContent}: ${dd.textContent.trim()}`; }).join('\n')).join('\n\n')); else if (b.dataset.json !== undefined) save(fileOf(x, 'json'), JSON.stringify(x, null, 2), 'application/json'); };
   }
 
   const PANE = { step: stepPane, fn: fnPane, sql: (el, x) => sumPane(el, x, 'sql'), api: (el, x) => sumPane(el, x, 'api'), mq: (el, x) => sumPane(el, x, 'mq'), multi: multiPane, stk: stkPane, log: logPane, all: allPane };
@@ -587,17 +692,20 @@
     st.trace = rows;
     if (last === 'multi' && rows.length < 2) show('look');
     retab();
-    for (const id of ['multi', 'api', 'log']) if (st.made.has(id) || id === last) { st.made.delete(id); if (id === last) show(id); }
+    for (const id of ['multi', 'api', 'log']) if (st.made.has(id) || id === last) { st.made.delete(id); if (id === last) show(id, false); }
   }
 
   // 이어진 서비스의 함수까지 트리에 붙었다: 메소드 요약도 그것까지 센다
-  function joined(x) {
+  function joined(x, flow) {
     if (st.x !== x) return;
+    if (flow) st.flow = flow; // 맨 처음 요청부터 다시 그린 나무
     retab();
     if (!st.made.has('fn')) return;
     st.made.delete('fn');
-    if (last === 'fn') show('fn');
+    if (last === 'fn') show('fn', false);
   }
 
-  window.txView = { joined, shell, tabs, wire, show, facts, gotTrace, timeline, group, fill, chain, mine, stackHtml, stateOf, txt, sqlFile, ms };
+  // 다음에 여는 요청에서 먼저 보일 탭. 비우면 마지막에 보던 탭
+  const first = (id) => { last = id || memo('wTxTab') || 'look'; };
+  window.txView = { first, move, pickTx, unpick, joined, shell, tabs, wire, show, facts, gotTrace, timeline, group, fill, chain, mine, stackHtml, stateOf, txt, sqlFile, ms };
 })();
