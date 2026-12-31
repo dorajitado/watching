@@ -3,7 +3,7 @@
 //   - 부르는 것은 요청의 구간으로 남긴다: "Redis GET user:?" · "MongoDB find shop.users" · "RabbitMQ 보내기 orders" · "Kafka 보내기 orders"
 //   - 받은 메시지 하나를 처리하는 것은 요청 한 건으로 남긴다: "RabbitMQ 받기 orders" · "Kafka 받기 orders"
 //     보낸 쪽이 메시지 머리글에 실은 추적 번호(traceparent)로 두 기록이 이어진다
-//   - 값 · 검색 조건 · 메시지 본문은 남기지 않는다. Redis 는 키의 모양만 남긴다 (Node.js 에이전트의 agent/mq.js 와 같은 규칙)
+//   - 값 · 검색 조건 · 메시지 본문은 남기지 않는다. Redis 는 키의 모양만 남긴다 (Node.js 에이전트의 agent/node/mq.js 와 같은 규칙)
 //
 // 라이브러리 클래스는 부트스트랩에서 보이지 않으므로 메서드 이름으로 찾아 부르고, 찾은 것은 기억해 둔다.
 package watching.rt;
@@ -283,7 +283,7 @@ final class Mq {
   static final Set<String> NOKEY = new HashSet<String>(Arrays.asList("SCAN", "ECHO", "XREAD", "XREADGROUP", "WAIT", "SCRIPT", "FUNCTION", "CONFIG", "ACL", "PING", "COMMAND", "CLUSTER", "LATENCY", "SLOWLOG", "DEBUG", "MODULE"));
   static final Set<String> EVAL = new HashSet<String>(Arrays.asList("EVAL", "EVALSHA", "EVAL_RO", "EVALSHA_RO", "FCALL", "FCALL_RO"));
 
-  // 키에 섞인 사용자 정보(번호 · 메일 주소 · 세션 값)를 가린다. agent/mq.js 의 keyShape 와 같은 규칙이다
+  // 키에 섞인 사용자 정보(번호 · 메일 주소 · 세션 값)를 가린다. agent/node/mq.js 의 keyShape 와 같은 규칙이다
   static String keyShape(String k) {
     k = Hooks.cut(k, 400);
     if (k.indexOf('@') >= 0) k = AT.matcher(k).replaceAll("?");

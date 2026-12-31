@@ -8,8 +8,7 @@ const net = require('node:net');
 const { DatabaseSync } = require('node:sqlite');
 
 const PORT = Number(process.env.WATCHING_PORT || 7700);
-const KEY_FILE = process.env.WATCHING_PROJECT_FILE || path.join(__dirname, 'project.json');
-const DATA_DIR = process.env.WATCHING_DATA || path.join(__dirname, 'data');
+const { KEY_FILE, DATA_DIR } = require('./core/paths');
 const DIR = process.env.WATCHING_BACKUP_DIR || path.join(DATA_DIR, 'backup');
 const DB = path.join(DATA_DIR, 'watching.db');
 const p2 = (n) => String(n).padStart(2, '0');

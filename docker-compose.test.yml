@@ -1,6 +1,6 @@
 # 실제 라이브러리 · 실제 제품으로 하는 테스트까지 모두 돌린다. PC 에는 도커만 있으면 된다.
 #   docker compose -f docker-compose.test.yml run --rm --build test                     전체
-#   docker compose -f docker-compose.test.yml run --rm --build test test/mq.test.js     파일 하나
+#   docker compose -f docker-compose.test.yml run --rm --build test test/agent/mq.test.js     파일 하나
 #   docker compose -f docker-compose.test.yml down                                      제품 내리기
 # 제품만 띄우고 테스트는 PC 에서 돌려도 된다 (포트는 테스트의 기본값과 같고, 이 PC 에서만 열린다):
 #   docker compose -f docker-compose.test.yml up -d --wait redis mongo rabbit kafka

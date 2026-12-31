@@ -1,7 +1,7 @@
 // SQL 값 가리기의 시험 문장. Node.js 에이전트와 Java 에이전트가 함께 쓴다 (두 결과가 같아야 한다).
 const fs = require('node:fs');
 const path = require('node:path');
-const AUTO = path.join(__dirname, '..', '..', 'agent', 'auto.js');
+const AUTO = path.join(__dirname, '..', '..', 'agent', 'node', 'auto.js');
 // auto.js 는 --require 로 붙이는 파일이라 내보내는 것이 없다. SQL 값 가리기 부분만 떼어 내 시험한다.
 const autoSrc = fs.readFileSync(AUTO, 'utf8');
 const { shape, PG, MY, MS, ORACLE } = new Function(autoSrc.slice(autoSrc.indexOf('const PG = '), autoSrc.indexOf('function patchPg')) + '\nreturn { shape, PG, MY, MS, ORACLE };')();

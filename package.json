@@ -9,9 +9,9 @@
     "collector": "node collector/server.js",
     "agent": "node agent/server-agent.js",
     "demo-app": "node demo-app/app.js",
-    "test": "node --test \"test/*.test.js\"",
+    "test": "node --test \"test/*/*.test.js\"",
     "test:docker": "docker compose -f docker-compose.test.yml run --rm --build test",
-    "test:quick": "node --test test/unit.test.js"
+    "test:quick": "node --test test/collector/unit.test.js"
   },
   "engines": {
     "node": ">=22.5"

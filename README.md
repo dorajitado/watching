@@ -28,7 +28,7 @@ node start.js
 | 폴더 | 내용 |
 |---|---|
 | `collector/` | 수집 서버 (수신 · 저장 · 알림 · 로그인 · 대시보드 제공) |
-| `test/` | 자동 테스트 (`npm test`) |
+| `test/` | 자동 테스트 (`npm test`). `agent/` · `java/` · `python/` · `collector/` · `monitor/` · `alert/` · `ha/` · `web/` 로 나뉜다 |
 | `agent/` | 서버 에이전트, 애플리케이션 자동 추적(Node.js), JVM 에이전트(`java/`), Python 에이전트(`python/`), DB 에이전트(`db-agent.js` · PostgreSQL · MySQL), 네트워크 장비 에이전트(`snmp-agent.js` · SNMP v2c), 브라우저 스크립트, 설치 스크립트 |
 | `web/` | 대시보드 화면 |
 | `demo-app/` | 데모 쇼핑몰 |
@@ -46,41 +46,41 @@ npm run test:docker # 도커 안에서 전체. 실제 Redis · Kafka · Tomcat �
 
 | 파일 | 확인하는 것 |
 |---|---|
-| `unit.test.js` | 밖에서 온 값 다듬기, 알림 기준의 틀 |
-| `collector-security.test.js` | 스크립트 끼워 넣기, 잘못된 이름 · 묶음, 로그인 없는 접근, 다른 사이트의 요청 |
-| `collector-access.test.js` | 계정별 권한, 프로젝트 분리, API 키, 대상 지우기 |
-| `collector-ingest.test.js` | 수신, 통계, 알림과 해소, 프로세스 · 포트 · URL 감시 |
-| `collector-storage.test.js` | 재시작 뒤 유지, 저장 파일 잠금, 꺼져 있던 사이의 알림 |
-| `collector-smoke.test.js` | 모든 주소를 한 번씩 불러 서버 오류가 없는지 |
-| `agent.test.js` | SQL 값 가리기, 에이전트가 붙은 앱의 예외 전달, ESM 앱, 서버 에이전트 |
-| `agent-load.test.js` | 에이전트가 앱에 부담을 주지 않는지: 수집 서버가 꺼지거나 멈췄을 때의 메모리와 종료, 같은 SQL 을 되풀이할 때의 CPU (Node.js · Python) |
-| `flow.test.js` | 함수 흐름(부른 순서 · 깊이 · 예외 · 동시에 도는 요청 · 횟수 제한)과 로그 자동 수집: Node.js · Python · Java |
-| `java-agent.test.js` | Java 에이전트의 외부 호출 추적 (send · sendAsync · OkHttp), JBoss 처럼 켜지는 프로그램. JDK 가 없으면 건너뜀 |
-| `collector-upkeep.test.js` | 알림 재전송, 알림 잠시 끄기, 다시 켠 뒤의 "해소", 상태 확인 주소, 살아 있다는 신호, 백업, 알림 기록 조회, 시계 차이 · 늦은 기록, URL 내용 · 느림 확인 |
-| `stats.test.js` | 외부 호출별 · 부른 쪽별 · 접속 IP별 통계와 추이 비교, IP 가리기 |
-| `control.test.js` | 몰리는 요청 막기: 정한 수까지만 들여보내기, 끊기면 풀림, 수집 서버 주소가 둘일 때 (Node.js · Java · Python) |
-| `dbsnap.test.js` | 지난 시점의 DB 세션 |
-| `ha.test.js`, `ha-edge.test.js` | 이중화: 연결 · 따라 적기 · 이어받기 · 자리 바꾸기 · 끄기 / 네트워크만 끊김 · 오래된 기록 · 정전 · 함께 옮길 파일 |
-| `control-edge.test.js` | 몰림 막기의 까다로운 경우: 비동기 요청(실제 Tomcat · FastAPI), 이어 보내는 응답, 한글 주소, 여러 프로세스로 도는 앱 |
-| `failover.test.js` | 에이전트가 예비 서버로 옮겨 가는지, 자체 서명 인증서를 쓰는 HTTPS 수집 서버에 붙는지 |
-| `profile.test.js` | 상시 프로파일링: 수집 서버의 합치기 · 권한, 실제 Node.js · JVM 프로세스에서 CPU 를 쓰는 함수 찾기 |
-| `python-agent.test.js` | Python 에이전트: 요청 · SQL · 외부 호출 · 프로파일. Python 이 없으면 건너뜀. Flask · FastAPI 는 아래 준비를 한 경우만 |
-| `java-real-libs.test.js` | 실제 OkHttp · Apache HttpClient 로 외부 호출 추적. 아래 준비를 한 경우만 |
-| `mw-templates.test.js` | 지표 글자 읽기와 계산, 기본 템플릿 전부를 제품별 가짜 페이지로 |
-| `alert-calm.test.js` | 기준 근처에서 오르내리는 값이 알림을 되풀이하지 않는지, 울리는 중에 지운 조건과 감시 |
-| `mw-alerts.test.js` | 미들웨어 알림: 지속 시간, 사라진 것, 줄어든 것 (시계를 흉내 냄) |
-| `tx-view.test.js`, `flow-view.test.js`, `request-view.test.js` | 요청 상세 화면: 표 · 트리 · 거쳐 간 서비스 · 탭 묶음 · SQL 에 값 채우기 |
-| `alert-state-view.test.js` | 화면의 상태 판정: 켜진 알림이 있으면 정상으로 보이지 않는다 · 요청 상세의 탭은 다섯 이하 |
-| `mq.test.js`, `python-messaging.test.js`, `java-messaging.test.js` | Redis · MongoDB · RabbitMQ · Kafka · Celery 추적. 아래 준비를 한 경우만 |
-| `procs.test.js`, `env-mask.test.js` | 프로세스 하나하나의 정보와 지난 시각 / 명령 · 환경 변수의 비밀 가리기 |
-| `incidents.test.js`, `logs.test.js`, `restore.test.js` | 언제 났고 언제 풀렸나 / 로그 항목으로 찾기 / 백업으로 되살리기 |
-| `middleware.test.js` | 추가 → 값 → 알림 → 해소, 권한, 직접 만든 템플릿, 재시작 뒤 유지 |
+| `collector/unit.test.js` | 밖에서 온 값 다듬기, 알림 기준의 틀 |
+| `collector/collector-security.test.js` | 스크립트 끼워 넣기, 잘못된 이름 · 묶음, 로그인 없는 접근, 다른 사이트의 요청 |
+| `collector/collector-access.test.js` | 계정별 권한, 프로젝트 분리, API 키, 대상 지우기 |
+| `collector/collector-ingest.test.js` | 수신, 통계, 알림과 해소, 프로세스 · 포트 · URL 감시 |
+| `collector/collector-storage.test.js` | 재시작 뒤 유지, 저장 파일 잠금, 꺼져 있던 사이의 알림 |
+| `collector/collector-smoke.test.js` | 모든 주소를 한 번씩 불러 서버 오류가 없는지 |
+| `agent/agent.test.js` | SQL 값 가리기, 에이전트가 붙은 앱의 예외 전달, ESM 앱, 서버 에이전트 |
+| `agent/agent-load.test.js` | 에이전트가 앱에 부담을 주지 않는지: 수집 서버가 꺼지거나 멈췄을 때의 메모리와 종료, 같은 SQL 을 되풀이할 때의 CPU (Node.js · Python) |
+| `agent/flow.test.js` | 함수 흐름(부른 순서 · 깊이 · 예외 · 동시에 도는 요청 · 횟수 제한)과 로그 자동 수집: Node.js · Python · Java |
+| `java/java-agent.test.js` | Java 에이전트의 외부 호출 추적 (send · sendAsync · OkHttp), JBoss 처럼 켜지는 프로그램. JDK 가 없으면 건너뜀 |
+| `collector/collector-upkeep.test.js` | 알림 재전송, 알림 잠시 끄기, 다시 켠 뒤의 "해소", 상태 확인 주소, 살아 있다는 신호, 백업, 알림 기록 조회, 시계 차이 · 늦은 기록, URL 내용 · 느림 확인 |
+| `monitor/stats.test.js` | 외부 호출별 · 부른 쪽별 · 접속 IP별 통계와 추이 비교, IP 가리기 |
+| `agent/control.test.js` | 몰리는 요청 막기: 정한 수까지만 들여보내기, 끊기면 풀림, 수집 서버 주소가 둘일 때 (Node.js · Java · Python) |
+| `monitor/dbsnap.test.js` | 지난 시점의 DB 세션 |
+| `ha/ha.test.js`, `ha/ha-edge.test.js` | 이중화: 연결 · 따라 적기 · 이어받기 · 자리 바꾸기 · 끄기 / 네트워크만 끊김 · 오래된 기록 · 정전 · 함께 옮길 파일 |
+| `agent/control-edge.test.js` | 몰림 막기의 까다로운 경우: 비동기 요청(실제 Tomcat · FastAPI), 이어 보내는 응답, 한글 주소, 여러 프로세스로 도는 앱 |
+| `agent/failover.test.js` | 에이전트가 예비 서버로 옮겨 가는지, 자체 서명 인증서를 쓰는 HTTPS 수집 서버에 붙는지 |
+| `agent/profile.test.js` | 상시 프로파일링: 수집 서버의 합치기 · 권한, 실제 Node.js · JVM 프로세스에서 CPU 를 쓰는 함수 찾기 |
+| `python/python-agent.test.js` | Python 에이전트: 요청 · SQL · 외부 호출 · 프로파일. Python 이 없으면 건너뜀. Flask · FastAPI 는 아래 준비를 한 경우만 |
+| `java/java-real-libs.test.js` | 실제 OkHttp · Apache HttpClient 로 외부 호출 추적. 아래 준비를 한 경우만 |
+| `monitor/mw-templates.test.js` | 지표 글자 읽기와 계산, 기본 템플릿 전부를 제품별 가짜 페이지로 |
+| `alert/alert-calm.test.js` | 기준 근처에서 오르내리는 값이 알림을 되풀이하지 않는지, 울리는 중에 지운 조건과 감시 |
+| `monitor/mw-alerts.test.js` | 미들웨어 알림: 지속 시간, 사라진 것, 줄어든 것 (시계를 흉내 냄) |
+| `web/tx-view.test.js`, `web/flow-view.test.js`, `web/request-view.test.js` | 요청 상세 화면: 표 · 트리 · 거쳐 간 서비스 · 탭 묶음 · SQL 에 값 채우기 |
+| `web/alert-state-view.test.js` | 화면의 상태 판정: 켜진 알림이 있으면 정상으로 보이지 않는다 · 요청 상세의 탭은 다섯 이하 |
+| `agent/mq.test.js`, `python/python-messaging.test.js`, `java/java-messaging.test.js` | Redis · MongoDB · RabbitMQ · Kafka · Celery 추적. 아래 준비를 한 경우만 |
+| `monitor/procs.test.js`, `agent/env-mask.test.js` | 프로세스 하나하나의 정보와 지난 시각 / 명령 · 환경 변수의 비밀 가리기 |
+| `alert/incidents.test.js`, `monitor/logs.test.js`, `collector/restore.test.js` | 언제 났고 언제 풀렸나 / 로그 항목으로 찾기 / 백업으로 되살리기 |
+| `monitor/middleware.test.js` | 추가 → 값 → 알림 → 해소, 권한, 직접 만든 템플릿, 재시작 뒤 유지 |
 
 ### 실제 라이브러리로 하는 테스트 (선택)
 
 OkHttp · Apache HttpClient · Tomcat · Flask · FastAPI 로 확인하는 테스트는 라이브러리가 있을 때만 돌고, 없으면 건너뜁니다. 저장소에는 라이브러리를 넣지 않습니다.
 
-**도커로 한 번에**: 도커만 있으면 `npm run test:docker` 로 라이브러리와 서버를 모두 갖춰 전체 테스트를 돌립니다. 처음에는 이미지를 받느라 오래 걸립니다. 하나라도 건너뛰면 실패로 끝납니다. 파일 하나만 돌리려면 `npm run test:docker -- test/mq.test.js`, 띄워 둔 서버를 내리려면 `docker compose -f docker-compose.test.yml down` 입니다. 버전은 `test/docker/` 에 있습니다.
+**도커로 한 번에**: 도커만 있으면 `npm run test:docker` 로 라이브러리와 서버를 모두 갖춰 전체 테스트를 돌립니다. 처음에는 이미지를 받느라 오래 걸립니다. 하나라도 건너뛰면 실패로 끝납니다. 파일 하나만 돌리려면 `npm run test:docker -- test/agent/mq.test.js`, 띄워 둔 서버를 내리려면 `docker compose -f docker-compose.test.yml down` 입니다. 버전은 `test/docker/` 에 있습니다.
 
 직접 갖추려면:
 
@@ -211,24 +211,46 @@ node collector/restore.js latest   # 가장 최근 백업으로
 
 ## 수집 서버의 구성
 
-| 파일 | 맡은 일 |
+`collector/` 바로 아래에는 직접 실행하는 명령과 저장 위치만 있고, 나머지 코드는 맡은 일별로 하위 폴더에 있습니다.
+
+| 위치 | 맡은 일 |
 |---|---|
 | `server.js` | 시작점: 아래 모듈을 잇고 주기 작업과 HTTP 서버를 켠다 |
-| `config.js` | 포트 · 프로젝트 키 · HTTPS 같은 시작 설정 |
-| `core.js` | 대상 목록, 최근 데이터, 프로젝트, 계정별 권한, 실시간 연결 |
-| `ingest.js` | 에이전트가 보낸 데이터 받기 |
-| `alerts.js`, `rules.js`, `mailer.js` | 알림 판단, 알림 기준, 웹훅 · 메일 보내기 |
-| `urlmon.js`, `jobmon.js` | URL · 포트 확인 / 정기 작업(배치 · 크론) 감시 |
-| `custom-metrics.js`, `meta.js` | 직접 만드는 알림 조건에서 고를 수 있는 지표 / 대상의 별칭 · 묶음 · 담당 · 메모 |
-| `mwmon.js`, `prom.js` | 미들웨어(웹서버 · 메시지 큐 · 캐시 · 컨테이너): 상태 주소를 읽고 저장하고 알림 판단 / 지표 글자를 읽어 값으로 계산 |
-| `templates.js`, `templates/*.json` | 제품별 템플릿 읽기와 검사 / 제품마다 파일 하나. 직접 만든 것은 `collector/data/templates/` 에 넣는다 |
-| `http-access.js` | 로그인과 권한 검사 (한 곳에서만 한다) |
-| `http-agent.js`, `http-read.js`, `http-admin.js` | 에이전트용 주소, 조회 API, 설정을 바꾸는 API |
-| `upkeep.js`, `backup-worker.js` | 수집 서버 자신을 돌보는 일: 상태 확인 주소(`/health`), 살아 있다는 신호, 백업, 인증서 만료 확인 |
-| `ha.js`, `standby.js`, `join.js`, `ha-log.js`, `ha-net.js` | 이중화: 주 서버 쪽 / 예비 서버로 돌 때 / 연결 명령 / 저장 내용 따라 적기 / 두 서버 사이의 암호화 통신 |
-| `procs.js`, `agents.js` | 프로세스 하나하나의 정보 / 붙어 있는 에이전트와 버전 |
-| `incidents.js`, `url-probe.js`, `logfields.js` | 알림을 "언제 나서 언제 풀렸나"로 묶기 / URL 한 번 확인하기 / 로그에서 항목 뽑기 |
-| `restore.js` | 백업 파일로 되살리는 명령 |
-| `stats.js`, `control.js` | 외부 호출 · 함수 · 부른 쪽 · 접속 IP 통계 / 몰리는 요청 막기 |
-| `clean.js` | 밖에서 온 값을 다듬는 함수 |
-| `storage.js`, `auth.js`, `rum.js`, `dbmon.js` … | 저장, 로그인, 브라우저, DB 등 기능별 모듈 |
+| `join.js`, `restore.js`, `make-cert.js` | 명령: 예비 서버로 연결 / 백업으로 되살리기 / HTTPS 인증서 만들기 |
+| `templates/*.json` | 미들웨어 제품별 템플릿. 제품마다 파일 하나. 직접 만든 것은 `collector/data/templates/` 에 넣는다 |
+| `project.json`, `data/` | 프로젝트 키와 수집 데이터 (처음 실행할 때 생기고 저장소에 올리지 않음) |
+| `core/` | 바탕: 시작 설정(`config`), 폴더와 설치 파일의 위치(`paths`), 대상 목록 · 권한 · 실시간 연결(`core`), 밖에서 온 값 다듬기(`clean`), 최근 기록 줄이기(`live`), 별칭 · 묶음 · 메모(`meta`), 에이전트 버전(`agents`) |
+| `http/` | 주소별 처리: 로그인(`auth`)과 권한 검사(`http-access`, 한 곳에서만 한다), 에이전트용(`http-agent`), 조회(`http-read`), 설정 변경(`http-admin`), 압축해 보내기(`send`) |
+| `store/` | 저장 파일(`storage`), 알림을 "언제 나서 언제 풀렸나"로 묶기(`incidents`) |
+| `ingest/` | 받기: 에이전트 데이터(`ingest`), OpenTelemetry(`otel`, `otel-more`, `otlp-proto`), 로그(`logs`, `logfields`) |
+| `monitor/` | 감시: URL · 포트(`urlmon`, `url-probe`), 정기 작업(`jobmon`), 미들웨어(`mwmon`, `prom`, `templates`), DB(`dbmon`), 네트워크 장비(`netmon`), 프로세스(`procs`) |
+| `browser/` | 브라우저: 수신(`rum`), 소스맵(`sourcemap`), 접속 지역(`geo`) |
+| `app/` | 애플리케이션: 통계(`stats`), 몰리는 요청 막기(`control`), 프로파일(`profiles`), 배포 비교(`releases`), 추적 다듬기(`trace`), 부른 쪽(`caller`), 같은 예외 묶기(`errkey`) |
+| `alert/` | 알림: 판단(`alerts`), 기준(`rules`), 고를 수 있는 지표(`custom-metrics`), 이상 탐지(`anomaly`), 웹훅 · 메일(`mailer`, `mail-template`) |
+| `report/` | 보고서(`report`, `report-kinds`), 예방 점검(`checkup`) |
+| `ha/` | 이중화: 주 서버 쪽(`ha`), 예비 서버로 돌 때(`standby`), 저장 내용 따라 적기(`ha-log`), 두 서버 사이의 암호화 통신(`ha-net`) |
+| `ops/` | 운영: 감사 기록 · 사용량(`ops`), 상태 확인 주소(`/health`) · 살아 있다는 신호 · 백업 · 인증서 만료 확인(`upkeep`, `backup-worker`) |
+
+## 화면의 구성
+
+`web/` 바로 아래에는 처음 여는 파일(`index.html`, `login.html`, `app.js`, `login.js`, `look.js`)만 있고, 화면은 메뉴별로 `web/views/` 아래에 있습니다. 새 화면을 더할 때는 파일을 알맞은 폴더에 넣고 `index.html` 맨 아래에 `<script>` 한 줄을 더합니다. 파일끼리 같은 이름 공간을 쓰므로 읽는 순서를 지켜야 합니다.
+
+| 위치 | 화면 |
+|---|---|
+| `app/` | 애플리케이션: 요청 상세, 실행 순서, 처리 중인 요청, 통계, 몰림 막기, 런타임, 프로파일, 배포 비교, 로그 |
+| `browser/`, `server/`, `db/` | 브라우저(다시 보기 포함) / 서버의 프로세스 · 연결 · 디스크 / 데이터베이스 |
+| `infra/` | URL · 포트, 네트워크 장비, 정기 작업, 미들웨어 |
+| `alert/`, `report/` | 알림 기록 · 조건 · 브라우저 알림 / 보고서 · 예방 점검 · 내 대시보드 · 지표 탐색 · 상황판 |
+| `admin/` | 대상 추가, 에이전트, 수집 서버, 이중화, 프로젝트, API 키, 빠른 찾기 |
+| `roadmap/` | 개발 항목, 제품 비교 |
+
+## 에이전트의 구성
+
+| 위치 | 내용 |
+|---|---|
+| `server-agent.js`, `db-agent.js`, `snmp-agent.js` | 직접 실행하는 에이전트: 서버 / DB / 네트워크 장비 |
+| `node/`, `python/`, `java/` | 애플리케이션에 붙는 에이전트. Node.js 는 `--require <폴더>/agent/node/auto.js` |
+| `browser/` | 웹페이지에 넣는 스크립트와 화면 다시 보기 |
+| `install/` | 설치 스크립트 |
+
+내려받는 주소(`/install/auto.js` 등)는 폴더와 상관없이 그대로입니다. 이미 설치된 에이전트의 자동 업데이트가 이 주소를 쓰기 때문입니다. 주소와 파일을 잇는 표는 `collector/core/paths.js` 에 있습니다.

@@ -4,8 +4,8 @@
 const http = require('node:http');
 const fs = require('node:fs');
 const nodePath = require('node:path');
-const { createTracer } = require('../agent/tracer');
-const reqinfo = require('../agent/reqinfo');
+const { createTracer } = require('../agent/node/tracer');
+const reqinfo = require('../agent/node/reqinfo');
 
 const PORT = Number(process.env.DEMO_PORT || 7701);
 const tracer = createTracer({ agent: 'demo-shop', collector: process.env.WATCHING_URL || 'http://127.0.0.1:7700' });
