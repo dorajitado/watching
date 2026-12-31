@@ -66,7 +66,7 @@ module.exports = function createHa(S) {
     if (!invite || Date.now() > invite.until || req.headers['x-join'] !== codeHash(invite.code)) return sendJson(res, 403, { error: '코드가 맞지 않거나 시간이 지났습니다. 화면에서 새 코드를 만드세요.' });
     let m;
     try { m = net.unseal(invite.code, buf, 'join'); } catch { return sendJson(res, 403, { error: '코드가 맞지 않습니다' }); }
-    const via = S.TRUST_PROXY ? String(req.headers['x-forwarded-for'] || '').split(',').pop().trim() : ''; // 프록시를 거쳐 왔으면 프록시가 적어 준 주소
+    const via = S.proxy.ipOf(req); // 프록시를 거쳐 왔으면 프록시가 적어 준 주소
     const ip = (require('node:net').isIP(via) ? via : String(req.socket.remoteAddress || '')).replace(/^::ffff:/, '');
     // 폴더째 복사해서 이 서버의 인증서까지 가져갔으면, 그 인증서에는 그쪽 주소가 없으므로 새로 발급한다
     const copied = !!m.fp && !!S.tlsFiles && m.fp === new crypto.X509Certificate(S.tlsFiles.cert).fingerprint256, https = m.scheme === 'https' && !copied;

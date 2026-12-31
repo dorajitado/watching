@@ -2,7 +2,7 @@
 const { isLocal, dec } = require('../core/clean');
 
 module.exports = function createAccess(S) {
-  const { tlsFiles, sha256, storage, auth, clients, scoped, can } = S;
+  const { sha256, storage, auth, clients, scoped, can } = S;
   const { sendJson } = require('./send');
 
 
@@ -26,13 +26,13 @@ module.exports = function createAccess(S) {
     // 대시보드와 조회 API: 로그인해야 열린다.
     // 다른 PC에서는 HTTPS 가 켜져 있을 때만 연다 (암호화 없이 비밀번호가 오가지 않게).
     const local = isLocal(req);
-    if (!local && !tlsFiles) {
+    if (!S.proxy.allowed(req)) {
       res.writeHead(403, { 'content-type': 'text/plain; charset=utf-8' });
-      return res.end('다른 PC에서 대시보드를 열려면 수집 서버의 HTTPS 를 켜야 합니다.');
+      return res.end(S.proxy.why(req));
     }
     const me = auth.userOf(req) || apiUser(req);
     if (me && me.api && (req.method !== 'GET' || !url.pathname.startsWith('/api/') || url.pathname.startsWith('/api/auth/') || url.pathname.startsWith('/api/api-keys'))) return sendJson(res, 403, { error: 'API 키로는 조회(GET)만 할 수 있습니다' });
-    if (url.pathname === '/api/auth/state') return sendJson(res, 200, { setup: auth.empty(), canSetup: local, user: me, tls: !!tlsFiles });
+    if (url.pathname === '/api/auth/state') return sendJson(res, 200, { setup: auth.empty(), canSetup: local, user: me, tls: S.proxy.secure(req) });
     if (!me && !url.pathname.startsWith('/api/auth/')) {
       if (url.pathname.startsWith('/api/') || url.pathname === '/stream') return sendJson(res, 401, { error: '로그인이 필요합니다' });
       if (!['/login.html', '/login.js', '/look.js', '/manifest.webmanifest', '/icon.svg'].includes(url.pathname)) {

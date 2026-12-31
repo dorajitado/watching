@@ -2,7 +2,7 @@
 //   - 비밀번호는 scrypt 로 해시해서 저장한다 (원문은 어디에도 남기지 않는다).
 //   - 세션은 무작위 토큰을 쿠키로 주고, 서버에는 토큰의 해시만 둔다. 7일 뒤 만료.
 //   - 권한: admin = 설정 변경과 사용자 관리 가능, viewer = 보기 전용.
-//   - 계정이 하나도 없을 때만 "처음 설정"으로 관리자 계정을 만들 수 있고, 그것도 수집 서버가 도는 PC에서만 된다.
+//   - 계정이 하나도 없을 때만 "처음 설정"으로 관리자 계정을 만들 수 있다. 다른 컴퓨터에서는 수집 서버가 켜질 때 적어 준 설정 코드를 넣어야 한다.
 //   - 비밀번호를 잊으면: 다른 관리자가 임시 비밀번호를 만들어 주거나, 수집 서버에서 node collector/reset-password.js 를 실행한다.
 //   - 2단계 인증: 계정마다 켠다. 켜면 비밀번호 다음에 인증 앱의 번호(또는 한 번 쓰는 복구 코드)를 묻는다.
 const crypto = require('node:crypto');
@@ -64,6 +64,15 @@ module.exports = function createAuth(storage, opt = {}) {
     for (const [k, p] of pending) if (now - p.t > 15 * 60000) pending.delete(k);
   }, 60000).unref();
 
+  // 설정 코드: 계정이 생길 때까지 같은 것을 쓴다 (수집 서버를 다시 켜도 바뀌지 않는다)
+  let code = '';
+  function setupCode() {
+    if (code) return code;
+    try { code = JSON.parse(fs.readFileSync(opt.setupFile, 'utf8')).code || ''; } catch { /* 처음이다 */ }
+    if (!code) { code = totp.newCodes()[0]; fs.writeFileSync(opt.setupFile, JSON.stringify({ code }), { mode: 0o600 }); }
+    return code;
+  }
+
   // ---------- 비밀번호 바꾸기 ----------
   function setPassword(u, pw, temp) {
     u.salt = crypto.randomBytes(16).toString('hex');
@@ -117,7 +126,7 @@ module.exports = function createAuth(storage, opt = {}) {
     const m = new RegExp(`(?:^|;\\s*)${COOKIE}=([a-f0-9]{64})`).exec(String(req.headers.cookie || ''));
     return m ? m[1] : null;
   };
-  const cookie = (value, age) => `${COOKIE}=${value}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${age}${opt.secure ? '; Secure' : ''}`;
+  const cookie = (req, value, age) => `${COOKIE}=${value}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${age}${opt.secureOf && opt.secureOf(req) ? '; Secure' : ''}`;
 
   // 요청을 보낸 사람. 로그인하지 않았으면 null
   function userOf(req) {
@@ -134,11 +143,11 @@ module.exports = function createAuth(storage, opt = {}) {
     if (u) { const now = Date.now(); seenAt.set(u.name, now); if (now - (u.seen || 0) > 600000) { u.seen = now; saveUsers(); } }
     return u ? { name: u.name, role: u.role, scope: scopeOf(u), twofa: !!u.totp } : null;
   }
-  function open(res, u) {
+  function open(req, res, u) {
     const t = crypto.randomBytes(32).toString('hex');
     sessions.set(sha(t), { user: u.name, exp: Date.now() + TTL });
     saveSessions();
-    res.setHeader('set-cookie', cookie(t, TTL / 1000));
+    res.setHeader('set-cookie', cookie(req, t, TTL / 1000));
   }
   function dropSessions(name, exceptToken) {
     const keep = exceptToken ? sha(exceptToken) : null;
@@ -157,10 +166,15 @@ module.exports = function createAuth(storage, opt = {}) {
     const ip = ipOf(req);
     if (pathname === '/api/auth/setup') {
       if (users.length) return [400, { error: '이미 계정이 있습니다. 로그인하세요' }];
-      if (!local) return [403, { error: '처음 설정은 수집 서버가 실행 중인 PC에서만 할 수 있습니다' }];
+      if (!local) {
+        const stop = blocked(ip, '(처음 설정)');
+        if (stop) return stop;
+        if (!opt.setupFile || !same(sha(totp.plainCode(body.setup)), sha(totp.plainCode(setupCode())))) { failed(ip, '(처음 설정)'); return [403, { error: '설정 코드가 맞지 않습니다. 수집 서버의 로그에 적힌 코드를 넣으세요' }]; }
+      }
       const r = addUser(body.name, body.password, 'admin');
       if (r.error) return [400, r];
-      open(res, r.user);
+      if (opt.setupFile) fs.rmSync(opt.setupFile, { force: true });
+      open(req, res, r.user);
       return [200, r];
     }
     if (pathname === '/api/auth/login') {
@@ -185,13 +199,13 @@ module.exports = function createAuth(storage, opt = {}) {
       if (used) used();
       if (used || need.length) saveUsers();
       forgive(ip, u.name);
-      open(res, u);
+      open(req, res, u);
       return [200, { user: pub(u), codesLeft: u.totp ? u.totp.codes.length : undefined }];
     }
     if (pathname === '/api/auth/logout') {
       const t = tokenOf(req);
       if (t && sessions.delete(sha(t))) saveSessions();
-      res.setHeader('set-cookie', cookie('', 0));
+      res.setHeader('set-cookie', cookie(req, '', 0));
       return [200, {}];
     }
     if (!me) return null;
@@ -300,5 +314,5 @@ module.exports = function createAuth(storage, opt = {}) {
     return null;
   }
 
-  return { userOf, handle, takeReset, empty: () => users.length === 0, list: () => users.map(pub) };
+  return { userOf, handle, takeReset, setupCode, empty: () => users.length === 0, list: () => users.map(pub) };
 };

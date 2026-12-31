@@ -5,7 +5,7 @@ const { isLocal, trustedLocal } = require('../core/clean');
 const { AGENT_DIR, agentFile } = require('../core/paths');
 
 module.exports = function createAgentRoutes(S) {
-  const { tlsFiles, SCHEME, projectOfKey, keyOk, auth, targets, otel, otelMore, ops, USAGE_KIND, dbmon, sourcemaps, rum, takeDiag, ingest, sendJson, PASS } = S;
+  const { tlsFiles, projectOfKey, keyOk, auth, targets, otel, otelMore, ops, USAGE_KIND, dbmon, sourcemaps, rum, takeDiag, ingest, sendJson, PASS } = S;
 
   // 처리했으면 그 결과를, 이 파일이 맡는 주소가 아니면 PASS 를 돌려준다
   function agentRoutes(req, res, url) {
@@ -49,7 +49,7 @@ module.exports = function createAgentRoutes(S) {
     if (req.method === 'POST' && url.pathname === '/ingest') {
       // 같은 PC 의 에이전트는 키 없이 받는다. 다만 웹페이지가 브라우저를 시켜 보낸 것은 같은 PC 에서 와도 키가 있어야 한다.
       if (!trustedLocal(req) && !keyOk(req)) {
-        S.rejected = { t: Date.now(), from: String(req.socket.remoteAddress || '').replace(/^::ffff:/, ''), key: !!req.headers['x-watching-key'] }; // "대상 추가" 화면에서 왜 안 나타나는지 알려 준다
+        S.rejected = { t: Date.now(), from: S.hopIp(req), key: !!req.headers['x-watching-key'] }; // "대상 추가" 화면에서 왜 안 나타나는지 알려 준다
         return sendJson(res, 401, { error: 'invalid project key' });
       }
       const chunks = [];
@@ -62,8 +62,8 @@ module.exports = function createAgentRoutes(S) {
       });
       req.on('end', () => {
         if (size > 5e6) {
-          S.tooBig = { t: Date.now(), n: ((S.tooBig && S.tooBig.n) || 0) + 1, size, from: req.socket.remoteAddress };
-          if (S.tooBig.n === 1 || S.tooBig.n % 100 === 0) console.error(`너무 큰 전송을 받지 않았습니다 (${(size / 1e6).toFixed(1)}MB, ${req.socket.remoteAddress}). 한 번에 5MB 까지 받습니다. 에이전트를 최신으로 올리면 나눠서 보냅니다. (지금까지 ${S.tooBig.n}번)`);
+          S.tooBig = { t: Date.now(), n: ((S.tooBig && S.tooBig.n) || 0) + 1, size, from: S.hopIp(req) };
+          if (S.tooBig.n === 1 || S.tooBig.n % 100 === 0) console.error(`너무 큰 전송을 받지 않았습니다 (${(size / 1e6).toFixed(1)}MB, ${S.hopIp(req)}). 한 번에 5MB 까지 받습니다. 에이전트를 최신으로 올리면 나눠서 보냅니다. (지금까지 ${S.tooBig.n}번)`);
           return sendJson(res, 413, { error: '한 번에 5MB 까지 받습니다. 나눠서 보내세요.' });
         }
         try {
@@ -111,7 +111,7 @@ module.exports = function createAgentRoutes(S) {
     if (url.pathname === '/sourcemap' && req.method === 'POST') {
       const byAdmin = () => {
         const u = auth.userOf(req), o = req.headers.origin;
-        return !!u && u.role === 'admin' && (isLocal(req) || !!tlsFiles) && String(req.headers['content-type'] || '').startsWith('application/json') && (!o || o === `${SCHEME}://${req.headers.host}`);
+        return !!u && u.role === 'admin' && S.proxy.allowed(req) && String(req.headers['content-type'] || '').startsWith('application/json') && (!o || o === S.proxy.originOf(req));
       };
       const proj = projectOfKey(req.headers['x-watching-key']);
       if (!proj && !byAdmin()) return sendJson(res, auth.userOf(req) ? 403 : 401, { error: auth.userOf(req) ? '소스맵은 관리자만 올릴 수 있습니다' : '프로젝트 키(x-watching-key)나 관리자 로그인이 필요합니다' });
@@ -150,7 +150,7 @@ module.exports = function createAgentRoutes(S) {
       fs.readFile(file, 'utf8', (err, text) => {
         if (err) return res.writeHead(404).end();
         // 설치 스크립트에는 "이 파일을 받은 주소"를 수집 서버 주소로 채워 준다
-        const body = text.replace(/\r\n/g, '\n').replace('__URL__', () => `${SCHEME}://${req.headers.host}`).replace('__PEERS__', () => S.ha.peers().join(','))
+        const body = text.replace(/\r\n/g, '\n').replace('__URL__', () => S.proxy.originOf(req)).replace('__PEERS__', () => S.ha.peers().join(','))
           .replace('__KEY__', (m) => (keyOk(req) ? String(req.headers['x-watching-key']) : m)); // 맞는 키로 받아 간 경우에만 그 키를 채워 준다
         res.writeHead(200, { 'content-type': 'text/plain; charset=utf-8', 'cache-control': 'no-store' });
         res.end(body);

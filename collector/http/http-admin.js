@@ -7,12 +7,12 @@ const { buildMail } = require('../alert/mail-template');
 const { KINDS } = require('../report/report-kinds');
 
 module.exports = function createAdminRoutes(S) {
-  const { project, SCHEME, sha256, setProj, storage, auth, targets, servers, apps, broadcast, publicRules, checkWatches, DASH_URL, report, sendReport, ops, logs, dbmon, sourcemaps, funnelsOf, geo, rum, setCustomRules, customState, removeTarget, removeUrl, diagQueue, sendJson } = S;
+  const { project, sha256, setProj, storage, auth, targets, servers, apps, broadcast, publicRules, checkWatches, DASH_URL, report, sendReport, ops, logs, dbmon, sourcemaps, funnelsOf, geo, rum, setCustomRules, customState, removeTarget, removeUrl, diagQueue, sendJson } = S;
 
   function adminRoutes(req, res, url, me, local) {
     // 다른 웹사이트가 이 PC의 브라우저를 통해 설정을 바꾸지 못하게 한다
     const origin = req.headers.origin;
-    if (!String(req.headers['content-type'] || '').startsWith('application/json') || (origin && origin !== `${SCHEME}://${req.headers.host}`)) {
+    if (!String(req.headers['content-type'] || '').startsWith('application/json') || (origin && origin !== S.proxy.originOf(req))) {
       return sendJson(res, 403, { error: 'forbidden' });
     }
     // 크기로 제한한다 (조각 수로 세면, 잘게 나뉘어 온 요청이 중간에 잘린다)
@@ -43,14 +43,14 @@ module.exports = function createAdminRoutes(S) {
         const f = S.firingList().find((x) => x.key === key);
         if (!f) return sendJson(res, 404, { error: '이미 해소됐거나 없는 알림입니다' });
         if (f.target ? !S.can(me, f.target.kind, f.target.name) : S.scoped(me)) return sendJson(res, 403, { error: '이 대상을 볼 권한이 없습니다' });
-        ops.request(me, req.method, url.pathname, { key, title: f.title, target: f.target && f.target.name, owner: body.owner }, req.socket.remoteAddress);
+        ops.request(me, req.method, url.pathname, { key, title: f.title, target: f.target && f.target.name, owner: body.owner }, S.hopIp(req));
         if (req.method === 'DELETE') { S.unackAlert(key); return sendJson(res, 200, { ok: true, ack: null }); }
         return sendJson(res, 200, { ok: true, ack: S.ackAlert(key, me.name, body.owner, body.note) });
       }
       if (me.role !== 'admin') return sendJson(res, 403, { error: '보기 전용 계정은 설정을 바꿀 수 없습니다' });
       if (url.pathname === '/api/control' && body.preview) return sendJson(res, 200, { html: S.control.preview(body) }); // 안내 화면 미리 보기: 아무것도 바꾸지 않는다
       // 감사 기록은 결과를 보고 남긴다: 거절된 변경이 성공한 것처럼 남으면 안 된다. 답을 보내기 직전에 남기고, 답 없이 끊겼으면 끊길 때 남긴다.
-      const ip = req.socket.remoteAddress, end = res.end;
+      const ip = S.hopIp(req), end = res.end;
       let noted = false;
       const note = (ok) => { if (noted) return; noted = true; try { ops.request(me, req.method, url.pathname, body, ip, ok); } catch (e) { console.error('감사 기록을 남기지 못했습니다:', e.message); } };
       res.end = function (...a) { note(res.statusCode < 400); return end.apply(this, a); };

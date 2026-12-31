@@ -83,7 +83,7 @@ cd watching</pre></li>
 <h2>3. 처음 접속과 계정</h2>
 <ol>
   <li>수집 서버가 도는 PC에서 브라우저로 <code>http://localhost:7700</code> 을 엽니다.</li>
-  <li>“관리자 계정 만들기” 화면에서 이름과 비밀번호(8자 이상)를 정합니다. 계정이 하나도 없을 때, 수집 서버가 도는 PC에서만 만들 수 있습니다.</li>
+  <li>“관리자 계정 만들기” 화면에서 이름과 비밀번호(8자 이상)를 정합니다. 계정이 하나도 없을 때만 나옵니다. 다른 컴퓨터에서 열었거나 도커로 켰으면 수집 서버의 로그에 적힌 “설정 코드”도 넣습니다.</li>
   <li>다른 사람은 왼쪽 아래 “관리” → “사용자” 탭에서 추가합니다. <b>관리자</b>는 설정을 바꿀 수 있고 <b>보기 전용</b>은 화면만 봅니다.</li>
 </ol>
 <div class="box">비밀번호를 잊으면 다른 관리자가 “사용자” 화면에서 임시 비밀번호를 만들어 줍니다. 관리자가 혼자라면 수집 서버에서 <code>node collector/reset-password.js 이름</code> 을 실행하세요.</div>
@@ -165,6 +165,7 @@ cd watching</pre></li>
     | sudo sh -s -- --key &lt;키&gt; --ca /tmp/watching-ca.pem</pre></li>
 </ol>
 <div class="box warn">다른 PC에서 대시보드에 로그인하는 것은 HTTPS 가 켜져 있을 때만 허용됩니다. 암호화 없이 비밀번호가 오가지 않게 하기 위해서입니다. 자체 서명 인증서라 브라우저에는 경고 화면이 먼저 뜹니다. 공인 인증서를 쓰면 경고가 없고, 설치 명령도 4장의 기본 모양 그대로입니다 (<code>WATCHING_TLS_CERT</code>, <code>WATCHING_TLS_KEY</code> 로 파일 지정).</div>
+<p>nginx 나 로드밸런서가 이미 HTTPS 를 맡고 있으면 인증서를 따로 만들지 않아도 됩니다. 수집 서버를 <code>WATCHING_TRUST_PROXY=1</code> 로 켜고, 프록시가 <code>X-Forwarded-For</code> 와 <code>X-Forwarded-Proto</code> 를 넣어 보내게 합니다. 설정 예는 README 에 있습니다.</p>
 
 <h2>8. 웹서버 · 메시지 큐 · 캐시 보기 (미들웨어)</h2>
 <p>Nginx, RabbitMQ, Redis 같은 프로그램은 자기 상태를 숫자로 보여 주는 주소를 가지고 있습니다. 수집 서버가 그 주소를 10초마다 읽어 그래프와 알림을 만듭니다. 그쪽 서버에 Watching 에이전트를 설치하지 않아도 됩니다.</p>

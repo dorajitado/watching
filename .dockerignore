@@ -1,0 +1,12 @@
+# 이미지에 넣을 것만 고른다. 비밀 값과 수집 데이터는 절대 넣지 않는다.
+*
+!collector
+!agent
+!web
+collector/project.json
+collector/data
+**/*.pem
+**/*.key
+**/*.crt
+**/*.log
+**/node_modules
