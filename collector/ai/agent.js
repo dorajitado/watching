@@ -1,6 +1,7 @@
 // AI 조사: 질문을 받으면 LLM 이 조회를 골라 여러 단계로 원인을 찾고 답한다.
 //   prompt.js     늘 주는 지시              tools.js  쓸 수 있는 조회 (읽기만)
 //   numbers.js    답의 숫자를 조회한 것과 견주기   language.js  답에 섞인 다른 나라 말 고치기
+//   guide.js      사용법과 대상 추가 안내 (화면 · 설명서가 쓰는 글을 그대로 읽는다)
 //   providers.js  회사마다 다른 통신 방법    mask.js   보내기 전에 가리기
 //
 // 지키는 것
@@ -14,6 +15,7 @@ const { DEFS, KINDS, Miss, run, fit } = require('./tools');
 const { scrub, maskText } = require('./mask');
 const { strange } = require('./numbers');
 const { mixed, mend } = require('./language');
+const { intent } = require('./guide');
 const SYSTEM = require('./prompt');
 
 const DAY = 86400000, KEEP = 30 * DAY;
@@ -249,12 +251,14 @@ module.exports = function createAi(S) {
       const callers = new Set([...apps].flatMap((n) => (S.apps.has(n) ? S.topology(n, S.apps.get(n)) : [])).filter((e) => e.kind === 'app' && e.from !== e.to && apps.has(e.to)).map((e) => e.from));
       return f.find((x) => x.kind === 'app' && !callers.has(x.name)) || f.find((x) => x.kind === 'app') || f.find((x) => x.kind === 'db') || f.find((x) => x.kind === 'server');
     };
-    // 로컬 모델은 무엇을 볼지 고르는 힘이 약해 배포 · 앞뒤의 로그를 빠뜨리기 쉽다. 처음 묻는 것이면 기본 자료를 먼저 모아 함께 준다
+    // 로컬 모델은 무엇을 볼지 고르는 힘이 약해 배포 · 앞뒤의 로그를 빠뜨리기 쉽다. 처음 묻는 것이면 기본 자료를 먼저 모아 함께 준다.
+    // 사용법이나 대상 추가를 묻는 것이면 이어서 물은 것이라도 그 안내를 챙겨 준다
     let first = user;
-    if (local && !history.length) {
+    const before = chat.turns.at(-2), way = local ? intent(turn.q, S.mwmon.catalog(false).list, !!before && Object.values(before.refs).some((r) => r.kind === 'add')) : null;
+    if (way || (local && !history.length)) {
       const hit = a && a.kind ? a : [...S.targets.values()].filter((t) => S.can(me, t.kind, t.name) && [t.name, (S.meta.of(t.kind, t.name) || {}).alias].some((n) => n && n.length > 1 && turn.q.includes(n))).sort((x, y) => ['app', 'db', 'server'].indexOf(y.kind) - ['app', 'db', 'server'].indexOf(x.kind)).pop() || alerted();
       const n = hit && hit.name, kind = hit && hit.kind, got = [];
-      const plan = [['overview', {}], ...(a && a.tx ? [['request_detail', { id: a.tx }]] : []), ...(kind === 'app' ? [['releases', { name: n }], ['app_stats', { name: n }], ['logs', { kind, name: n, level: 'warn' }]] : kind === 'db' ? [['database', { name: n }]] : kind === 'server' ? [['metrics', { kind, name: n }], ['logs', { kind, name: n, level: 'warn' }]] : [])];
+      const plan = way ? [...(way.add ? [['add_guide', { what: turn.q }]] : []), ...(way.lost ? [['connections', {}]] : []), ...(way.how ? [['how_to', { question: turn.q }]] : [])] : [['overview', {}], ...(a && a.tx ? [['request_detail', { id: a.tx }]] : []), ...(kind === 'app' ? [['releases', { name: n }], ['app_stats', { name: n }], ['logs', { kind, name: n, level: 'warn' }]] : kind === 'db' ? [['database', { name: n }]] : kind === 'server' ? [['metrics', { kind, name: n }], ['logs', { kind, name: n, level: 'warn' }]] : [])];
       size = (SYSTEM.length + JSON.stringify(DEFS).length + user.length) / 2;
       for (const [name, args] of plan) {
         if (used >= most - 2 || size > set.ctx * 0.5) break; // 스스로 더 볼 자리를 남긴다

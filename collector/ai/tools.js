@@ -2,6 +2,7 @@
 // 화면이 쓰는 조회 주소를 그대로 부른다(ask). 그래서 질문한 사람이 볼 수 없는 대상은 여기서도 나오지 않는다.
 // 이미 모아 둔 데이터만 읽고, 운영 서버나 DB 에는 접속하지 않는다.
 const { sqlShape } = require('./mask');
+const guide = require('./guide');
 
 const KINDS = { app: '애플리케이션', server: '서버', db: '데이터베이스', web: '웹사이트(방문자 브라우저)', url: 'URL 확인', mw: '미들웨어', net: '네트워크 장비', job: '정기 작업', game: '게임' };
 const LEVEL = { warning: '주의', serious: '경고', critical: '심각', good: '해소', info: '알림' };
@@ -25,6 +26,9 @@ const DEFS = [
   tool('server_processes', '서버에서 CPU 와 메모리를 많이 쓴 프로그램.', { name: str('서버 이름'), at: str('이 시각의 것. 비우면 지금') }, ['name']),
   tool('releases', '애플리케이션의 배포 기록과, 마지막 배포 앞뒤의 속도 · 에러 비교, 배포 무렵에만 남은 로그.', { ...APP }, ['name']),
   tool('runtime', '애플리케이션 프로세스의 상태: 메모리, GC, 이벤트 루프 지연, 스레드, DB 커넥션 풀이 가득 찼는지.', { ...APP, ...RANGE }, ['name']),
+  tool('add_guide', 'Watching 에 지켜볼 것을 추가하는 방법: 순서, 명령, 필요한 권한, 안 될 때 확인할 것. "추가" · "설치" · "연결" · "붙이는" 방법을 물으면 쓴다. 종류를 몰라도 쓸 수 있다.', { what: str('추가하려는 것. 예: MySQL, nginx, Java, 서버. 질문에 적힌 말 그대로'), os: str('실행하는 PC', { enum: ['linux', 'windows'] }), place: str('어디에서 도는지. same 은 수집 서버와 같은 PC', { enum: ['same', 'other', 'docker'] }) }, ['what']),
+  tool('connections', '대상마다 데이터가 들어오고 있는지, 마지막으로 받은 때, 안 들어오는 까닭. 수집 서버가 거부한 데이터. "추가했는데 데이터가 안 온다", "목록에 안 나온다"고 하면 add_guide 와 함께 쓴다.'),
+  tool('how_to', 'Watching 의 사용법을 설명서와 화면 설명에서 찾는다: 알림 기준 · 메일 · Slack, 로그 연결, 에이전트 업데이트, 사용자, 보관 기간, 어느 화면에서 하는지.', { question: str('찾을 말. 예: 알림 기준 바꾸기') }, ['question']),
   tool('web_summary', '웹사이트 방문자가 겪은 속도, 느린 페이지, 화면 에러, 서버 호출.', { name: str('웹사이트 이름'), ...RANGE }, ['name']),
 ];
 
@@ -119,6 +123,15 @@ async function run(name, a, ctx) {
   };
   const see = (kind, n, page, what, more) => ({ kind, name: n, page, from: Math.round(from), to: Math.round(to), label: `${label(kind, n)} ${what}`, ...more });
   const give = (say, ref, data) => ({ say, ref, data: drop({ 안내: note, ...data }) });
+
+  // ---------- 사용법 ----------
+  if (['add_guide', 'connections', 'how_to'].includes(name)) {
+    const admin = me.role === 'admin', p = await get('/api/project'), project = { port: p.port, external: p.external, platform: p.platform, tls: p.tls };
+    const x = name === 'add_guide' ? guide.add(text('what', 500), { list: S.mwmon.catalog(false).list, os: text('os', 20), place: text('place', 20), project, admin })
+      : name === 'how_to' ? guide.howTo(text('question', 500), (k) => (admin || !['audit', 'system', 'ai'].includes(k)) && !(S.scoped(me) && ['report', 'usage', 'audit', 'system', 'api'].includes(k)))
+      : guide.connections(S, me, (k, n) => S.can(me, k, n), project, at);
+    return give(x.say, x.ref, x.data);
+  }
 
   if (name === 'overview') {
     const { firing } = await get('/api/firing');
