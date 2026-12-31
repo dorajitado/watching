@@ -72,7 +72,7 @@ module.exports = function createOps({ storage }) {
     '/api/ip-mode': (b) => ['접속 IP 저장 방식 변경', { mask: '끝자리 가림', full: '전체 저장', off: '모으지 않음' }[b.mode] || ''],
     '/api/projects': (b) => ['프로젝트 추가', clean(b.name, 40)],
     '/api/dashboards': (b) => ['사용자 지정 대시보드 저장', names(b.boards, (x) => x && x.name)],
-    '/api/reports': (b) => ['보고서 정기 메일 설정 변경', `매일 ${b.daily ? '켬' : '끔'} · 매주 ${b.weekly ? '켬' : '끔'} · ${b.hour}시`],
+    '/api/reports': (b) => ['보고서 정기 메일 설정 변경', `매일 ${b.daily ? '켬' : '끔'} · 매주 ${b.weekly ? '켬' : '끔'} · 매달 ${b.monthly ? '켬' : '끔'} · ${b.hour}시${Array.isArray(b.kinds) ? ` · ${b.kinds.length}종류` : ''}`],
     '/api/report-send': () => ['보고서 메일 지금 보내기', ''],
   };
   function request(me, method, path, body, ip, ok = true) {

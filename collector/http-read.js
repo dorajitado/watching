@@ -131,8 +131,8 @@ module.exports = function createReadRoutes(S) {
     }
     if (url.pathname === '/api/report' && req.method === 'GET') {
       const to = Number(url.searchParams.get('to')) || Date.now();
-      const from = Math.max(to - 31 * 86400000, Number(url.searchParams.get('from')) || to - 86400000);
-      return sendJson(res, 200, { ...report.build(from, to), sched: report.sched(), mailReady: !!(S.rules.mail && S.rules.mail.host && S.rules.mail.to) });
+      const from = Math.min(to - 60000, Math.max(to - 31 * 86400000 - 3600000, Number(url.searchParams.get('from')) || to - 86400000)), q = url.searchParams;
+      return sendJson(res, 200, { ...report.kind(q.get('kind') || 'all', q.get('name') || '', from, to, q.get('unit') || ''), sched: report.sched(), mailReady: !!(S.rules.mail && S.rules.mail.host && S.rules.mail.to) });
     }
     if (url.pathname === '/api/dashboards' && req.method === 'GET') return sendJson(res, 200, { boards: report.boards(), ver: S.verOf(report.boards()), mine: me.api ? [] : report.myBoards(me.name) });
     if (url.pathname === '/api/anomaly' && req.method === 'GET') return sendJson(res, 200, anomaly.view(url.searchParams.get('kind'), url.searchParams.get('name')));
@@ -276,7 +276,8 @@ module.exports = function createReadRoutes(S) {
       // SQL 의 바인드 값 · 결과 미리 보기처럼 개인정보가 들어 있을 수 있는 요청 상세는 본 사실을 남긴다
       if (x && Array.isArray(x.steps) && x.steps.some((s) => s && (s.params || s.raw || s.result || s.sample || s.preview))) ops.viewed(me, '요청 상세 조회 (SQL 값 포함)', `${x.agent || ''} · ${x.service || ''}`, req.socket.remoteAddress);
       else if (x && x.http && x.http.body) ops.viewed(me, '요청 상세 조회 (보낸 본문 포함)', `${x.agent || ''} · ${x.service || ''}`, req.socket.remoteAddress);
-      return x ? sendJson(res, 200, x.http ? { ...x, by: { ...callerOf(x.http.h && x.http.h['user-agent']), ...fromPage(me, x) } } : x) : sendJson(res, 404, { error: 'not found' });
+      const root = x && Array.isArray(x.steps) && x.steps.some((s) => s && s.src) ? { root: S.rootOf(x) || undefined } : {};
+      return x ? sendJson(res, 200, x.http ? { ...x, ...root, by: { ...callerOf(x.http.h && x.http.h['user-agent']), ...fromPage(me, x) } } : { ...x, ...root }) : sendJson(res, 404, { error: 'not found' });
     }
 
     // 기간: from·to (ms). 없으면 최근 10분.

@@ -256,13 +256,20 @@
   .tmap { overflow: auto; max-height: 420px; padding: 2px 2px 8px; margin-bottom: 6px; } body.treewin .tmap { max-height: 46vh; }
   .tmi { position: relative; } .tmi svg { position: absolute; inset: 0; }
   .tb { position: absolute; box-sizing: border-box; display: flex; flex-direction: column; justify-content: space-between; text-align: left; font: inherit; color: var(--ink); background: var(--surface); border: 1px solid var(--border); border-radius: 8px; padding: 7px 9px; cursor: pointer; overflow: hidden; }
-  .tb:hover { border-color: var(--ink-2); } .tb.bad { border-color: var(--crit); } .tb.on { box-shadow: 0 0 0 2px var(--blue); }
+  .tb:hover { border-color: var(--ink-2); } .tb.bad { border-color: var(--crit); }
   .tb .t4 { font-size: 12px; color: var(--ink-2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; } .tb .t4 b { font-weight: 600; color: var(--ink); }
   .tb .t1 { display: flex; align-items: center; gap: 5px; font-size: 12px; white-space: nowrap; } .tb .t1 .badge { margin: 0; overflow: hidden; text-overflow: ellipsis; }
   .tb .t2 { font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; } .tb .xn { color: var(--ink-2); }
   .tb .t3 { display: flex; align-items: center; gap: 8px; font-size: 12px; } .tb .t3 b { font-weight: 600; }
   .tbar { position: relative; flex: 1; height: 6px; } .tbar i { position: absolute; left: 0; top: 0; bottom: 0; border-radius: 3px; background: var(--line); }
-  .tleaf { position: absolute; box-sizing: border-box; display: flex; align-items: center; gap: 8px; border: 1px dashed var(--axis); border-radius: 8px; padding: 4px 9px; font-size: 11.5px; overflow: hidden; }
+  .tleaf { position: absolute; box-sizing: border-box; display: flex; align-items: center; gap: 8px; border: 1px dashed var(--axis); border-radius: 8px; padding: 4px 9px; font: inherit; font-size: 11.5px; line-height: inherit; color: var(--ink); background: var(--surface); text-align: left; cursor: pointer; overflow: hidden; }
+  .tleaf:hover { border-color: var(--ink-2); } .tb.pick, .tleaf.pick { box-shadow: 0 0 0 2px var(--blue); background: var(--surface-2); } .tmi [data-key] { transition: opacity .15s; } .tmi.dim [data-key]:not(.rel) { opacity: .28; }
+  .tb .now { margin-left: auto; font-size: 10.5px; color: var(--ink-2); }
+  .txback { margin: 0 0 8px; max-width: 100%; overflow: hidden; text-overflow: ellipsis; }
+  /* 고른 요청이 한 일 */
+  .mtd { margin-top: 12px; border: 1px solid var(--border); border-left: 3px solid var(--blue); border-radius: 8px; padding: 12px 14px; } .mtd.flash { animation: flashbox 1.2s ease-out; } @keyframes flashbox { from { background: var(--surface-2); } }
+  .mhd { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; margin-bottom: 4px; } .mhd .mono { overflow-wrap: anywhere; min-width: 0; } .mhd .badge { margin: 0; } .mhd .big2 { font-size: 17px; } .mhd .btn { margin-left: auto; }
+  .mtd .mtv, .mtd .mte { margin-top: 8px; font-size: 12.5px; line-height: 1.6; overflow-wrap: anywhere; } .mtd .mts { margin: 10px 0 0; } .mtd .mtk { margin: 12px 0 8px; }
   .tleaf.bad { border-color: var(--crit); } .tleaf svg { position: static !important; flex: none; fill: none; stroke: var(--ink-2); stroke-width: 1.4; }
   .tleaf > span { min-width: 0; } .tleaf > span > span { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; } .tleaf .note .st { display: inline; }
   /* 요청 상세의 탭 */
@@ -295,7 +302,7 @@
   .gtbar .fright, .gtsay .fright { margin-left: auto; display: flex; gap: 6px; flex-wrap: wrap; }
   .gtsay { display: flex; gap: 12px; align-items: flex-start; font-size: 12.5px; line-height: 1.6; margin-bottom: 10px; } .gtsay > div { min-width: 0; overflow-wrap: anywhere; } .gtsay .fright { flex: none; }
   .gtw { overflow-x: auto; }
-  #txList:has(.acts) { padding: 10px 14px 0; } .gt thead th.num, .gt thead th { width: auto; } .sts .more { background: none; border: 0; padding: 0; font: inherit; color: var(--blue-ink, var(--blue)); cursor: pointer; } .gt td .mono { overflow-wrap: anywhere; } #activeList tr[data-act], .acts tr[data-act] { cursor: pointer; } #activeList tr[data-act]:hover, .acts tr[data-act]:hover, .acts tr.sel { background: var(--surface-2); } .acts { max-height: 34vh; overflow-y: auto; }
+  #txList:has(.acts) { padding: 0 14px; } #txList .gtbar { position: sticky; top: 0; z-index: 2; background: var(--surface); margin: 0; padding: 10px 0 8px; } #txList .acts { max-height: none; overflow: visible; } .gt thead th.num, .gt thead th { width: auto; } .sts .more { background: none; border: 0; padding: 0; font: inherit; color: var(--blue-ink, var(--blue)); cursor: pointer; } .gt td .mono { overflow-wrap: anywhere; } #activeList tr[data-act], .acts tr[data-act] { cursor: pointer; } #activeList tr[data-act]:hover, .acts tr[data-act]:hover, .acts tr.sel { background: var(--surface-2); } .acts { max-height: 34vh; overflow-y: auto; }
   .gt, .stt { font-size: 12px; } .gt td, .stt td { max-width: none; white-space: nowrap; vertical-align: top; padding: 6px 8px; overflow: visible; }
   .gt th button { background: none; border: 0; padding: 0; font: inherit; color: inherit; cursor: pointer; white-space: nowrap; } .gt th button:hover { color: var(--ink); }
   .gt td.main { white-space: normal; min-width: 210px; width: 50%; overflow-wrap: anywhere; } .gt td.none { color: var(--ink-2); } .gt tr.can { cursor: pointer; } .gt tr.can:hover, .stt tr.can:hover { background: var(--surface-2); } .gt tr.sel { background: var(--surface-2); }
@@ -567,6 +574,7 @@
     html, body, .shell, .body { height: auto !important; overflow: visible !important; display: block !important; background: #fff !important; color: #111 !important; }
     body { --surface: #fff; --surface-2: #f3f4f7; --border: #c9cdd6; --ink: #111; --ink-2: #555; }
     .panel, .verdict, .kpi { break-inside: avoid; background: #fff !important; }
+    .rb u, .rgrid td { print-color-adjust: exact; -webkit-print-color-adjust: exact; } .rtw { overflow: visible; } #reportBox .panel:has(tr:nth-child(12)) { break-inside: auto; } #reportBox tr { break-inside: avoid; }
   }
 
   .panel {
@@ -853,6 +861,28 @@
 
   #reportBox td, #checkupBox td { white-space: normal; overflow-wrap: anywhere; }
   #reportBox td.num, #reportBox td.fit { white-space: nowrap; }
+  /* 보고서: 종류 고르기 → 기간 · 대상 → 내용 */
+  .rkinds { display: grid; grid-template-columns: repeat(auto-fill, minmax(max(128px, calc((100% - 24px) / 5)), 1fr)); gap: 6px; max-width: 1100px; }
+  .rkind { display: flex; flex-direction: column; gap: 2px; text-align: left; padding: 8px 11px; border: 1px solid var(--border); border-radius: 8px; background: var(--surface); color: var(--ink); font: inherit; cursor: pointer; min-width: 0; }
+  .rkind b { font-size: 13px; font-weight: 600; } .rkind > span { font-size: 11px; color: var(--ink-2); word-break: keep-all; }
+  .rkind:hover { border-color: var(--blue); } .rkind[aria-pressed="true"] { border-color: var(--blue); background: color-mix(in srgb, var(--blue) 16%, var(--surface)); box-shadow: inset 0 0 0 1px var(--blue); }
+  .rkind.none b { color: var(--ink-2); font-weight: 400; }
+  .rbar { display: flex; flex-wrap: wrap; gap: 8px 14px; align-items: center; margin: 10px 0; } .rbar .ract { display: flex; flex-wrap: wrap; gap: 6px 8px; align-items: center; margin-left: auto; }
+  .rstep { display: inline-flex; flex-wrap: wrap; gap: 6px; align-items: center; } .rstep .chip:disabled { opacity: .35; cursor: default; }
+  .rday { position: relative; display: inline-flex; gap: 8px; align-items: baseline; padding: 4px 10px; border-radius: 6px; cursor: pointer; } .rday:hover { background: var(--surface-2); }
+  .rday input { position: absolute; inset: 0; width: 100%; height: 100%; opacity: 0; cursor: pointer; } .rday:focus-within { outline: 2px solid var(--blue); }
+  #reportBox[hidden] { display: none; } #reportBox.wait { opacity: .5; transition: opacity .2s .15s; }
+  .rtitle { font-size: 15px; margin: 4px 0 8px; } .rtitle .note { margin-left: 6px; }
+  .rtw { overflow-x: auto; } #reportBox table.rt { min-width: 0; } #reportBox .rt th, #reportBox .rt td.r { white-space: nowrap; } #reportBox .rt td { vertical-align: top; } #reportBox .rt td:not(.r) { min-width: 92px; } #reportBox .rt .r { text-align: right; }
+  .rt a { color: var(--ink); text-decoration: underline; text-decoration-color: var(--ink-2); text-underline-offset: 3px; } .rt a:hover { color: var(--blue); }
+  .rt .rd { white-space: nowrap; } .rt .rd.bad { color: var(--crit-ink); }
+  .rgrid { border-collapse: separate; border-spacing: 2px; font-size: 11px; table-layout: fixed; width: 100%; } .rgrid .rn { width: 104px; } .rgrid tbody th { overflow: hidden; text-overflow: ellipsis; } .rgrid th { font-weight: 400; color: var(--ink-2); padding: 2px 4px; white-space: nowrap; text-align: center; } .rgrid tbody th { text-align: left; color: var(--ink); position: sticky; left: 0; background: var(--surface); padding-right: 10px; font-size: 12px; }
+  #reportBox .rgrid td { text-align: center; padding: 5px 1px; border-radius: 3px; white-space: nowrap; font-variant-numeric: tabular-nums; background: color-mix(in srgb, var(--blue) var(--k, 0%), var(--surface-2)); } #reportBox .rgrid td.no { background: none; color: var(--ink-2); }
+  #reportBox .rgrid td.warning { box-shadow: inset 0 0 0 1.5px var(--warn); font-weight: 600; } #reportBox .rgrid td.critical { box-shadow: inset 0 0 0 1.5px var(--crit); font-weight: 600; }
+  .rcharts { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 14px 24px; } .rbars { min-width: 0; } .rb { display: flex; align-items: flex-end; gap: 2px; height: 92px; margin-top: 6px; border-bottom: 1px solid var(--border); } .rb i { flex: 1; min-width: 0; height: 100%; display: flex; align-items: flex-end; } .rb i:hover { background: var(--surface-2); } .rb i.no { background: repeating-linear-gradient(135deg, transparent 0 4px, var(--surface-2) 4px 6px); } .rb u { display: block; width: 100%; max-width: 34px; margin: 0 auto; border-radius: 3px 3px 0 0; }
+  .rx { display: flex; gap: 2px; font-size: 10px; color: var(--ink-2); margin-top: 3px; } .rx span { flex: 1; min-width: 0; white-space: nowrap; overflow: visible; display: flex; justify-content: center; }
+  .rsched { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 8px 14px; align-items: baseline; } .rsched > div { display: flex; flex-wrap: wrap; gap: 6px 16px; align-items: center; }
+  @media (max-width: 720px) { .rkinds { grid-template-columns: repeat(2, minmax(0, 1fr)); } .rcharts { grid-template-columns: minmax(0, 1fr); } }
 
   /* 대상 추가 안내 */
   #addGuide { max-width: 980px; }
@@ -925,8 +955,15 @@
   @media (min-width: 1100px) { #drawer.wide { width: min(1500px, calc(100vw / var(--z) - 252px)); } } /* 왼쪽 메뉴를 반쯤 가리지 않고 그 옆까지만 */
   @media (max-width: 640px) { #drawerWide { display: none; } }
   #drawer, #txList, #txDetail { overscroll-behavior: contain; }
-  #txList { flex: 0 1 42%; overflow: auto; padding: 0 8px; border-bottom: 1px solid var(--border); }
-  #txDetail { flex: 1 1 58%; overflow: auto; padding: 12px 14px; }
+  /* 목록은 담긴 만큼만 차지하고, 많으면 정한 높이까지만. 경계선을 끌면 그 높이로 바뀐다 */
+  #txList { flex: 0 0 auto; max-height: var(--listh, 42%); overflow: auto; padding: 0 8px; }
+  #drawer.sized #txList { height: var(--listh); }
+  #txDetail { flex: 1 1 0; min-height: 0; overflow: auto; padding: 12px 14px; }
+  #txSplit { flex: none; height: 13px; display: flex; align-items: center; justify-content: center; cursor: row-resize; touch-action: none; user-select: none; background: var(--page); border: solid var(--border); border-width: 1px 0; }
+  #txSplit::before { content: ''; width: 44px; height: 3px; border-radius: 2px; background: var(--axis); }
+  #txSplit:hover::before, #txSplit:focus-visible::before, #txSplit.on::before { background: var(--blue); width: 72px; }
+  #txSplit:focus-visible { outline: 2px solid var(--blue); outline-offset: -2px; }
+  @media (pointer: coarse) { #txSplit { height: 22px; } }
   .wf { display: grid; grid-template-columns: minmax(0, 1.1fr) minmax(0, 1fr) 56px; gap: 8px; align-items: center; padding: 3px 0; font-size: 12px; }
   .wf .nm { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .wf .tr { position: relative; height: 12px; background: var(--surface-2); border-radius: 3px; }
@@ -950,7 +987,7 @@
   .flow.flat .gd { display: none; }
   .fl[hidden], .flg[hidden], .fsub[hidden] { display: none; }
   .fl:hover { background: var(--surface-2); }
-  .fl.root { background: var(--surface-2); font-weight: 600; }
+  .fl.root { background: var(--surface-2); font-weight: 600; } .fl .here { flex: none; margin-left: 8px; padding: 0 7px; border: 1px solid var(--blue); border-radius: 9px; font-size: 12px; line-height: 18px; font-weight: 600; white-space: nowrap; }
   .fl.bad .nn { color: var(--crit); }
   .fl .fn { display: flex; align-items: center; min-width: 0; padding-left: calc(var(--d) * var(--in, 14px)); }
   .flow.flat .fl .fn { padding-left: 0; }
@@ -988,7 +1025,7 @@
   body.treewin > header, body.treewin .shell { display: none !important; }
   body.treewin #drawer.open { box-shadow: none; }
   body.treewin #drawer { top: 0 !important; width: calc(100vw / var(--z)); max-width: none; border: 0; box-shadow: none; transition: none; }
-  body.treewin #drawerWide, body.treewin #txList, body.treewin .fhead, body.treewin #txDetail .parts, body.treewin .txhead > .stack, body.treewin [data-slim] { display: none !important; }
+  body.treewin #drawerWide, body.treewin #txList, body.treewin #txSplit, body.treewin .fhead, body.treewin #txDetail .parts, body.treewin .txhead > .stack, body.treewin [data-slim] { display: none !important; }
   body.treewin #drawerClose { margin-left: auto; }
   body.treewin #txDetail { flex: 1; padding: 12px 18px 30px; }
   .fbar { position: sticky; top: var(--tabh, 28px); z-index: 3; padding: 8px 0; background: var(--surface); }
@@ -1188,7 +1225,7 @@
           <button class="chip" type="button" data-q="1000">1초 이상 걸린 요청</button>
           <button class="chip" type="button" data-q="300">0.3초 이상 걸린 요청</button>
           <button class="chip" type="button" data-q="4xx" title="없는 주소(404) · 권한 없음(403) · 잘못된 요청(400) 처럼 요청이 받아들여지지 않은 것">! 응답 코드 4xx</button>
-          <button class="chip" type="button" data-q="multi" title="이 애플리케이션에서 다른 서비스까지 이어진 요청 (멀티 트랜잭션)">⇄ 여러 서비스를 거친 요청</button>
+          <button class="chip" type="button" data-q="multi" title="요청 하나가 여러 서비스를 거친 것만 봅니다. 줄을 누르면 거친 서비스와 DB가 그림으로 나옵니다">⇄ 멀티 트랜잭션</button>
           <button class="chip" type="button" data-q="all" aria-pressed="true">전체</button>
           <button class="chip" type="button" id="txAdvBtn" aria-expanded="false" style="margin-left:auto">조건 직접 정하기 ▾</button>
         </div>
@@ -1201,7 +1238,7 @@
           <label id="fInstBox" hidden>처리한 서버<select id="fInst"><option value="">전체</option></select></label>
           <label>응답 코드<select id="fStatus"><option value="">전체</option><option value="2xx">2xx 정상</option><option value="3xx">3xx 다른 주소로 이동</option><option value="4xx">4xx 요청이 잘못됨</option><option value="5xx">5xx 서버 에러</option><option>400</option><option>401</option><option>403</option><option>404</option><option>409</option><option>429</option><option>500</option><option>502</option><option>503</option><option>504</option></select></label>
           <label class="check"><input type="checkbox" id="fErr"> 실패한 요청만</label>
-          <label class="check"><input type="checkbox" id="fMulti"> 여러 서비스를 거친 요청만</label>
+          <label class="check"><input type="checkbox" id="fMulti"> 멀티 트랜잭션만</label>
           <label class="check" title="1초를 넘겨, 어디에 멈춰 있는지 스택을 떠 둔 요청"><input type="checkbox" id="fStk"> 액티브 스택이 있는 것만</label>
           <button class="btn primary" type="submit">검색</button>
         </form></div>
@@ -1722,7 +1759,7 @@
     <section class="page" data-page="boards"><div id="boardsBox"></div></section>
     <section class="page" data-page="explore"><div id="exploreBox"></div></section>
     <section class="page" data-page="report">
-      <div id="reportTabs" class="noprint" style="display:flex;gap:6px;align-items:center;margin-bottom:10px"><button class="chip" data-rtab="report" aria-pressed="true">기간 보고서 <span class="note">지난 기간에 있었던 일</span></button><button class="chip" data-rtab="checkup" aria-pressed="false">예방 점검 <span class="note">앞으로 문제가 될 것</span></button><span style="flex:1"></span><button class="btn" data-ckprint>인쇄 · PDF 저장</button></div>
+      <div id="reportTabs" class="noprint"></div>
       <div id="reportBox"></div><div id="checkupBox" style="display:none"></div>
     </section>
     <section class="page" data-page="usage"><div id="usageBox"></div></section>
@@ -1760,6 +1797,7 @@
 <aside id="drawer" aria-label="요청 상세">
   <div class="dh"><b id="drawerTitle">트랜잭션</b><span class="note" id="drawerSub"></span><button class="chip" id="drawerWide" type="button" aria-pressed="false">넓게 보기</button><button class="chip" id="drawerClose">닫기</button></div>
   <div id="txList"></div>
+  <div id="txSplit" role="separator" aria-orientation="horizontal" aria-label="목록과 상세의 크기 나누기" aria-controls="txList" aria-valuemin="0" aria-valuemax="100" tabindex="0" title="위아래로 끌면 목록과 상세의 크기가 바뀝니다. 두 번 누르면 처음 크기로 돌아갑니다."></div>
   <div id="txDetail"><div class="empty">목록에서 요청을 선택하세요</div></div>
 </aside>
 <div id="tip"></div>
@@ -1801,6 +1839,7 @@
 <script src="conns-view.js"></script>
 <script src="proc-view.js"></script>
 <script src="checkup-view.js"></script>
+<script src="report-view.js"></script>
 <script src="net-view.js"></script>
 <script src="job-view.js"></script>
 <script src="mw-view.js"></script>

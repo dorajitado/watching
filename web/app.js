@@ -274,7 +274,7 @@ function fit(cv) {
   return { g, w: r.width / z, h: r.height / z };
 }
 
-function drawFrame(g, box, now, yMax, yFmt, win = WINDOW) {
+function drawFrame(g, box, now, yMax, yFmt, win = WINDOW, flow = false) {
   const { L, T, R, B, w, h } = box;
   g.lineWidth = 1;
   g.textBaseline = 'middle';
@@ -298,7 +298,7 @@ function drawFrame(g, box, now, yMax, yFmt, win = WINDOW) {
   if (tick && ((w - L - R) * tick) / win >= 4) {
     g.strokeStyle = C.axis;
     g.beginPath();
-    for (let t = Math.ceil(start / tick) * tick; t <= now; t += tick) { const x = Math.round(L + ((t - start) / win) * (w - L - R)) + 0.5; g.moveTo(x, h - B); g.lineTo(x, h - B + (t % (tick * 5) ? 3 : 5)); }
+    for (let t = Math.ceil(start / tick) * tick; t <= now; t += tick) { const at = L + ((t - start) / win) * (w - L - R), x = flow ? at : Math.round(at) + 0.5; g.moveTo(x, h - B); g.lineTo(x, h - B + (t % (tick * 5) ? 3 : 5)); }
     g.stroke();
   }
   for (let t = Math.ceil((start - off) / step) * step + off; t <= now; t += step) {
@@ -311,8 +311,51 @@ function drawFrame(g, box, now, yMax, yFmt, win = WINDOW) {
 
 // ---------- 선 차트 ----------
 const charts = [];
+// 실시간 그래프는 화면이 흐르듯 이어서 그린다. 0.5초마다 한 번씩만 그리면 뚝뚝 끊겨 보인다.
+// 보이는 그래프만, 눈에 띄게 움직일 만큼(0.2픽셀) 시간이 지났을 때만 그리고, 그리는 데 오래 걸리면 그만큼 쉰다.
+const calm = matchMedia('(prefers-reduced-motion: reduce)'); // 움직임을 줄여 달라고 설정한 사람에게는 예전처럼 0.5초마다 그린다
+const flowSeen = new WeakSet();
+const flowEye = new IntersectionObserver((l) => { for (const e of l) if (e.isIntersecting) flowSeen.add(e.target); else flowSeen.delete(e.target); });
+const flowing = (cv, draw, isLive, span) => { flowEye.observe(cv); return Object.assign(draw, { flow: { cv, isLive, span, at: 0, rest: 0 } }); };
+const flowExtra = []; // 선 차트가 아닌 실시간 그림 (응답시간 분포, 프레임 시간)
+function flowTick(t) {
+  requestAnimationFrame(flowTick);
+  if (calm.matches) return;
+  for (const list of [charts, flowExtra]) for (const d of list) {
+    const f = d.flow;
+    if (!f || !flowSeen.has(f.cv) || t - f.at < f.rest || !f.isLive()) continue;
+    const a = performance.now();
+    d();
+    f.at = t;
+    f.rest = Math.max(30, Math.min(250, (0.2 * f.span()) / Math.max(1, f.cv.width)), (performance.now() - a) * 10);
+  }
+}
+requestAnimationFrame(flowTick);
+// 새 값은 1초쯤마다 조금 늦게 도착한다. 도착하는 만큼 뒤를 그리면 선 끝이 튀어나오지 않고 오른쪽에서 이어져 들어온다.
+// 값이 드물게(5초 넘게 걸려) 오는 그래프는 늦추지 않는다.
+function flowDelay() {
+  let last = 0, want = 0, have = null, seen = [], tick = 0, who = '';
+  return (data) => {
+    const now = Date.now(), t = data.length ? data[data.length - 1].t : 0;
+    if (who !== `${cur.kind}:${cur.name}`) { who = `${cur.kind}:${cur.name}`; last = 0; have = null; seen = []; } // 다른 대상으로 옮겼다
+    if (t !== last) {
+      if (last && t > last && now - tick < 1500) { seen.push(now - last); if (seen.length > 10) seen.shift(); } // 다음 값이 오기 직전, 마지막 값이 얼마나 오래된 것이었나
+      last = t;
+      const most = seen.length ? [...seen].sort((a, b) => a - b)[Math.floor((seen.length - 1) * 0.9)] : t ? now - t + 1000 : 0;
+      want = most > 0 && most <= 5000 ? most + 150 : 0;
+    }
+    if (have == null) have = want;
+    // 늦추는 정도가 바뀔 때도 화면이 튀지 않게, 흐르는 속도의 1/4 안에서만 천천히 맞춘다
+    const step = Math.min(1000, now - tick) / 4; tick = now;
+    have += Math.max(-step, Math.min(step, want - have));
+    return now - have;
+  };
+}
 function lineChart(id, getData, opt) {
   const cv = $(id);
+  const isPast = () => RANGE && HIST[id] && H.key === `${cur.kind}:${cur.name}`;
+  const flowNow = flowDelay();
+  let tipKey = '', tipEvt = null;
   let hoverX = null;
   let hoverEvt = null;
   let geo = null; // 지금 그려진 그래프의 시간 범위 (끌어서 확대할 때 쓴다)
@@ -321,16 +364,18 @@ function lineChart(id, getData, opt) {
     if (!w) return; // 보이지 않는 화면
     // own: 그래프가 자기 데이터와 기간을 직접 들고 있는 경우 (런타임 화면)
     const own = opt.own ? opt.own() : null;
-    const hist = own ? own.past : RANGE && HIST[id] && H.key === `${cur.kind}:${cur.name}`;
+    const hist = own ? own.past : isPast();
+    const glide = !hist && !calm.matches, flow = glide && !own, all = flow ? getData() : null;
     const win = own ? own.to - own.from : hist ? H.to - Math.min(H.from, H.rows.length ? H.rows[0].t : H.from) : LIVE; // 첫 칸이 기간보다 조금 먼저 시작하면 거기에 맞춘다
-    const now = own ? own.to : hist ? H.to : Date.now();
+    const now = own ? own.to : hist ? H.to : flow ? flowNow(all) : Date.now();
+    const from = now - win - (flow ? 5000 : 0); // 흐를 때는 왼쪽 밖의 값도 조금 남겨, 선이 끝에서 뚝 잘리지 않고 밀려 나가게 한다
     const box = { L: 40, T: 8, R: 10, B: 20, w, h };
-    const data = own ? getData().filter((d) => d.v != null) : hist ? H.rows.map((r) => ({ t: r.t, v: HIST[id](r) })).filter((d) => d.v != null) : getData().filter((d) => d.t >= now - win);
+    const data = own ? getData().filter((d) => d.v != null) : hist ? H.rows.map((r) => ({ t: r.t, v: HIST[id](r) })).filter((d) => d.v != null) : (all || getData()).filter((d) => d.t >= from);
     const before = opt.ghost ? opt.ghost().filter((d) => d.t >= now - win && d.t <= now) : [];
     const yMax = opt.max || niceCeil(Math.max(opt.min || 1, ...data.map((d) => d.v), ...before.map((d) => d.v)));
     const X = (t) => box.L + ((t - (now - win)) / win) * (w - box.L - box.R);
     const Y = (v) => box.T + (1 - Math.min(v, yMax) / yMax) * (h - box.T - box.B);
-    drawFrame(g, box, now, yMax, opt.fmt, win);
+    drawFrame(g, box, now, yMax, opt.fmt, win, glide);
     geo = { from: now - win, to: now, L: box.L, R: box.R, w };
     const lim = opt.limit ? opt.limit() : 0;
     if (lim > 0 && lim <= yMax) {
@@ -344,7 +389,7 @@ function lineChart(id, getData, opt) {
     // 배포 시점: 그래프에 세로 점선과 버전 이름을 그린다 (그 뒤로 달라졌는지 바로 보인다)
     for (const m of opt.marks ? opt.marks() : []) {
       if (m.t <= now - win || m.t > now) continue;
-      const mx = Math.round(X(m.t)) + 0.5;
+      const mx = glide ? X(m.t) : Math.round(X(m.t)) + 0.5;
       g.save();
       g.setLineDash([3, 3]); g.strokeStyle = C.ink2; g.lineWidth = 1;
       g.beginPath(); g.moveTo(mx, box.T); g.lineTo(mx, h - box.B); g.stroke();
@@ -366,10 +411,12 @@ function lineChart(id, getData, opt) {
       before.forEach((d, i) => (i && d.t - before[i - 1].t <= hole ? g.lineTo(X(d.t), Y(d.v)) : g.moveTo(X(d.t), Y(d.v)))); g.stroke(); g.restore();
     }
     if (!data.length) return;
+    g.save();
+    if (flow) { g.beginPath(); g.rect(box.L, 0, w - box.L - box.R, h - box.B + 3); g.clip(); }
     // parts: 값을 무엇이 차지하는지 나누어 쌓아 칠한다 (line 인 것은 쌓지 않고 가는 선으로)
     const parts = opt.parts && !own ? opt.parts() : [], pv = (d, p) => (hist ? p.hist(d.src) : p.live(d.src));
     if (parts.length) {
-      const src = (hist ? H.rows : (opt.src ? opt.src() : SV().samples).filter((s) => s.t >= now - win)).map((s) => ({ t: s.t, src: s }));
+      const src = (hist ? H.rows : (opt.src ? opt.src() : SV().samples).filter((s) => s.t >= from)).map((s) => ({ t: s.t, src: s }));
       const brk = Math.max(win / 40, src.length > 1 ? ((src.at(-1).t - src[0].t) / (src.length - 1)) * 5 : 0);
       const runs = [];
       for (const d of src) { const r = runs.at(-1); if (r && d.t - r.at(-1).t <= brk) r.push(d); else runs.push([d]); }
@@ -400,21 +447,26 @@ function lineChart(id, getData, opt) {
     g.fillStyle = C.blue;
     data.forEach((d, i) => { if ((!i || d.t - data[i - 1].t > gap) && (i === data.length - 1 || data[i + 1].t - d.t > gap)) { g.beginPath(); g.arc(X(d.t), Y(d.v), 3, 0, 7); g.fill(); } });
     if (win <= 65000) { g.fillStyle = C.blue; for (const d of data) { g.beginPath(); g.arc(X(d.t), Y(d.v), 2, 0, 7); g.fill(); } } // 1분 화면에서는 1초마다 찍힌 점이 보인다
-    if (hoverX != null) {
-      let best = data[0];
-      for (const d of data) if (Math.abs(X(d.t) - hoverX) < Math.abs(X(best.t) - hoverX)) best = d;
+    g.restore();
+    const shown = flow ? data.filter((d) => d.t >= now - win && d.t <= now) : data;
+    if (hoverX != null && shown.length) {
+      let best = shown[0];
+      for (const d of shown) if (Math.abs(X(d.t) - hoverX) < Math.abs(X(best.t) - hoverX)) best = d;
       const x = X(best.t);
       g.strokeStyle = C.axis; g.lineWidth = 1;
       g.beginPath(); g.moveTo(x + 0.5, box.T); g.lineTo(x + 0.5, h - box.B); g.stroke();
       g.fillStyle = C.blue; g.strokeStyle = C.surface; g.lineWidth = 2;
       g.beginPath(); g.arc(x, Y(best.v), 4, 0, 7); g.fill(); g.stroke();
+      const key = `${best.t}|${best.v}|${near ? near.t : ''}|${win}`;
+      if (tipEvt === hoverEvt && tipKey === key) return; // 가리키는 값이 그대로면 설명도 그대로 둔다
+      tipEvt = hoverEvt; tipKey = key;
       showTip(hoverEvt, `<span class="k">${fmtPoint(best.t, win)}</span><br><b>${esc(opt.tip(best.v))}</b>${data.src ? ((s) => (s ? parts.map((p) => [p, pv(s, p)]).filter((q) => q[1] != null).map(([p, v]) => `<br><i class="sw" style="background:${p.color}"></i>${esc(p.label)} ${v.toFixed(1)}%`).join('') : ''))(data.src.reduce((a, b) => (!a || Math.abs(b.t - best.t) < Math.abs(a.t - best.t) ? b : a), null)) : ''}${near ? `<br><span class="st ${esc(near.level)}">${LEVEL[near.level][0]} ${fmtTime(near.t)} 알림</span> ${esc(near.title)}` : ''}`);
     }
   }
   cv.addEventListener('mousemove', (e) => { hoverX = mouseAt(e).x; hoverEvt = e; draw(); });
   cv.addEventListener('mouseleave', () => { hoverX = null; hideTip(); draw(); });
   if (HIST[id] || opt.own) dragZoom(cv, () => geo, opt.pick);
-  charts.push(draw);
+  charts.push(flowing(cv, draw, () => (opt.own ? !opt.own().past : !isPast()), () => (opt.own ? WINDOW : LIVE)));
 }
 // 그래프를 옆으로 끌면 그 구간만 크게 본다. 고른 구간은 화면 전체의 "기간"이 되어 다른 그래프와 표도 같은 때를 보여 준다.
 // pick(시각) 을 주면, 끌지 않고 한 지점을 눌렀을 때 그때로 가는 단추들이 뜬다: [[글, 할 일], …]
@@ -752,7 +804,7 @@ function drawScatter() {
   const X = (t) => box.L + ((t - (now - W)) / W) * pw;
   const Y = (v) => box.T + (1 - Math.min(v, yMax) / yMax) * ph;
   scatter.geo = { box, now, yMax, pw, ph, pts, X, Y };
-  drawFrame(g, box, now, yMax, (v) => (v >= 1000 ? `${v / 1000}s` : `${v}ms`), W);
+  drawFrame(g, box, now, yMax, (v) => (v >= 1000 ? `${v / 1000}s` : `${v}ms`), W, !P && !calm.matches);
 
   if (scatter.mode === 'heat') {
     const NX = 60, NY = 20;
@@ -799,6 +851,8 @@ function drawScatter() {
     g.strokeRect(x + 0.5, y + 0.5, Math.abs(d.x1 - d.x0), Math.abs(d.y1 - d.y0));
   }
 }
+
+flowExtra.push(flowing(scatter.cv, drawScatter, () => showing('app-dash') && scatter.mode !== 'heat' && !scatter.drag && !past(), () => LIVE));
 
 function scatterLegend(c = { n: 0, errs: 0, over: 0, yMax: 0 }) {
   const top = c.over ? `<span class="c-warning">▲ ${fmtMs(c.yMax)} 를 넘어 맨 위에 붙인 요청 ${c.over}건</span>` : '';
@@ -865,7 +919,7 @@ window.addEventListener('mouseup', (e) => {
       const x = geo.X(p[1]), y = geo.Y(p[2]);
       return x >= x0 && x <= x1 && y >= y0 && y <= y1;
     });
-    if (sel.length) openDrawer(sel, `선택한 트랜잭션 ${sel.length}건`);
+    if (sel.length) openDrawer(sel, `선택한 요청 ${sel.length}건`);
   }
   drawScatter();
 });
@@ -992,8 +1046,10 @@ function openDrawer(points, title) {
   $('drawerTitle').textContent = title;
   $('drawerSub').textContent = points.length > 300 ? '느린 순 상위 300건' : points.length > 1 ? '느린 순' : '';
   $('txList').innerHTML = txTable(rows, false);
-  $('txList').style.flex = rows.length === 1 ? '0 0 auto' : ''; // 한 건이면 목록이 자리를 차지하지 않게
   $('txList').style.display = rows.length === 1 ? 'none' : ''; // 한 건이면 상세만
+  $('txSplit').hidden = rows.length === 1;
+  $('txDetail').scrollTop = 0;
+  $('drawer').classList.remove('sized'); // 새로 열면 목록이 짧을 때 빈칸이 남지 않게 다시 담긴 만큼만
   $('drawer').style.top = document.querySelector('header').offsetHeight + 'px';
   $('drawer').classList.add('open');
   document.body.classList.add('drawer-open');
@@ -1010,6 +1066,7 @@ const closeDrawer = () => {
 };
 $('txList').addEventListener('click', (e) => {
   const tr = e.target.closest('tr[data-id]');
+  if (tr && e.target.closest('.hop')) window.txView.first('multi'); // ⇄ 표시를 누르면 거친 서비스의 그림부터
   if (tr) loadTx(tr.dataset.id);
 });
 $('drawerClose').addEventListener('click', () => (TREE_ID ? closeTree() : closeDrawer()));
@@ -1023,6 +1080,36 @@ window.openTree = (id) => { const w = window.open('/#/tree/' + encodeURIComponen
 // 새 창이면 창을 닫고, 새 창을 막아 같은 자리에서 연 것이면 그 애플리케이션 화면으로 돌아간다
 let treeApp = '';
 const closeTree = () => { if (window.opener) window.close(); else location.hash = treeApp ? '#/app/' + encodeURIComponent(treeApp) + '/tx' : '#/home'; };
+// 목록과 상세 사이의 경계선: 끌거나 화살표 키로 크기를 나눈다. 정한 크기는 다음에 열 때도 쓴다
+{
+  const bar = $('txSplit'), box = $('drawer'), list = $('txList');
+  const room = () => box.getBoundingClientRect().bottom - list.getBoundingClientRect().top; // 목록 + 경계선 + 상세
+  const put = (r) => { box.style.setProperty('--listh', (r * 100).toFixed(2) + '%'); bar.setAttribute('aria-valuenow', Math.round(r * 100)); };
+  const save = (r) => { try { if (r) localStorage.setItem('wListH', r.toFixed(4)); else localStorage.removeItem('wListH'); } catch { /* 저장할 수 없으면 이번만 */ } };
+  let now = 0;
+  const size = (px) => { // 어느 쪽도 사라지지 않게: 목록은 한두 줄, 상세는 넉넉히 남긴다
+    const all = box.getBoundingClientRect().height, z = all / box.offsetHeight || 1;
+    now = Math.max(64 * z, Math.min(room() - 150 * z, px)) / all;
+    put(now); box.classList.add('sized');
+  };
+  const reset = () => { now = 0; box.style.removeProperty('--listh'); box.classList.remove('sized'); bar.setAttribute('aria-valuenow', 42); save(0); };
+  try { const r = Number(localStorage.getItem('wListH')); if (r > 0.03 && r < 0.95) put(r); else bar.setAttribute('aria-valuenow', 42); } catch { /* 처음 크기 */ }
+  bar.addEventListener('pointerdown', (e) => {
+    if (e.button) return;
+    const from = e.clientY, h = list.getBoundingClientRect().height;
+    let moved = false;
+    bar.setPointerCapture(e.pointerId); bar.classList.add('on');
+    const move = (v) => { if (!moved && Math.abs(v.clientY - from) < 3) return; moved = true; size(h + v.clientY - from); };
+    const end = () => { bar.removeEventListener('pointermove', move); bar.removeEventListener('pointerup', end); bar.removeEventListener('pointercancel', end); bar.classList.remove('on'); if (moved) save(now); };
+    bar.addEventListener('pointermove', move); bar.addEventListener('pointerup', end); bar.addEventListener('pointercancel', end);
+  });
+  bar.addEventListener('dblclick', reset);
+  bar.addEventListener('keydown', (e) => {
+    const d = { ArrowUp: -40, ArrowDown: 40, Home: -1e5, End: 1e5 }[e.key];
+    if (!d) return;
+    e.preventDefault(); size(list.getBoundingClientRect().height + d); save(now);
+  });
+}
 // 상세 패널 넓게 보기: 여러 서비스를 거친 깊은 흐름은 좁은 패널에서 이름이 잘린다
 const setWide = (on) => {
   $('drawer').classList.toggle('wide', on);
@@ -1035,12 +1122,13 @@ $('drawerWide').addEventListener('click', () => {
   setWide(on);
   try { localStorage.setItem('wDrawerWide', on ? '1' : '0'); } catch { /* 저장할 수 없으면 이번만 */ }
 });
-document.addEventListener('keydown', (e) => e.key === 'Escape' && !TREE_ID && closeDrawer());
+document.addEventListener('keydown', (e) => { if (e.key !== 'Escape' || !$('drawer').classList.contains('open')) return; if (!window.txView.unpick() && !TREE_ID) closeDrawer(); }); // 그림에서 고른 것이 있으면 먼저 그것만 푼다
 // 검색 결과·에러 목록의 행을 누르면 그 한 건을 상세 패널로 연다
 for (const id of ['txResult', 'errList', 'aSlow']) {
   $(id).addEventListener('mousedown', (e) => {
     const tr = e.target.closest('tr[data-id]');
     if (!tr) return;
+    if (e.target.closest('.hop')) window.txView.first('multi');
     const P = past();
     const p = (id === 'txResult' ? lastSearch : id === 'aSlow' && P ? P.slow : A().tx).find((x) => x[0] === tr.dataset.id);
     if (p) openDrawer([p], '요청 상세');
@@ -1057,7 +1145,7 @@ const showVal = (v) => {
 async function loadTx(id) {
   selectedTx = id;
   document.querySelectorAll('tr[data-id]').forEach((tr) => tr.classList.toggle('sel', tr.dataset.id === id));
-  const box = $('txDetail');
+  const box = $('txDetail'), other = box.dataset.shown !== id;
   const res = await fetch(`/api/tx/${encodeURIComponent(id)}`);
   if (selectedTx !== id) return;
   if (!res.ok) { box.innerHTML = `<div class="empty">이 번호의 요청을 찾을 수 없습니다. 보관 기간(${keepTx()})이 지났거나 번호가 다릅니다</div>`; return; }
@@ -1091,7 +1179,7 @@ async function loadTx(id) {
     `<div class="note" style="margin-top:8px">요청 ID ${esc(x.id)}${x.trace ? ` · 추적 번호 <span class="mono">${esc(x.trace)}</span>` : ''}${!x.http && x.ip ? ` · 접속 IP <span class="mono">${esc(x.ip)}</span>` : ''} · <button class="lnk" type="button" id="txLike">이 기능의 다른 요청 보기</button> · <button class="lnk" type="button" id="txStat">이 기능의 통계 보기</button></div></div>` +
     window.txView.shell(x, (window.requestView ? window.requestView.info(x) : '') +
     '<div id="traceBox"></div><div id="txLogs"></div>' +
-    (x.sampledOut ? '<div class="empty">이 트랜잭션의 구간 상세는 보관되지 않았습니다.<br>10분이 지나면 에러 · 느린 요청(300ms 이상) · 그 밖의 10건 중 1건만 상세를 남깁니다.</div>' : '') +
+    (x.sampledOut ? '<div class="empty">이 요청의 구간 상세는 보관되지 않았습니다.<br>10분이 지나면 에러 · 느린 요청(300ms 이상) · 그 밖의 10건 중 1건만 상세를 남깁니다.</div>' : '') +
     (x.error ? `<div class="errbox"><span class="st critical">✕ 에러</span> ${esc(x.error)}</div>` : ''), '<div id="txFlow"></div>');
   $('txStat').addEventListener('click', () => window.statsFor(x.agent, 'svc', x.service));
   if (window.requestView) window.requestView.wire(box, x);
@@ -1100,6 +1188,8 @@ async function loadTx(id) {
     pendingService = x.service; $('fMin').value = 0; $('fErr').checked = false; closeDrawer(); go('app', x.agent, 'tx');
   });
   const flow = x.steps.length || x.trace ? window.flowView.render(x, $('txFlow')) : null;
+  if (other) box.scrollTop = 0; // 앞 요청에서 내려 둔 자리에서 시작하면 맨 위의 줄이 안 보인다
+  box.dataset.shown = x.id;
   window.txView.wire(box, x, flow);
   if (x.trace) loadTrace(x, box, flow);
 }
@@ -1127,13 +1217,21 @@ async function loadTrace(x, box, flow) {
     `<div style="margin:2px 0 8px">${firstFail ? `<span class="st critical">✕</span> 실패가 시작된 곳은 <b>${esc(firstFail.app)}</b> 입니다. ` : ''}시간을 가장 많이 쓴 곳은 <b>${esc(worst.app)}</b> (자기 시간 ${fmtMs(worst.own)}) 입니다.</div>` +
     '<div class="tmhost"></div></div>';
   el.querySelector('[data-multi]').addEventListener('click', () => window.txView.show('multi'));
-  window.requestView.mount(el.querySelector('.tmhost'), rows, x.id, color, loadTx);
+  window.requestView.mount(el.querySelector('.tmhost'), rows, x.id, color, window.txView.pickTx);
   // 외부 호출 줄 아래에 받은 쪽 서비스의 흐름을 이어 붙이고, 결론도 서비스 전체를 본 것으로 바꾼다
-  if (flow) flow.join(rows).then((r) => { window.txView.joined(x); const h = r.joined && selectedTx === x.id && window.flowView.overallHtml(x, r), w = box.querySelector('#txWhy'); if (h && w) w.innerHTML = h; });
+  // 다른 서비스가 부른 요청이면 맨 처음 요청부터 다시 그린다
+  if (flow) (async () => {
+    const top = x.parent ? await window.flowView.fromTop(x, $('txFlow'), rows, () => selectedTx === x.id && box.dataset.shown === x.id) : null;
+    if (selectedTx !== x.id) return;
+    const r = top ? top.done : await flow.join(rows);
+    window.txView.joined(x, top && top.flow);
+    const h = r.joined && selectedTx === x.id && window.flowView.overallHtml(x, r), w = box.querySelector('#txWhy');
+    if (h && w) w.innerHTML = h;
+  })();
   const up = x.parent && byId.get(x.parent.slice(0, 12));
   const who = box.querySelector('#txWho');
   if (up && who) who.innerHTML = window.requestView.whoHtml(x, up);
-  else if (up) { el.insertAdjacentHTML('afterbegin', `<div style="margin-top:8px"><button class="chip" id="traceUp">← 이 요청을 부른 쪽(${esc(up.app)} · ${esc(up.service)}) 보기</button></div>`); $('traceUp').addEventListener('click', () => loadTx(up.id)); }
+  else if (up) { el.insertAdjacentHTML('afterbegin', `<div style="margin-top:8px"><button class="chip" id="traceUp">← 이 요청을 부른 쪽(${esc(up.app)} · ${esc(up.service)}) 보기</button></div>`); $('traceUp').addEventListener('click', () => window.txView.move(up.id)); }
 }
 
 // 트랜잭션 검색
@@ -1167,18 +1265,22 @@ const setQuick = (q) => document.querySelectorAll('#txQuick button[data-q]').for
 $('txQuick').addEventListener('click', (e) => {
   const b = e.target.closest('button[data-q]');
   if (!b) return;
-  const q = b.dataset.q;
+  pickQuick(b.dataset.q);
+  runSearch();
+});
+function pickQuick(q) {
   $('fErr').checked = q === 'err';
   $('fMin').value = /^\d+$/.test(q) ? q : 0;
   $('fStatus').value = q === '4xx' ? '4xx' : '';
   $('fMulti').checked = q === 'multi';
+  window.txView.first(q === 'multi' ? 'multi' : ''); // 멀티 트랜잭션을 찾았으면 줄을 눌렀을 때 그 그림부터 보인다
   $('fMax').value = ''; $('fIp').value = ''; $('fInst').value = ''; $('fStk').checked = false;
   if (q === 'all') $('fText').value = '';
   $('fService').value = '';
   errFilter = null;
   setQuick(q);
-  runSearch();
-});
+}
+
 // reset = 조건이 바뀜(첫 쪽부터, 기간도 지금 기준으로 다시 잡음). 쪽·정렬만 바꿀 때는 같은 기간을 유지한다.
 async function runSearch(reset = true) {
   if (cur.kind !== 'app') return;
@@ -1196,12 +1298,12 @@ async function runSearch(reset = true) {
   const d = await res.json();
   if (!same()) return;
   lastSearch = d.rows;
-  const cond = [$('fService').value ? `기능 ${$('fService').value}` : '', Number($('fMin').value) > 0 ? `${fmtMs(Number($('fMin').value))} 이상 걸린 요청` : '', Number($('fMax').value) > 0 ? `${fmtMs(Number($('fMax').value))} 안에 끝난 요청` : '', $('fIp').value.trim() ? `접속 IP ${$('fIp').value.trim()}` : '', $('fInst').value ? `서버 ${$('fInst').value}` : '', $('fStk').checked ? '액티브 스택이 있는 것' : '', $('fErr').checked ? '실패한 요청만' : '', $('fStatus').value ? `응답 코드 ${$('fStatus').value}` : '', $('fMulti').checked ? '여러 서비스를 거친 요청' : '', $('fText').value.trim() ? `주소에 "${$('fText').value.trim()}" 이 든 요청` : ''].filter(Boolean).join(' · ') || '모든 요청';
+  const cond = [$('fService').value ? `기능 ${$('fService').value}` : '', Number($('fMin').value) > 0 ? `${fmtMs(Number($('fMin').value))} 이상 걸린 요청` : '', Number($('fMax').value) > 0 ? `${fmtMs(Number($('fMax').value))} 안에 끝난 요청` : '', $('fIp').value.trim() ? `접속 IP ${$('fIp').value.trim()}` : '', $('fInst').value ? `서버 ${$('fInst').value}` : '', $('fStk').checked ? '액티브 스택이 있는 것' : '', $('fErr').checked ? '실패한 요청만' : '', $('fStatus').value ? `응답 코드 ${$('fStatus').value}` : '', $('fMulti').checked ? '멀티 트랜잭션 (여러 서비스를 거친 요청)' : '', $('fText').value.trim() ? `주소에 "${$('fText').value.trim()}" 이 든 요청` : ''].filter(Boolean).join(' · ') || '모든 요청';
   $('txCount').textContent = '';
   $('txVerdict').innerHTML = d.total
-    ? `<span class="note">${esc(periodText())} 동안 · ${esc(cond)} →</span> <b>${d.total.toLocaleString()}건</b>을 찾았습니다. 가장 오래 걸린 요청은 <b>${fmtMs(d.max)}</b>${d.fails ? `이고, 그중 <b>${d.fails.toLocaleString()}건</b>이 실패했습니다` : '이고, 실패한 요청은 없습니다'}. <span class="note">줄을 누르면 호출 트리(API → 함수 → SQL)가 열립니다.</span>`
+    ? `<span class="note">${esc(periodText())} 동안 · ${esc(cond)} →</span> <b>${d.total.toLocaleString()}건</b>을 찾았습니다. 가장 오래 걸린 요청은 <b>${fmtMs(d.max)}</b>${d.fails ? `이고, 그중 <b>${d.fails.toLocaleString()}건</b>이 실패했습니다` : '이고, 실패한 요청은 없습니다'}. <span class="note">${$('fMulti').checked ? '줄을 누르면 거친 서비스가 그림으로 나옵니다.' : '줄을 누르면 호출 트리(API → 함수 → SQL)가 열립니다.'}</span>`
     : `<span class="note">${esc(periodText())} 동안 · ${esc(cond)} → 찾은 요청이 없습니다</span>`;
-  Object.assign(st, { rows: d.rows, total: d.total, max: d.max, remote: () => runSearch(false), emptyText: '조건에 맞는 요청이 없습니다. 조건을 낮추거나 위쪽 "기간"을 넓혀 보세요.' });
+  Object.assign(st, { rows: d.rows, total: d.total, max: d.max, remote: () => runSearch(false), emptyText: $('txQuick').querySelector('[data-q="multi"][aria-pressed="true"]') ? '다른 서비스까지 이어진 요청이 없습니다. 부르는 쪽과 받는 쪽 애플리케이션에 모두 에이전트를 붙이면 저절로 이어집니다. 이미 붙였다면 위쪽 "기간"을 넓혀 보세요.' : '조건에 맞는 요청이 없습니다. 조건을 낮추거나 위쪽 "기간"을 넓혀 보세요.' });
   drawList('txResult', false);
 }
 $('txForm').addEventListener('submit', (e) => { e.preventDefault(); setQuick(''); runSearch(); });
@@ -1536,7 +1638,7 @@ function drawGameFrames() {
   const X = (t) => box.L + ((t - (now - WINDOW)) / WINDOW) * (w - box.L - box.R);
   const Y = (v) => box.T + (1 - Math.min(v, yMax) / yMax) * (h - box.T - box.B);
   gFrames.geo = { pts, X, Y };
-  drawFrame(g, box, now, yMax, (v) => `${v}ms`);
+  drawFrame(g, box, now, yMax, (v) => `${v}ms`, WINDOW, !calm.matches);
   g.setLineDash([4, 4]);
   g.strokeStyle = C.axis;
   for (const ref of [16.7, 33.3]) {
@@ -1558,6 +1660,7 @@ function drawGameFrames() {
   }
   g.stroke();
 }
+flowExtra.push(flowing(gFrames.cv, drawGameFrames, () => showing('game-dash'), () => WINDOW));
 gFrames.cv.addEventListener('mousemove', (e) => {
   const geo = gFrames.geo;
   if (!geo) return;
@@ -2708,7 +2811,7 @@ window.addEventListener('popstate', () => {
 function go(kind, name, page) {
   const menu = MENUS[kind], wasPage = pageId();
   cur = { kind, name: menu ? name || '' : '', page: menu ? (menu.some(([id]) => id === page) ? page : menu[0][0]) : '' };
-  const hash = '#/' + [cur.kind, cur.name, cur.page].filter(Boolean).map(encodeURIComponent).join('/') + (RANGE && !NO_RANGE.has(pageId()) ? '?' + (FIXED ? `t=${FIXED.from}-${FIXED.to}` : `last=${RANGE / 60000}m`) : ''); // 주소를 그대로 보내면 받은 사람도 같은 때를 본다
+  const hash = kind === 'report' && window.reportView ? window.reportView.hash() : '#/' + [cur.kind, cur.name, cur.page].filter(Boolean).map(encodeURIComponent).join('/') + (RANGE && !NO_RANGE.has(pageId()) ? '?' + (FIXED ? `t=${FIXED.from}-${FIXED.to}` : `last=${RANGE / 60000}m`) : ''); // 주소를 그대로 보내면 받은 사람도 같은 때를 본다
   if (window.quickVisit && menu) window.quickVisit(kind, name);
   if (location.hash !== hash) history[opened ? 'pushState' : 'replaceState'](null, '', hash);
   closeDrawer();
@@ -2731,6 +2834,7 @@ function go(kind, name, page) {
   if (cur.kind === 'web' && typeof loadWeb === 'function') loadWeb(true);
   if (cur.kind === 'mw' && window.loadMw) window.loadMw(true);
   if (id === 'add' && window.openCatalog) window.openCatalog();
+  if (id === 'report' && window.reportView) window.reportView.load();
   renderPage();
   redraw();
   if (wasPage !== id) document.dispatchEvent(new CustomEvent('page', { detail: id })); // 화면에 새로 들어왔을 때 한 번
@@ -2905,6 +3009,7 @@ function pickInitial() {
   if (t && +t[2] > +t[1]) setPeriod({ from: +t[1], to: +t[2] });
   else if (last) setPeriod({ range: last * 60000 });
   else if (MENUS[kind]) setPeriod({ range: 0 });
+  if (kind === 'report' && window.reportView) window.reportView.read(q); // 종류 · 기간 · 대상까지 적힌 주소
   if (['wall', 'events', 'add', 'roadmap', 'alerts', 'users', 'usage', 'audit', 'system', 'agents', 'boards', 'explore', 'report', 'api'].includes(kind)) return go(kind, '');
   if (MENUS[kind] && D.targets.has(`${kind}:${name}`)) return go(kind, name, page);
   go('home', '');

@@ -4,6 +4,7 @@ const { oneLine, cleanOrigins, cleanSteps, dec } = require('./clean');
 const { mergeRules } = require('./rules');
 const { sendWebhook, sendMail } = require('./mailer');
 const { buildMail } = require('./mail-template');
+const { KINDS } = require('./report-kinds');
 
 module.exports = function createAdminRoutes(S) {
   const { project, SCHEME, sha256, setProj, storage, auth, targets, servers, apps, broadcast, publicRules, checkWatches, DASH_URL, alertState, report, sendReport, ops, logs, dbmon, sourcemaps, funnelsOf, geo, rum, setCustomRules, customState, removeTarget, removeUrl, diagQueue, sendJson } = S;
@@ -99,7 +100,8 @@ module.exports = function createAdminRoutes(S) {
       }
       if (url.pathname === '/api/report-send') {
         const to = Number(body.to) || Date.now();
-        const r = await sendReport('보고서', Number(body.from) || to - 86400000, to);
+        const unit = { day: '일간', week: '주간', month: '월간' }[body.unit] ? body.unit : '';
+        const r = await sendReport(({ day: '일간 ', week: '주간 ', month: '월간 ' }[unit] || '') + '보고서', Number(body.from) || to - 86400000, to, { kind: Object.hasOwn(KINDS, String(body.kind)) ? body.kind : 'all', name: String(body.name || '').slice(0, 120), unit });
         return sendJson(res, r.ok ? 200 : 400, r.ok ? {} : { error: r.error });
       }
       if (url.pathname === '/api/control') {

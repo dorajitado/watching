@@ -204,6 +204,19 @@ module.exports = function createIngest(S) {
   const rtInfo = new Map(), rtInsts = (S.rtInsts = new Map()); // 앱 → 실행 환경 (마지막 것) · 앱 → 인스턴스마다
   // 애플리케이션이 도는 프로세스 번호들: 서버의 프로세스 목록에서 "이것이 그 애플리케이션"이라고 이어 준다
   S.appPids = (name) => { const out = new Set(), i = rtInfo.get(name), a = apps.get(name); if (i && i.pid) out.add(i.pid); for (const k of (a && a.insts ? a.insts.keys() : [])) { const m = /:(\d+)(?::\d+)?$/.exec(k); if (m) out.add(Number(m[1])); } return out; };
+  // 그 요청을 처리한 프로세스의 작업 폴더. 함수 위치(src/order.js:12)는 이 폴더를 기준으로 적혀 있어, 붙이면 실제 파일 경로가 된다
+  // 서버 에이전트가 프로세스 목록에 이미 담아 보내는 값이라 애플리케이션 에이전트는 더 하는 일이 없다. 서버 에이전트가 없거나 Windows 면 모른다
+  S.rootOf = (x) => {
+    const m = /^(.+?):(\d+)(?::\d+)?$/.exec(x.inst || '');
+    if (!m) return '';
+    const info = (rtInsts.get(x.agent) || new Map()).get(x.inst), entry = info && info.entry ? String(info.entry).split(/[\\/]/).pop() : '';
+    for (const [name, sv] of servers) {
+      if (name !== m[1] && ((sv.samples.slice(-5).reverse().find((s) => s.info) || {}).info || {}).host !== m[1]) continue;
+      const d = S.procs.def(name, Number(m[2]), x.start);
+      if (d && d.cwd && (!entry || String(d.cmd || '').includes(entry))) return d.cwd;
+    }
+    return '';
+  };
   const diagQueue = new Map(); // 앱 → [{ id, kind, sec, t }]
   function takeDiag(name, msg) {
     const q = diagQueue.get(name), me = msg ? instOf(msg) : '';
