@@ -1352,7 +1352,7 @@
     </section>
     <section class="page" data-page="app-map">
       <div class="panel">
-        <h2 data-help="이 애플리케이션이 누구에게서 요청을 받고, 어느 DB와 외부 서비스를 호출하는지 그린 그림입니다. 상자 안의 숫자는 호출 수와 평균 시간이며, 열에 하나 넘게 실패한 곳은 빨갛게 표시됩니다. 에이전트가 붙은 애플리케이션은 누르면 그쪽 관계도로 넘어갑니다.">호출 관계도 <span class="note" id="topoN">서버맵</span></h2>
+        <h2 data-help="이 애플리케이션이 누구에게서 요청을 받고, 어느 DB와 외부 서비스를 호출하는지 그린 그림입니다. 부른 상대도 에이전트가 붙은 애플리케이션이면 그쪽이 부른 곳까지 이어서 그립니다. 여러 애플리케이션이 같은 DB를 부르면 상자는 하나이고, 부른 쪽마다 숫자를 따로 적습니다. 상자 안의 숫자는 호출 수와 평균 시간이며, 열에 하나 넘게 실패한 곳은 빨갛게 표시됩니다. 에이전트가 붙은 애플리케이션은 누르면 그쪽 관계도로 넘어갑니다.">호출 관계도 <span class="note" id="topoN">서버맵</span></h2>
         <div class="topow"><svg id="topo" viewBox="0 0 760 250" preserveAspectRatio="xMidYMid meet"></svg></div>
         <div class="note" id="topoMore"></div>
       </div>
@@ -1844,6 +1844,7 @@
 <script src="views/app/request-view.js"></script>
 <script src="views/app/tx-view.js"></script>
 <script src="views/app/active-view.js"></script>
+<script src="views/app/map-view.js"></script>
 <script src="views/app/stats-view.js"></script>
 <script src="views/app/control-view.js"></script>
 <script src="views/admin/add-view.js"></script>
