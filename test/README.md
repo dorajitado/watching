@@ -2,7 +2,7 @@
 
 이 브랜치는 운영 코드(`main`)에 자동 테스트와 데모 앱을 더한 것입니다. 운영 코드는 여기서 고치지 않습니다.
 
-- **새 테스트**: 이 브랜치의 `test/<갈래>/이름.test.js` 에 넣습니다. 갈래는 `agent` · `java` · `python` · `collector` · `monitor` · `alert` · `ha` · `web` 이고, 넣으면 `npm test` 가 저절로 찾습니다. 시험용 앱과 자료는 `test/fixtures/` 에 둡니다.
+- **새 테스트**: 이 브랜치의 `test/<갈래>/이름.test.js` 에 넣습니다. 갈래는 `agent` · `java` · `python` · `ai` · `collector` · `monitor` · `alert` · `ha` · `web` 이고, 넣으면 `npm test` 가 저절로 찾습니다. 시험용 앱과 자료는 `test/fixtures/` 에 둡니다.
 - **main 을 고칠 때**: 고친 작업 브랜치를 이 브랜치에서 만든 임시 브랜치에 합쳐 `npm test` 를 돌립니다. main 에 들어간 뒤에는 `git merge origin/main` 으로 이 브랜치도 맞춥니다.
 - 이 브랜치를 main 에 합치지 않습니다.
 
@@ -25,6 +25,7 @@ npm run test:docker # 도커 안에서 전체. 실제 Redis · Kafka · Tomcat �
 
 | 파일 | 확인하는 것 |
 |---|---|
+| `ai/ai.test.js` | AI 조사: 가짜 LLM(`ai/llm.js`)으로 GPT · 제미나이 · 클로드 · Ollama · OpenAI 호환 방식의 여러 단계 조사, 권한, 가리기(SQL 의 값 포함), 다른 나라 말 고치기, 배포 먼저 보기, Oracle · SQL Server 읽기, 한도, 키 숨기기 |
 | `collector/unit.test.js` | 밖에서 온 값 다듬기, 알림 기준의 틀 |
 | `collector/collector-security.test.js` | 스크립트 끼워 넣기, 잘못된 이름 · 묶음, 로그인 없는 접근, 다른 사이트의 요청 |
 | `collector/collector-access.test.js` | 계정별 권한, 프로젝트 분리, API 키, 대상 지우기 |
