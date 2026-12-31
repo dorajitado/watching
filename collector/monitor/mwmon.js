@@ -70,7 +70,7 @@ module.exports = function createMwmon(S) {
   async function getText(url) {
     try {
       const r = await fetch(url, { redirect: 'follow', signal: AbortSignal.timeout(TIMEOUT), headers: { accept: 'text/plain;version=0.0.4, text/plain;q=0.9, */*;q=0.1' } });
-      if (!r.ok) { r.body && r.body.cancel().catch(() => {}); return { error: r.status === 401 || r.status === 403 ? `접근이 막혀 있습니다 (HTTP ${r.status}). 수집 서버의 IP 를 허용했는지 확인하세요` : r.status === 404 ? '그 주소에 페이지가 없습니다 (HTTP 404). 경로를 확인하세요' : `HTTP ${r.status} 로 답했습니다` }; }
+      if (!r.ok) { r.body && r.body.cancel().catch(() => {}); return { error: r.status === 401 || r.status === 403 ? `접근이 막혀 있습니다 (HTTP ${r.status}). 수집 서버의 IP 를 허용했는지 확인하세요. 어떤 IP 로 접속했는지는 그 서버의 접속 로그에 찍혀 있습니다` : r.status === 404 ? '그 주소에 페이지가 없습니다 (HTTP 404). 경로를 확인하세요' : `HTTP ${r.status} 로 답했습니다` }; }
       const parts = [];
       let bytes = 0;
       for await (const c of r.body || []) { bytes += c.length; if (bytes > MAX_BYTES) return { error: '응답이 너무 큽니다 (20MB 넘음)' }; parts.push(c); }
