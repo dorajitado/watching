@@ -6,11 +6,17 @@
 //   - 실행 중인 세션이 무엇을 기다리는지 (대기 이벤트), 복제 상태와 지연 (5초마다)
 //   - 테이블 · 인덱스 통계 (큰 테이블, 전체를 훑는 테이블, 안 쓰는 인덱스)와 문장 통계 (1초보다 짧은 쿼리까지) — 60초마다
 //
-// 지원: PostgreSQL (pg 드라이버), MySQL · MariaDB (mysql2 드라이버). 드라이버는 이 파일을 실행하는 곳에 설치돼 있어야 한다.
+// 지원: PostgreSQL (pg 드라이버), MySQL · MariaDB (mysql2), Oracle 12.1 이상 (oracledb), SQL Server 2014 이상 (tedious). 드라이버는 이 파일을 실행하는 곳에 설치돼 있어야 한다.
+// 새 DB 를 더하는 자리는 아래의 ENGINES 다.
+//
+// DB 에 주는 부담: DB 마다 접속은 하나, 조회는 하나씩 차례로 하고 모두 시간 제한이 있다. 1초마다는 세션만 가볍게 본다.
+//   Oracle · SQL Server 의 무거울 수 있는 조회(테이블 크기 · 문장 통계)는 오래 걸리면 그 200배를 쉰다. 문장의 글은 한 번만 읽어 기억해 둔다.
 //
 // 설정 (환경 변수 또는 watching.conf)
 //   WATCHING_DBS   이름=접속주소 를 쉼표로 나열.  예: shop-db=postgres://monitor:비밀번호@db:5432/shop,points-db=mysql://monitor:비밀번호@mysql:3306/points
 //                  MySQL 8 은 TLS 접속을 권한다: 주소 끝에 ?ssl={"rejectUnauthorized":true} (사설 인증서면 false). TLS 없이 "RSA public key" 에러가 나면 화면에 방법이 나온다.
+//                  Oracle      oracle://계정:비밀번호@주소:1521/서비스이름      (서비스 이름 대신 SID 면 끝에 ?sid=ORCL). PDB 는 그 PDB 의 서비스를, RAC 는 인스턴스마다 하나씩 적는다
+//                  SQL Server  mssql://계정:비밀번호@주소:1433/DB이름?trustServerCertificate=true      (DB 이름을 비우면 모든 DB. 이름 있는 인스턴스는 ?instanceName=SQLEXPRESS)
 //   WATCHING_URL / WATCHING_KEY   수집 서버 주소와 프로젝트 키
 //   WATCHING_CA                   수집 서버가 자체 서명 인증서(HTTPS)를 쓸 때, 그 인증서 파일(PEM) 경로. watching.conf 의 "ca" 도 된다
 //   WATCHING_DB_SLOW_MS   이 시간 넘게 도는 쿼리를 느린 쿼리로 기록 (기본 1000)
@@ -23,7 +29,9 @@
 //               GRANT REFERENCES ON *.* TO 계정;                    -- 테이블의 이름과 크기 (내용은 읽지 못한다)
 //               GRANT SELECT ON mysql.innodb_index_stats TO 계정;   -- (선택) 안 쓰는 인덱스의 크기
 //               GRANT SELECT ON performance_schema.* TO 계정;       -- 락 관계(누가 누구를 막는지, 테이블 구조 변경 포함) · 테이블/인덱스 사용 통계 · 문장 통계
-// 쿼리 취소 · 세션 끊기를 쓰려면 PostgreSQL pg_signal_backend 역할(슈퍼유저의 세션은 슈퍼유저만 가능), MySQL CONNECTION_ADMIN(또는 SUPER) 권한이 더 필요하다.
+//   Oracle      GRANT CREATE SESSION, SELECT_CATALOG_ROLE TO 계정;    -- DB 의 상태를 보는 뷰 (테이블의 내용은 읽지 못한다)
+//   SQL Server  GRANT VIEW SERVER STATE, VIEW ANY DEFINITION, CONNECT ANY DATABASE TO 계정;
+// 쿼리 취소 · 세션 끊기를 쓰려면 PostgreSQL pg_signal_backend 역할(슈퍼유저의 세션은 슈퍼유저만 가능), MySQL CONNECTION_ADMIN(또는 SUPER), Oracle ALTER SYSTEM, SQL Server ALTER ANY CONNECTION 권한이 더 필요하다.
 const fs = require('node:fs');
 const path = require('node:path');
 const AGENT_V = (() => { try { return require('node:crypto').createHash('sha1').update(require('node:fs').readFileSync(__filename, 'utf8').replace(/\r\n/g, '\n')).digest('hex').slice(0, 7); } catch { return ''; } })(); // 에이전트의 버전 (파일의 지문)
@@ -96,7 +104,7 @@ const num = (v) => Number(v) || 0;
 const OWN_PG = /\bpg_stat_|\bpg_is_in_recovery\b|\bpg_database_size\b|\bpg_extension\b|\bpg_blocking_pids\b|\bpg_roles\b|\bpg_settings\b|\bpg_locks\b|^(BEGIN|COMMIT|ROLLBACK)$|\bset statement_timeout\b/i;
 const OWN_MY = /information_schema|performance_schema|`sys` ?\.|^SHOW (GLOBAL )?(STATUS|VARIABLES|REPLICA STATUS|SLAVE STATUS)|@@`?max_connections/i;
 const Q_TIMEOUT = 8000; // DB 가 응답 없이 멈춰도 에이전트가 같이 멈추지 않게, 모든 쿼리에 시간 제한을 둔다
-const denied = (e) => /denied|permission|privilege/i.test(`${e && e.code} ${e && e.message}`);
+const denied = (e) => /denied|permission|privilege|ORA-00942|ORA-01031|ORA-04043/i.test(`${e && e.code} ${e && e.message}`);
 // 권한이 없어 실패한 조회는 매초 다시 두드리지 않고 1분 뒤에 다시 해 본다
 function gate() {
   const until = new Map();
@@ -551,18 +559,558 @@ function mysql(db) {
   };
 }
 
+// ---------- Oracle · SQL Server 가 같이 쓰는 것 ----------
+// 이 에이전트가 던진 조회라는 표시. 문장 통계에서 자기 자신을 뺄 때 쓴다 (문장 앞의 주석은 DB 가 떼어 내기도 해서 첫 낱말 뒤에 넣는다)
+const TAG = '/*watching*/';
+const tagged = (sql) => sql.replace(/^\s*(SELECT|WITH)\b/i, `$1 ${TAG}`);
+// 값만 다른 같은 문장을 하나로: 글자 · 숫자 값을 ? 로 (N'..' 은 SQL Server 의 유니코드 글자, q'[..]' 는 Oracle 의 다른 따옴표)
+const shape = (sql) => cut(sql, 6000).replace(/\bN?Q'(?:\[.*?\]|\{.*?\}|\(.*?\)|<.*?>|([^\s[{(<]).*?\1)'/gi, '?').replace(/(?:\bN)?'(?:[^']|'')*'/gi, '?').replace(/\b0x[0-9a-f]+\b|(?<![\w:@$#])\d+(?:\.\d+)?(?:e[+-]?\d+)?\b/gi, '?').replace(/\(\s*\?(\s*,\s*\?)+\s*\)/g, '(?)');
+const lru = (max) => { const m = new Map(); return { get: (k) => m.get(k), has: (k) => m.has(k), set: (k, v) => { m.delete(k); m.set(k, v); if (m.size > max) m.delete(m.keys().next().value); } }; };
+// 테이블이 많은 DB 에서 무거워질 수 있는 조회: 정한 간격보다 자주 하지 않고, 오래 걸렸으면 그 200배를 쉰다 (DB 가 쓰는 시간이 0.5% 를 넘지 않게). 그 사이에는 앞의 결과를 쓴다
+function spaced() {
+  const kept = new Map();
+  const run = async (key, every, fn, fallback) => {
+    const k = kept.get(key) || { v: fallback, got: false, next: 0, err: null };
+    if (Date.now() >= k.next) {
+      const t = Date.now();
+      try { k.v = await fn(); k.got = true; k.at = t; k.err = null; } catch (e) { if (e && e.lost) throw e; k.err = e; }
+      k.next = Date.now() + Math.max(k.err && !k.err.timeout ? 60000 : every, (Date.now() - t) * 200);
+      kept.set(key, k);
+    }
+    if (k.err && !k.got) throw k.err; // 한 번도 읽지 못했으면 "없다"가 아니라 "못 읽었다"로 알린다
+    return k.v;
+  };
+  run.at = (key) => (kept.get(key) || {}).at || null; // 지금 쓰는 값을 언제 읽었나
+  return run;
+}
+// 앞의 값과 견주어 1초에 얼마나 늘었는지
+function rates() {
+  let prev = null;
+  return (cur) => {
+    const old = prev, now = Date.now();
+    prev = { t: now, cur };
+    const dt = old ? Math.max(0.5, (now - old.t) / 1000) : 0;
+    const diff = (k) => (old && cur[k] != null && old.cur[k] != null ? Math.max(0, cur[k] - old.cur[k]) : null);
+    return { diff, rate: (k) => { const d = diff(k); return d == null ? null : d / dt; } };
+  };
+}
+// 문장 통계: 앞에 보낸 것과의 차이를 붙인다
+function deltas() {
+  let prev = null;
+  return (rows) => {
+    const now = Date.now(), map = new Map(), sec = prev ? Math.round((now - prev.t) / 1000) : 0;
+    const list = rows.map((r) => { const o = prev && prev.map.get(r.id); map.set(r.id, { calls: r.calls, ms: r.totalMs }); return { ...r, dCalls: o ? Math.max(0, r.calls - o.calls) : null, dMs: o ? Math.max(0, r.totalMs - o.ms) : null }; });
+    prev = { t: now, map };
+    return { list, sec };
+  };
+}
+// 문장의 글: 한 번 읽은 것은 기억하고, 보관함에 없던 것은 1분 동안 다시 묻지 않는다
+function textCache() {
+  const got = lru(1000), none = lru(1000);
+  return { get: (k) => got.get(k), set: (k, v) => got.set(k, v), miss: (k) => { if (!got.has(k)) none.set(k, Date.now()); }, need: (k) => !!k && !got.has(k) && !(Date.now() - none.get(k) < 60000) };
+}
+const slots = (n, f) => Array.from({ length: n }, (_, i) => f(i)).join(', ');
+const GONE = '그 세션은 이미 끝났습니다.';
+const NO_PLAN = 'DB 가 이 문장의 실행 계획을 더 이상 갖고 있지 않습니다. 그 문장이 다시 실행된 뒤에 눌러 주세요.';
+
+// ---------- Oracle (12.1 이상) ----------
+// 접속한 서비스가 가리키는 DB(PDB) 하나, 인스턴스 하나를 본다. RAC 는 인스턴스마다 하나씩 적는다.
+// Diagnostics Pack 라이선스가 있어야 볼 수 있는 것(V$ACTIVE_SESSION_HISTORY · DBA_HIST_*)은 조회하지 않는다.
+const ORA_PARAMS = ['processes', 'sessions', 'sga_target', 'sga_max_size', 'pga_aggregate_target', 'pga_aggregate_limit', 'memory_target', 'memory_max_target', 'db_cache_size', 'shared_pool_size', 'log_buffer', 'db_block_size', 'open_cursors', 'session_cached_cursors', 'cursor_sharing', 'optimizer_mode', 'optimizer_features_enable', 'optimizer_adaptive_plans', 'optimizer_index_cost_adj', 'parallel_max_servers', 'parallel_degree_policy', 'undo_retention', 'undo_management', 'fast_start_mttr_target', 'statistics_level', 'control_management_pack_access', 'compatible', 'recyclebin', 'audit_trail', 'result_cache_mode', 'db_file_multiblock_read_count', 'filesystemio_options', 'disk_asynch_io', 'cpu_count', 'resource_manager_plan', 'commit_logging', 'commit_wait', 'ddl_lock_timeout', 'deferred_segment_creation', 'job_queue_processes', 'inmemory_size'];
+const ORA_BYTES = new Set(['sga_target', 'sga_max_size', 'pga_aggregate_target', 'pga_aggregate_limit', 'memory_target', 'memory_max_target', 'db_cache_size', 'shared_pool_size', 'log_buffer', 'db_block_size', 'inmemory_size']);
+const ORA_MODE = { 2: 'SS', 3: 'SX', 4: 'S', 5: 'SSX', 6: 'X' };
+const ORA_STAT = { 'user commits': 'commit', 'user rollbacks': 'rollback', 'execute count': 'execs', 'parse count (hard)': 'hardParse', 'physical reads cache': 'disk', 'consistent gets from cache': 'cr', 'db block gets from cache': 'cu', 'redo size': 'redo', 'enqueue deadlocks': 'dead', 'physical writes direct temporary tablespace': 'temp', 'table scan rows gotten': 'scanRows', 'table fetch by rowid': 'idRows', 'physical read total bytes': 'readBytes' };
+function oracle(db) {
+  const ora = require('oracledb');
+  const u = new URL(db.url);
+  const sid = u.searchParams.get('sid'), plain = (v) => decodeURIComponent(v).replace(/[()=\s]/g, '');
+  const connectString = `(DESCRIPTION=(ADDRESS=(PROTOCOL=TCP)(HOST=${plain(u.hostname).replace(/^\[|\]$/g, '')})(PORT=${u.port || 1521}))(CONNECT_DATA=${sid ? `(SID=${plain(sid)})` : `(SERVICE_NAME=${plain(u.pathname.slice(1))})`}))`;
+  const limits = new Set(), soft = gate(), slow = spaced(), rate = rates(), delta = deltas();
+  const texts = textCache(), refs = lru(1000), objects = lru(500), users = lru(1000);
+  let c = null, info = null;
+  const connect = async () => {
+    if (c) return c;
+    const n = await ora.getConnection({ user: decodeURIComponent(u.username), password: decodeURIComponent(u.password), connectString, transportConnectTimeout: 5, connectTimeout: 5, stmtCacheSize: 50 });
+    n.callTimeout = Q_TIMEOUT; n.module = 'watching-db-agent';
+    c = n; info = null;
+    return c;
+  };
+  const drop = (n) => { if (c === n) c = null; n.close({ drop: true }).catch(() => {}); };
+  // heavy: 시간 제한에 걸려도 접속이 끊긴 것으로 보지 않는다
+  const q = async (sql, binds = [], heavy) => {
+    const n = await connect();
+    try {
+      const r = await n.execute(tagged(sql), binds, { outFormat: ora.OUT_FORMAT_ARRAY, fetchArraySize: 500, prefetchRows: 100 });
+      const names = (r.metaData || []).map((m) => m.name.toLowerCase());
+      return (r.rows || []).map((row) => Object.fromEntries(names.map((k, i) => [k, row[i]])));
+    } catch (e) {
+      e.timeout = /NJS-123|DPI-1067|ORA-01013|ORA-03156/.test(e.message);
+      if ((e.timeout && !heavy) || /NJS-(003|018|500|501|503|510|521)\b|DPI-1010|DPI-1080|ORA-(00028|01012|01089|01092|02396|03113|03114|03135|12\d{3})\b/.test(e.message)) { drop(n); e.lost = true; }
+      throw e;
+    }
+  };
+  // 이름이 여럿인 조회는 자리 수를 고정한다: 개수만큼 다른 문장이 생겨 DB 의 문장 보관함(shared pool)을 어지르지 않게
+  const byIds = async (ids, make) => { const out = []; for (let i = 0; i < ids.length; i += 50) { const part = ids.slice(i, i + 50); out.push(...await q(make(slots(50, (k) => `:${k + 1}`)), Array.from({ length: 50 }, (_, k) => part[k] ?? null))); } return out; };
+  const USERS = "SELECT username FROM dba_users WHERE oracle_maintained = 'N'";
+  async function about() {
+    if (info) return info;
+    const n = await connect();
+    const [me] = await q("SELECT SYS_CONTEXT('USERENV','CON_NAME') AS con, SYS_CONTEXT('USERENV','DB_NAME') AS db, SYS_CONTEXT('USERENV','INSTANCE') AS inst FROM dual");
+    const lim = await soft('limit', () => q("SELECT name, value FROM v$parameter WHERE name IN ('sessions', 'processes')"), []);
+    info = { version: `Oracle ${n.oracleServerVersionString || ''}`.trim(), dbname: me.con && me.con !== 'CDB$ROOT' ? me.con : me.db, inst: num(me.inst), max: lim.length ? Math.min(...lim.map((x) => num(x.value)).filter(Boolean)) : null };
+    return info;
+  }
+  return {
+    engine: 'oracle',
+    async collect(light) {
+      if (light) return { sessions: await this.sessions(true) };
+      const me = await about();
+      if (me.max == null) info = null; // 권한을 나중에 주면 다시 읽는다
+      const sessions = await this.sessions();
+      const st = Object.fromEntries((await soft('sysstat', () => q(`SELECT name, value FROM v$sysstat WHERE name IN (${slots(Object.keys(ORA_STAT).length, (i) => `:${i + 1}`)})`, Object.keys(ORA_STAT)), [])).map((r) => [ORA_STAT[r.name], num(r.value)]));
+      const [n] = await soft('count', () => q('SELECT COUNT(*) AS n FROM v$session'), [{ n: null }]);
+      const mem = await soft('mem', () => q("SELECT 'sga' AS k, SUM(bytes) AS v FROM v$sgastat UNION ALL SELECT 'pga', value FROM v$pgastat WHERE name = 'total PGA allocated'"), []);
+      const r = rate(st), logical = (r.diff('cr') || 0) + (r.diff('cu') || 0);
+      const spaces = await this.spaces().catch((e) => { if (e.lost) throw e; return []; });
+      const m = {
+        conn: n.n, maxConn: me.max, size: spaces.length ? spaces.filter((x) => x.kind === 'data').reduce((a, x) => a + x.used, 0) : null,
+        tps: r.rate('commit') == null ? null : r.rate('commit') + r.rate('rollback'), rollback: r.rate('rollback'), hit: logical > 0 ? Math.max(0, 1 - r.diff('disk') / logical) * 100 : null,
+        rowsRead: r.rate('scanRows') == null ? null : r.rate('scanRows') + (r.rate('idRows') || 0), deadlocks: r.diff('dead'), tempBytes: r.rate('temp'),
+      };
+      const x = { execs: r.rate('execs'), hardParse: r.rate('hardParse'), redo: r.rate('redo'), readBytes: r.rate('readBytes'), ...Object.fromEntries(mem.map((k) => [k.k, num(k.v)])) };
+      return { version: me.version, dbname: me.dbname, m, x, sessions, repl: await this.repl(), limits: [...limits] };
+    },
+    async sessions(light) {
+      const { inst } = await about();
+      let rows;
+      try {
+        // 가볍게 볼 때는 일하는 세션만 본다
+        rows = await q(`SELECT * FROM (SELECT s.sid, s.username, s.program, s.module, s.machine, s.port, s.status, s.state, s.event, s.wait_class, s.p1, s.p2, s.blocking_session AS bs, s.blocking_instance AS bi, s.blocking_session_status AS bst,
+          s.last_call_et AS call_s, (SYSDATE - s.sql_exec_start) * 86400 AS exec_s, (SYSDATE - s.logon_time) * 86400 AS since_s, NVL(s.sql_id, s.prev_sql_id) AS sql_id, s.row_wait_obj# AS obj, s.schemaname${light ? '' : ', s.taddr, (SYSDATE - t.start_date) * 86400 AS tx_s'}
+          FROM v$session s ${light ? '' : 'LEFT JOIN v$transaction t ON t.addr = s.taddr '}WHERE s.type = 'USER' AND s.username IS NOT NULL AND s.sid <> SYS_CONTEXT('USERENV', 'SID')${light ? " AND s.status = 'ACTIVE'" : ''}
+          ORDER BY ${light ? '' : "CASE WHEN s.status = 'ACTIVE' THEN 0 WHEN s.taddr IS NOT NULL THEN 1 ELSE 2 END, "}s.last_call_et DESC) WHERE ROWNUM <= 500`);
+        limits.delete('process');
+      } catch (e) {
+        if (e.lost || !denied(e)) throw e;
+        limits.add('process'); // 계정에 권한이 없다: 접속은 되므로 접속 불가로 알리지 않는다
+        return [];
+      }
+      const need = [...new Set(rows.map((s) => s.sql_id).filter(texts.need))];
+      for (const r of await soft('text', () => byIds(need, (b) => `SELECT sql_id, DBMS_LOB.SUBSTR(sql_fulltext, 1000, 1) AS txt FROM v$sqlstats WHERE sql_id IN (${b})`), [])) { const t = cut(r.txt, 1500); texts.set(r.sql_id, t); refs.set(t, r.sql_id); }
+      need.forEach(texts.miss);
+      const LOCK = /^enq: |^library cache (lock|pin)|^row cache lock/;
+      const isLock = (s) => s.status === 'ACTIVE' && s.state === 'WAITING' && LOCK.test(s.event || '') && (s.bst === 'VALID' || /^enq: T[XM] /.test(s.event));
+      const target = (s) => (/^enq: TM /.test(s.event) ? num(s.p2) : num(s.obj));
+      const objs = [...new Set(rows.filter(isLock).map(target).filter((id) => id > 0 && !objects.has(id)))];
+      if (objs.length) for (const o of await soft('obj', () => byIds(objs, (b) => `SELECT object_id AS id, owner, object_name AS name FROM dba_objects WHERE object_id IN (${b})`), [])) objects.set(num(o.id), `${o.owner}.${o.name}`);
+      const now = Date.now();
+      return rows.map((s) => {
+        const lock = isLock(s), ddl = /^library cache|^row cache/.test(s.event || '');
+        // 메시지를 기다리며 쉬는 작업은 일하는 것으로 세지 않는다. DBMS_SESSION.SLEEP 은 문장이 도는 중이다
+        const busy = s.status === 'ACTIVE' && !(s.state === 'WAITING' && s.wait_class === 'Idle' && !/^PL\/SQL lock timer/.test(s.event));
+        // 문장을 시작한 시각을 쓴다. 다만 결과를 조금씩 받아 가는 문장은 시작한 지 오래라 "지금 부른 지"보다 훨씬 크다
+        const run = s.exec_s != null && num(s.exec_s) <= num(s.call_s) + 4 ? num(s.exec_s) : num(s.call_s);
+        return {
+          id: num(s.sid), user: s.username || '', app: cut(s.module || s.program, 80), client: cut(s.machine, 80), port: num(s.port), db: cut(s.schemaname, 80),
+          state: lock ? 'lock' : busy ? 'active' : s.taddr ? 'idle-tx' : 'idle', wait: busy && s.state === 'WAITING' ? cut(`${s.wait_class}: ${s.event}`, 100) : '',
+          runMs: busy ? Math.max(0, Math.round(run * 1000)) : 0, started: busy ? now - Math.round(run * 1000) : 0, xactMs: s.tx_s == null ? 0 : Math.max(0, Math.round(num(s.tx_s) * 1000)),
+          since: now - Math.round(num(s.since_s) * 1000), idleMs: busy ? 0 : num(s.call_s) * 1000, sql: texts.get(s.sql_id) || '',
+          // 다른 인스턴스(RAC)의 세션이 막고 있으면 이 목록에 없는 번호로 남긴다
+          blockedBy: lock && s.bst === 'VALID' ? [num(s.bi) && num(s.bi) !== inst ? num(s.bi) * 1000000 + num(s.bs) : num(s.bs)].filter((b) => b !== num(s.sid)) : [],
+          lock: lock ? { kind: ddl ? 'ddl' : /^enq: TX - row/.test(s.event) ? 'row' : /^enq: TM/.test(s.event) ? 'table' : 'object', mode: ddl ? '' : ORA_MODE[num(s.p1) & 0xffff] || '', held: '', obj: objects.get(target(s)) || '', index: '' } : undefined,
+        };
+      });
+    },
+    // 복제 (Data Guard)
+    async repl() {
+      try {
+        const [d] = await soft('dbrole', () => q('SELECT database_role AS role FROM v$database'), []);
+        if (!d) return { role: 'unknown', denied: true, error: '' };
+        if (/STANDBY/.test(d.role)) {
+          const lags = await q("SELECT name, EXTRACT(DAY FROM TO_DSINTERVAL(value)) * 86400 + EXTRACT(HOUR FROM TO_DSINTERVAL(value)) * 3600 + EXTRACT(MINUTE FROM TO_DSINTERVAL(value)) * 60 + EXTRACT(SECOND FROM TO_DSINTERVAL(value)) AS sec FROM v$dataguard_stats WHERE name IN ('apply lag', 'transport lag')");
+          const lag = lags.find((l) => l.name === 'apply lag');
+          const [p] = await soft('mrp', () => q("SELECT COUNT(*) AS n FROM v$managed_standby WHERE process LIKE 'MRP%'"), [{ n: 1 }]);
+          return { role: 'replica', lagSec: lag && lag.sec != null ? num(lag.sec) : null, source: '', stopped: num(p.n) === 0, replicas: [] };
+        }
+        const reps = await soft('dest', () => q("SELECT a.destination, a.db_unique_name AS name, a.status, a.error, a.transmit_mode FROM v$archive_dest a WHERE a.target = 'STANDBY' AND a.status <> 'INACTIVE'"), []);
+        return { role: reps.length ? 'primary' : 'none', replicas: reps.slice(0, 20).map((x) => ({ name: cut(x.name, 60), client: cut(x.destination, 60), state: x.status === 'VALID' ? 'streaming' : cut(x.status, 20), sync: /SYNC/.test(x.transmit_mode) && !/ASYNC/.test(x.transmit_mode) ? 'sync' : 'async', lagSec: null, lagBytes: null })) };
+      } catch (e) { if (e.lost) throw e; return { role: 'unknown', denied: denied(e), error: cut(e.message, 200) }; }
+    },
+    // 테이블스페이스 (1분마다)
+    spaces() {
+      return slow('spaces', 60000, async () => (await q('SELECT u.tablespace_name AS name, t.contents AS kind, u.used_space * t.block_size AS used, u.tablespace_size * t.block_size AS max, (SELECT SUM(f.bytes) FROM dba_data_files f WHERE f.tablespace_name = u.tablespace_name) AS size_now FROM dba_tablespace_usage_metrics u JOIN dba_tablespaces t ON t.tablespace_name = u.tablespace_name', [], true))
+        .map((s) => ({ name: s.name, kind: { TEMPORARY: 'temp', UNDO: 'undo' }[s.kind] || 'data', used: num(s.used), size: s.size_now == null ? null : num(s.size_now), max: num(s.max) })).sort((a, b) => b.used / b.max - a.used / a.max), []);
+    },
+    async stats() {
+      const out = { tables: [], unused: [], stmts: [], stmtState: 'denied', notes: [] };
+      const tryIt = async (note, fn) => { try { return await fn(); } catch (e) { if (e.lost) throw e; out.notes.push(note); return []; } };
+      const [up] = await soft('up', () => q('SELECT (SYSDATE - startup_time) * 86400 AS s FROM v$instance'), []);
+      out.since = up ? Date.now() - num(up.s) * 1000 : 0;
+      out.params = await soft('params', async () => (await q(`SELECT name, display_value AS v, value, isdefault FROM v$parameter WHERE name IN (${slots(ORA_PARAMS.length, (i) => `:${i + 1}`)})`, ORA_PARAMS)).map((p) => ({ name: p.name, value: ORA_BYTES.has(p.name) ? size(num(p.value)) : cut(p.v, 200), set: p.isdefault === 'FALSE', wait: false })), []);
+      out.spaces = await tryIt('spaces', () => this.spaces());
+      // 크기는 세그먼트(디스크에서 차지한 자리)를 더해야 알 수 있어, 테이블이 많으면 무겁다 → 10분마다
+      out.tables = await tryIt('tables', () => slow('tables', 600000, async () => {
+        const rows = await q(`SELECT x.*, t.num_rows, (SYSDATE - t.last_analyzed) * 86400 AS ana FROM (SELECT * FROM (SELECT owner, tbl, SUM(bytes) AS total, SUM(ix) AS idx FROM (
+            SELECT s.owner, s.segment_name AS tbl, s.bytes, 0 AS ix FROM dba_segments s WHERE s.segment_type LIKE 'TABLE%' AND s.owner IN (${USERS})
+            UNION ALL SELECT i.table_owner, i.table_name, s.bytes, s.bytes FROM dba_segments s JOIN dba_indexes i ON i.owner = s.owner AND i.index_name = s.segment_name WHERE s.segment_type LIKE 'INDEX%' AND s.owner IN (${USERS})
+            UNION ALL SELECT l.owner, l.table_name, s.bytes, 0 FROM dba_segments s JOIN dba_lobs l ON l.owner = s.owner AND l.segment_name = s.segment_name WHERE s.segment_type LIKE 'LOB%' AND s.owner IN (${USERS})
+          ) WHERE tbl NOT LIKE 'BIN$%' GROUP BY owner, tbl ORDER BY 3 DESC) WHERE ROWNUM <= 100) x LEFT JOIN dba_tables t ON t.owner = x.owner AND t.table_name = x.tbl`, [], true);
+        // 어떻게 읽었나: 보관함에 남아 있는 문장들의 실행 계획과 실행 횟수로 센다
+        const reads = new Map();
+        for (const r of await soft('reads', () => q(`SELECT NVL(i.table_owner, p.object_owner) AS owner, NVL(i.table_name, p.object_name) AS name, SUM(DECODE(p.operation, 'TABLE ACCESS', s.executions, 0)) AS seq, SUM(DECODE(p.operation, 'INDEX', s.executions, 0)) AS idx
+          FROM v$sql_plan p JOIN v$sql s ON s.sql_id = p.sql_id AND s.child_number = p.child_number LEFT JOIN dba_indexes i ON p.operation = 'INDEX' AND i.owner = p.object_owner AND i.index_name = p.object_name
+          WHERE (p.operation = 'INDEX' OR (p.operation = 'TABLE ACCESS' AND p.options LIKE '%FULL%')) AND p.object_owner IN (${USERS}) GROUP BY NVL(i.table_owner, p.object_owner), NVL(i.table_name, p.object_name)`, [], true), null) || []) reads.set(`${r.owner}.${r.name}`, r);
+        const read = (t, k) => num((reads.get(`${t.owner}.${t.tbl}`) || {})[k]);
+        const now = Date.now();
+        return rows.map((t) => ({ name: `${t.owner}.${t.tbl}`, rows: t.num_rows == null ? null : num(t.num_rows), // 통계를 낸 적이 없으면 0 이 아니라 모르는 것이다 (세어 보면 DB 에 짐이 된다)
+           size: num(t.total), idxSize: num(t.idx), seqScan: read(t, 'seq'), seqRows: null, idxScan: read(t, 'idx'), idxRows: null, dead: null, ana: t.ana == null ? null : now - num(t.ana) * 1000 })).sort((a, b) => b.size - a.size);
+      }, []));
+      out.tablesAt = slow.at('tables');
+      // 쓰이지 않은 인덱스 (12.2 이상). 만든 지 하루가 안 된 것은 아직 판단하지 않는다
+      out.unused = await tryIt('usage', () => slow('unused', 600000, async () => {
+        const used = new Set((await q('SELECT owner, name FROM dba_index_usage WHERE total_access_count > 0', [], true)).map((x) => `${x.owner}.${x.name}`));
+        const list = (await q(`SELECT i.owner, i.table_owner, i.table_name AS tbl, i.index_name AS name FROM dba_indexes i WHERE i.owner IN (${USERS}) AND i.uniqueness = 'NONUNIQUE' AND i.index_type NOT LIKE 'LOB%'`, [], true)).filter((x) => !used.has(`${x.owner}.${x.name}`));
+        const info = new Map(list.length ? (await q(`SELECT o.owner, o.object_name AS name, SYSDATE - o.created AS days FROM dba_objects o WHERE o.object_type = 'INDEX' AND o.owner IN (${USERS})`, [], true)).map((o) => [`${o.owner}.${o.name}`, num(o.days)]) : []);
+        const bytes = new Map(list.length ? (await q(`SELECT owner, segment_name AS name, SUM(bytes) AS n FROM dba_segments WHERE segment_type LIKE 'INDEX%' AND owner IN (${USERS}) GROUP BY owner, segment_name`, [], true)).map((o) => [`${o.owner}.${o.name}`, num(o.n)]) : []);
+        return list.filter((x) => info.get(`${x.owner}.${x.name}`) >= 1).map((x) => ({ table: `${x.table_owner}.${x.tbl}`, name: x.name, size: bytes.get(`${x.owner}.${x.name}`) ?? null })).sort((a, b) => (b.size || 0) - (a.size || 0)).slice(0, 50);
+      }, []));
+      try {
+        const own = new Set((await slow('system', 3600000, () => q("SELECT username FROM dba_users WHERE oracle_maintained = 'Y'"), [])).map((x) => x.username));
+        out.stmts = await slow('stmts', 55000, async () => {
+          // 값만 다른 문장은 DB 가 같은 서명(force_matching_signature)을 준다
+          const rows = await q(`SELECT * FROM (SELECT DECODE(force_matching_signature, 0, sql_id, TO_CHAR(force_matching_signature)) AS id, MAX(sql_id) KEEP (DENSE_RANK LAST ORDER BY last_active_time, sql_id) AS sql_id, SUM(executions) AS calls, SUM(elapsed_time) / 1000 AS ms,
+            SUM(rows_processed) AS n_rows, SUM(disk_reads) AS disk, SUM(buffer_gets) AS gets, SUM(concurrency_wait_time + application_wait_time) / 1000 AS lock_ms, SUM(direct_writes) AS tmp, (SYSDATE - MAX(last_active_time)) * 86400 AS ago
+            FROM v$sqlstats GROUP BY DECODE(force_matching_signature, 0, sql_id, TO_CHAR(force_matching_signature)) ORDER BY 4 DESC) WHERE ROWNUM <= 200`, [], true);
+          const text = new Map((await byIds(rows.map((r) => r.sql_id), (b) => `SELECT s.sql_id, DBMS_LOB.SUBSTR(s.sql_fulltext, 1000, 1) AS txt, (SELECT MIN(v.parsing_schema_name) FROM v$sql v WHERE v.sql_id = s.sql_id) AS usr FROM v$sqlstats s WHERE s.sql_id IN (${b})`)).map((t) => [t.sql_id, t]));
+          for (const r of rows) { const t = text.get(r.sql_id); if (t && t.usr) users.set(String(r.id), t.usr); else if (t) t.usr = users.get(String(r.id)); } // 누가 돌렸는지는 문장이 보관함에서 밀려나면 사라져, 알게 된 것을 기억해 둔다. 끝내 모르는 것은 DB 가 스스로 돌린 것이다
+          const now = Date.now();
+          const list = rows.map((r) => ({ r, t: text.get(r.sql_id) })).filter(({ t }) => t && t.txt && t.usr && !own.has(t.usr) && !t.txt.includes(TAG)).slice(0, 50).map(({ r, t }) => {
+            const sql = shape(t.txt).slice(0, 600), calls = num(r.calls), hit = num(r.gets) > 0 ? Math.max(0, 1 - num(r.disk) / num(r.gets)) * 100 : null;
+            refs.set(sql, r.sql_id);
+            return { id: String(r.id), sql, calls, totalMs: num(r.ms), avgMs: calls ? num(r.ms) / calls : num(r.ms), maxMs: null, rows: num(r.n_rows), disk: num(r.disk), hitPct: hit, tmp: num(r.tmp), lockMs: num(r.lock_ms), user: cut(t.usr, 60), last: now - num(r.ago) * 1000 };
+          });
+          const d = delta(list); out.stmtSec = d.sec;
+          return d.list;
+        }, null);
+        out.stmtState = 'ok';
+      } catch (e) { if (e.lost) throw e; out.stmtState = denied(e) ? 'denied' : 'error'; out.stmtError = cut(e.message, 200); }
+      return out;
+    },
+    // DB 가 실제로 쓴 실행 계획을 보관함에서 꺼낸다 (테이블을 읽을 권한이 없어도 되고, 새로 만들지도 않는다)
+    async explain(sql) {
+      let id = refs.get(sql);
+      if (!id) { // 에이전트를 다시 켠 뒤라면 최근 문장에서 같은 것을 찾는다
+        const want = shape(sql).slice(0, 600);
+        const hit = (await q('SELECT * FROM (SELECT sql_id, DBMS_LOB.SUBSTR(sql_fulltext, 1000, 1) AS txt FROM v$sqlstats ORDER BY last_active_time DESC) WHERE ROWNUM <= 1000', [], true)).find((r) => shape(r.txt).slice(0, 600) === want);
+        if (hit) id = hit.sql_id;
+      }
+      const rows = id ? await q("SELECT plan_table_output AS line FROM TABLE(DBMS_XPLAN.DISPLAY_CURSOR(:1, NULL, 'TYPICAL'))", [id]) : [];
+      const text = rows.map((r) => r.line || '').join('\n');
+      if (!id || /cannot be found|NOTE: cannot fetch plan/i.test(text)) throw new Error(NO_PLAN);
+      return { text, actual: true };
+    },
+    async kill(id, mode, since) {
+      // 세션 번호는 다시 쓰인다. 화면에서 본 그 접속이 맞는지 접속한 때로 확인한다
+      const [s] = await q("SELECT serial# AS serial, (SYSDATE - logon_time) * 86400 AS s FROM v$session WHERE sid = :1 AND type = 'USER'", [id]);
+      if (!s || !since || Math.abs(Date.now() - num(s.s) * 1000 - since) > 3000) throw new Error(GONE);
+      const n = await connect(), who = `${Math.trunc(id)}, ${Math.trunc(num(s.serial))}`;
+      try { await n.execute(mode === 'terminate' ? `ALTER SYSTEM KILL SESSION '${who}' IMMEDIATE` : `ALTER SYSTEM CANCEL SQL '${who}'`); } catch (e) {
+        if (/ORA-0?0031\b/.test(e.message)) return { ok: true }; // 표시해 두었고, 되돌리기가 끝나면 사라진다
+        if (/ORA-0?0030\b|ORA-0?0026\b/.test(e.message)) throw new Error(GONE);
+        if (/ORA-01031/.test(e.message)) throw new Error('DB 에이전트의 계정에 세션을 끊을 권한이 없습니다 (ALTER SYSTEM 권한이 필요합니다).');
+        if (/ORA-0?(2000|2065|0900)\b/.test(e.message) && mode !== 'terminate') throw new Error('쿼리만 취소하기는 Oracle 18c 이상에서 됩니다. 세션 끊기를 쓰세요.');
+        throw e;
+      }
+      return { ok: true };
+    },
+  };
+}
+
+// ---------- SQL Server (2014 이상) ----------
+const MS_COUNT = { 'User Connections': 'conn', 'Batch Requests/sec': 'batch', 'Transactions/sec': 'tran', 'Number of Deadlocks/sec': 'dead', 'Buffer cache hit ratio': 'hit', 'Buffer cache hit ratio base': 'hitBase', 'Page life expectancy': 'ple', 'SQL Compilations/sec': 'compiles', 'Memory Grants Pending': 'grants', 'Total Server Memory (KB)': 'mem', 'Page reads/sec': 'reads', 'Page writes/sec': 'writes', 'Log Bytes Flushed/sec': 'log' };
+const MS_PARAMS = ['max server memory (MB)', 'min server memory (MB)', 'max degree of parallelism', 'cost threshold for parallelism', 'max worker threads', 'user connections', 'optimize for ad hoc workloads', 'fill factor (%)', 'blocked process threshold (s)', 'remote query timeout (s)', 'query wait (s)', 'query governor cost limit', 'min memory per query (KB)', 'network packet size (B)', 'recovery interval (min)', 'priority boost', 'lightweight pooling', 'locks', 'nested triggers', 'backup compression default', 'clr enabled', 'xp_cmdshell', 'remote admin connections', 'default trace enabled', 'contained database authentication', 'tempdb metadata memory-optimized', 'show advanced options'];
+const MS_DB_PARAMS = ['recovery_model_desc', 'compatibility_level', 'is_read_committed_snapshot_on', 'is_auto_shrink_on', 'is_auto_close_on', 'is_auto_update_stats_on', 'page_verify_option_desc'];
+const MS_SLEEP = /^(BROKER_RECEIVE_WAITFOR|SP_SERVER_DIAGNOSTICS_SLEEP|XE_LIVE_TARGET_TVF|TRACEWRITE)$/; // 메시지를 기다리며 쉬는 요청
+function mssql(db) {
+  const { Connection, Request, TYPES } = require('tedious');
+  const u = new URL(db.url), opt = (k) => u.searchParams.get(k), one = decodeURIComponent(u.pathname.slice(1)), host = u.hostname.replace(/^\[|\]$/g, ''), trust = opt('trustServerCertificate') === 'true';
+  const limits = new Set(), soft = gate(), slow = spaced(), rate = rates(), delta = deltas();
+  const texts = textCache(), refs = lru(1000), objects = lru(500);
+  let c = null, info = null, seen = new Map();
+  const connect = async () => {
+    if (c) return c;
+    const n = new Connection({
+      server: host, authentication: { type: 'default', options: { userName: decodeURIComponent(u.username), password: decodeURIComponent(u.password) } },
+      options: { ...(opt('instanceName') ? { instanceName: opt('instanceName') } : { port: Number(u.port) || 1433 }), database: one || 'master', encrypt: opt('encrypt') !== 'false', trustServerCertificate: trust, ...(trust && require('node:net').isIP(host) ? { serverName: 'sqlserver' } : {}), // 인증서의 이름을 확인하지 않을 때, 이름 자리에 IP 를 넣지 않는다
+        connectTimeout: 5000, requestTimeout: Q_TIMEOUT, appName: 'watching-db-agent', readOnlyIntent: opt('readOnlyIntent') === 'true' },
+    });
+    n.on('error', () => { if (c === n) c = null; });
+    n.on('end', () => { if (c === n) c = null; });
+    let first = null; // "그 DB 를 열 수 없다"가 먼저 오고 "로그인 실패"가 뒤에 온다. 까닭은 앞의 것이다
+    n.on('errorMessage', (m) => { first ||= m; });
+    await new Promise((ok, no) => n.connect((e) => { if (!e) return ok(); n.close(); if (first && first.number === 4060) e.message = first.message; no(e); }));
+    // 이 접속이 다른 일을 막거나 기다리게 하지 않게: 락을 잡지 않고 읽고, 2초 넘게 기다리지 않고, 교착이 나면 이쪽이 물러난다
+    try { await new Promise((ok, no) => n.execSqlBatch(new Request('SET TRANSACTION ISOLATION LEVEL READ UNCOMMITTED; SET LOCK_TIMEOUT 2000; SET DEADLOCK_PRIORITY LOW;', (e) => (e ? no(e) : ok())))); } catch (e) { n.close(); throw e; }
+    c = n; info = null;
+    return c;
+  };
+  const q = async (sql, args = [], heavy) => {
+    const n = await connect();
+    try {
+      return await new Promise((ok, no) => {
+        const rows = [], r = new Request(tagged(sql), (e) => (e ? no(e) : ok(rows)));
+        for (const [name, type, v] of args) r.addParameter(name, TYPES[type], v);
+        r.on('row', (cols) => rows.push(Object.fromEntries(cols.map((x) => [x.metadata.colName, x.value]))));
+        n.execSql(r);
+      });
+    } catch (err) {
+      const e = err && err.errors && err.errors[0] ? err.errors[0] : err; // 여러 에러가 함께 오면 첫 번째가 까닭이다
+      e.timeout = e.code === 'ETIMEOUT';
+      // SQL 에러(번호가 있는 것)는 연결이 멀쩡한 것
+      if ((e.timeout && !heavy) || (!e.timeout && !e.number) || n.closed) { if (c === n) c = null; n.close(); e.lost = true; }
+      throw e;
+    }
+  };
+  const quoted = (name) => `[${String(name).replace(/]/g, ']]')}]`;
+  // 그 DB 안에서 실행한다 (이름 · 통계 함수는 지금 DB 의 것만 답한다)
+  const inDb = (name, sql, heavy) => q(`EXEC ${quoted(name)}.sys.sp_executesql N'${tagged(sql).replace(/'/g, "''")}'`, [], heavy);
+  async function about() {
+    if (info) return info;
+    const [v] = await q("SELECT CAST(SERVERPROPERTY('ProductVersion') AS varchar(40)) AS ver, CAST(SERVERPROPERTY('ProductMajorVersion') AS varchar(10)) AS major, CAST(SERVERPROPERTY('Edition') AS varchar(60)) AS ed, CAST(SERVERPROPERTY('IsHadrEnabled') AS int) AS hadr, @@MAX_CONNECTIONS AS max_conn, (SELECT CAST(value_in_use AS int) FROM sys.configurations WHERE name = 'user connections') AS cap");
+    const year = { 11: 2012, 12: 2014, 13: 2016, 14: 2017, 15: 2019, 16: 2022, 17: 2025 }[parseInt(v.ver, 10)] || '';
+    info = { version: `SQL Server ${year} ${v.ver} ${v.ed || ''}`.replace(/\s+/g, ' ').trim(), hadr: num(v.hadr), max: num(v.cap) || num(v.max_conn) };
+    return info;
+  }
+  // 볼 DB 들: 접속 주소에 적힌 하나, 없으면 SQL Server 가 스스로 쓰는 것을 뺀 모두
+  async function bases() {
+    const rows = await q(`SELECT name, HAS_DBACCESS(name) AS ok FROM sys.databases WHERE state = 0 AND ${one ? 'name = DB_NAME()' : 'database_id > 4'} ORDER BY name`);
+    const list = rows.filter((d) => num(d.ok)).map((d) => d.name);
+    return { list: list.slice(0, 50), hidden: rows.length - list.length };
+  }
+  const each = async (fn) => { const { list } = await bases(), out = []; for (const name of list) { try { out.push(...(await fn(name))); } catch (e) { if (e.lost) throw e; } } return out; };
+  const named = (base, sch, name) => [one ? '' : base, one && sch === 'dbo' ? '' : sch, name].filter(Boolean).join('.');
+  // 필요한 문장의 글만 가져온다 (같은 문장을 매초 다시 읽지 않게 기억해 둔다)
+  const keyOf = (s) => (s.h ? `${s.h.toString('hex')}:${num(s.so)}:${s.eo == null ? -1 : num(s.eo)}` : '');
+  async function loadTexts(list) {
+    const need = [...new Map(list.filter((s) => texts.need(keyOf(s))).map((s) => [keyOf(s), s])).values()];
+    for (let i = 0; i < need.length; i += 20) {
+      const part = need.slice(i, i + 20), args = [];
+      for (let k = 0; k < 20; k++) { const s = part[k]; args.push([`h${k}`, 'VarBinary', s ? s.h : null], [`s${k}`, 'Int', s ? num(s.so) : 0], [`e${k}`, 'Int', s && s.eo != null ? num(s.eo) : -1]); }
+      const rows = await soft('text', () => q(`SELECT v.i, CASE WHEN t.text LIKE '%sys.plan[_]persist[_]%' THEN 1 ELSE 0 END AS inner_job, SUBSTRING(t.text, v.s / 2 + 1, CASE WHEN v.e < v.s THEN 4000 ELSE (v.e - v.s) / 2 + 1 END) AS txt FROM (VALUES ${slots(20, (k) => `(${k}, @h${k}, @s${k}, @e${k})`)}) v(i, h, s, e) CROSS APPLY sys.dm_exec_sql_text(v.h) t WHERE v.h IS NOT NULL`, args), []);
+      for (const r of rows) texts.set(keyOf(part[r.i]), r.inner_job ? TAG : cut(r.txt, 4000)); // 쿼리 저장소가 스스로 도는 문장은 뺀다
+      part.forEach((s) => texts.miss(keyOf(s)));
+    }
+  }
+  // 락이 걸린 자리(KEY: 5:7205… · OBJECT: 5:1234…)를 테이블 이름으로
+  async function lockTarget(res) {
+    const m = /^(KEY|PAGE|RID|OBJECT|HOBT|EXTENT|METADATA|APPLICATION|DATABASE):?\s*(?:(\d+)(?::(\d+))?)?/.exec(res || '');
+    if (!m) return { kind: 'object', obj: '', index: '' };
+    const kind = { KEY: 'row', RID: 'row', PAGE: 'page', OBJECT: 'table', HOBT: 'table', METADATA: 'ddl' }[m[1]] || 'object', k = `${m[1]}:${m[2]}:${m[3]}`;
+    if (!['KEY', 'OBJECT', 'HOBT'].includes(m[1]) || !m[3]) return { kind, obj: '', index: '' };
+    if (!objects.has(k)) {
+      const [d] = await soft('dbn', () => q('SELECT name FROM sys.databases WHERE database_id = @d', [['d', 'Int', Number(m[2])]]), []);
+      const [o] = d ? await soft('obj', () => inDb(d.name, m[1] === 'OBJECT' ? `SELECT OBJECT_SCHEMA_NAME(${m[3]}) AS sch, OBJECT_NAME(${m[3]}) AS name, NULL AS idx` : `SELECT OBJECT_SCHEMA_NAME(p.object_id) AS sch, OBJECT_NAME(p.object_id) AS name, i.name AS idx FROM sys.partitions p JOIN sys.indexes i ON i.object_id = p.object_id AND i.index_id = p.index_id WHERE p.hobt_id = ${m[3]}`), []) : [];
+      if (!o || !o.name) return { kind, obj: '', index: '' };
+      objects.set(k, { obj: named(d.name, o.sch, o.name), index: o.idx || '' });
+    }
+    return { kind, ...objects.get(k) };
+  }
+  return {
+    engine: 'mssql',
+    async collect(light) {
+      if (light) return { sessions: await this.sessions(true) };
+      const me = await about();
+      const [p] = await q("SELECT HAS_PERMS_BY_NAME(NULL, NULL, 'VIEW SERVER STATE') AS ok, DB_NAME() AS name");
+      if (num(p.ok)) limits.delete('process'); else limits.add('process');
+      const sessions = await this.sessions();
+      const keys = Object.keys(MS_COUNT);
+      const st = {};
+      for (const r of await soft('perf', () => q(`SELECT RTRIM(counter_name) AS k, RTRIM(instance_name) AS i, cntr_value AS v FROM sys.dm_os_performance_counters WHERE counter_name IN (${slots(keys.length, (i) => `@k${i}`)}) AND instance_name IN ('', '_Total', @db)`, [...keys.map((k, i) => [`k${i}`, 'NVarChar', k]), ['db', 'NVarChar', one || '_Total']]), [])) {
+        const k = MS_COUNT[r.k] || MS_COUNT[keys.find((x) => x.toLowerCase() === r.k.toLowerCase())];
+        if (k === 'tran' || k === 'log' ? r.i.toLowerCase() === (one || '_Total').toLowerCase() : r.i === '' || r.i === '_Total') st[k] = num(r.v);
+      }
+      const r = rate(st);
+      const [f] = await soft('size', () => q(`SELECT SUM(CAST(size AS bigint)) * 8192 AS size FROM ${one ? 'sys.database_files' : 'sys.master_files WHERE database_id > 4'}`), [{ size: null }]);
+      const [t] = await soft('tempdb', () => q('SELECT SUM(CAST(user_object_reserved_page_count + internal_object_reserved_page_count + version_store_reserved_page_count AS bigint)) * 8192 AS used FROM tempdb.sys.dm_db_file_space_usage'), [{ used: null }]);
+      const m = { conn: st.conn ?? null, maxConn: me.max, size: f.size == null ? null : num(f.size), qps: r.rate('batch'), tps: r.rate('tran'), hit: st.hitBase ? (st.hit / st.hitBase) * 100 : null, deadlocks: r.diff('dead'), tempBytes: t.used == null ? null : num(t.used) };
+      const x = { ple: st.ple, compiles: r.rate('compiles'), grants: st.grants, mem: st.mem == null ? null : st.mem * 1024, reads: r.rate('reads'), writes: r.rate('writes'), log: r.rate('log') };
+      return { version: me.version, dbname: one ? p.name : '', m, x, sessions, repl: await this.repl(), limits: [...limits] };
+    },
+    async sessions(light) {
+      let rows;
+      try { rows = await q(`SELECT TOP 500 s.session_id AS id, s.login_name AS usr, s.program_name AS app, s.host_name AS host, c.client_net_address AS addr, c.client_tcp_port AS port, DB_NAME(COALESCE(r.database_id, s.database_id)) AS db,
+        DATEDIFF(SECOND, s.login_time, GETDATE()) AS since_s, DATEDIFF(SECOND, s.last_request_end_time, GETDATE()) AS idle_s, s.open_transaction_count AS trans, r.request_id AS req, r.status AS rstat, r.wait_type AS wt, r.wait_resource AS res, r.blocking_session_id AS bs,
+        r.total_elapsed_time AS ms, COALESCE(r.sql_handle, c.most_recent_sql_handle) AS h, r.statement_start_offset AS so, r.statement_end_offset AS eo, r.command AS cmd, r.plan_handle AS ph${light ? '' : ', (SELECT MAX(DATEDIFF(SECOND, a.transaction_begin_time, GETDATE())) FROM sys.dm_tran_session_transactions x JOIN sys.dm_tran_active_transactions a ON a.transaction_id = x.transaction_id WHERE x.session_id = s.session_id AND s.open_transaction_count > 0) AS tx_s'}
+        FROM sys.dm_exec_sessions s ${light ? 'JOIN' : 'LEFT JOIN'} sys.dm_exec_requests r ON r.session_id = s.session_id LEFT JOIN sys.dm_exec_connections c ON c.session_id = s.session_id AND c.parent_connection_id IS NULL AND c.net_transport <> 'Session'
+        WHERE s.is_user_process = 1 AND s.session_id <> @@SPID ORDER BY CASE WHEN r.session_id IS NOT NULL THEN 0 WHEN s.open_transaction_count > 0 THEN 1 ELSE 2 END, r.total_elapsed_time DESC`); } catch (e) {
+        if (e.lost || !denied(e)) throw e;
+        limits.add('process'); // 계정에 권한이 없다: 접속은 되므로 접속 불가로 알리지 않는다
+        return [];
+      }
+      await loadTexts(rows);
+      const now = Date.now(), was = seen, out = new Map();
+      seen = new Map();
+      for (const s of rows) {
+        const busy = s.req != null && !MS_SLEEP.test(s.wt || '') && s.rstat !== 'background', lock = busy && /^LCK_/.test(s.wt || '');
+        const key = keyOf(s), full = texts.get(key) || '', sql = cut(full, 1500);
+        let run = 0;
+        if (busy) {
+          // 여러 문장을 묶은 배치 · 프로시저의 걸린 시간은 묶음 전체의 것이다. 그 안의 문장은 우리가 처음 본 때부터 잰다
+          const part = num(s.so) > 0, o = was.get(s.id), first = o && o.key === key && num(s.ms) >= o.ms ? o.first : now;
+          seen.set(s.id, { key, first, ms: num(s.ms) });
+          run = part ? Math.min(num(s.ms), now - first) : num(s.ms);
+        }
+        if (sql && s.ph) refs.set(sql, { ph: s.ph, so: num(s.so), eo: s.eo == null ? -1 : num(s.eo) });
+        const target = lock ? await lockTarget(s.res) : null;
+        const x = {
+          id: num(s.id), user: s.usr || '', app: cut(s.app, 80), client: cut(s.addr && s.addr !== '<local machine>' ? s.addr : s.host || 'local', 80), port: num(s.port), db: cut(s.db, 80),
+          state: lock ? 'lock' : busy ? 'active' : num(s.trans) > 0 ? 'idle-tx' : 'idle', wait: !busy ? '' : s.wt ? cut(s.wt, 100) : s.rstat === 'runnable' ? 'RUNNABLE' : '',
+          runMs: Math.max(0, run), started: busy ? now - run : 0, xactMs: num(s.trans) > 0 ? num(s.tx_s) * 1000 : 0, since: now - num(s.since_s) * 1000, idleMs: busy ? 0 : Math.max(0, num(s.idle_s)) * 1000,
+          sql: sql || (busy ? cut(s.cmd, 60) : ''), blockedBy: lock && num(s.bs) > 0 && num(s.bs) !== num(s.id) ? [num(s.bs)] : [], // 음수는 주인 없는 분산 트랜잭션 등 특별한 뜻
+          lock: target ? { ...target, mode: s.wt.replace(/^LCK_M_/, '').replace(/_(LOW_PRIORITY|ABORT_BLOCKERS)$/, ''), held: '' } : undefined,
+        };
+        const old = out.get(x.id); // 한 접속이 여러 요청을 함께 돌리면(MARS) 막힌 것, 오래된 것을 보인다
+        if (!old || (x.state === 'lock' && old.state !== 'lock')) out.set(x.id, x);
+      }
+      return [...out.values()];
+    },
+    // 복제 (Always On 가용성 그룹)
+    async repl() {
+      if (!num((await about()).hadr)) return { role: 'none', replicas: [] };
+      try {
+        const rows = await q(`SELECT ar.replica_server_name AS name, d.name AS db, rs.is_local AS mine, rs.is_primary_replica AS pri, rs.synchronization_state_desc AS st, rs.is_suspended AS sus, rs.suspend_reason_desc AS why, ar.availability_mode_desc AS mode, CAST(rs.log_send_queue_size + rs.redo_queue_size AS bigint) * 1024 AS lag_b,
+          DATEDIFF(SECOND, rs.last_commit_time, pr.last_commit_time) AS lag_s, rs.log_send_queue_size + rs.redo_queue_size AS q
+          FROM sys.dm_hadr_database_replica_states rs JOIN sys.availability_replicas ar ON ar.replica_id = rs.replica_id JOIN sys.databases d ON d.database_id = rs.database_id
+          LEFT JOIN sys.dm_hadr_database_replica_states pr ON pr.group_database_id = rs.group_database_id AND pr.is_primary_replica = 1${one ? ' WHERE rs.database_id = DB_ID()' : ''}`);
+        const mine = rows.filter((r) => r.mine), lag = (r) => (num(r.q) === 0 ? 0 : r.lag_s == null ? null : Math.max(0, num(r.lag_s))); // 밀린 것이 없으면 시각 차이는 그저 한가했던 시간이다
+        if (!mine.length) return { role: 'none', replicas: [] };
+        if (!mine.some((r) => r.pri)) { const bad = mine.find((r) => r.sus || /NOT SYNCHRONIZING/.test(r.st)), lags = mine.map(lag).filter((v) => v != null); return { role: 'replica', lagSec: lags.length ? Math.max(...lags) : null, source: '', stopped: !!bad, error: bad ? cut(`${bad.db}: ${bad.st}${bad.why ? ` (${bad.why})` : ''}`, 200) : '', replicas: [] }; }
+        return { role: 'primary', replicas: rows.filter((r) => !r.mine).slice(0, 20).map((r) => ({ name: cut(r.name, 60), client: cut(r.db, 60), state: /^SYNCHRONIZ/.test(r.st) && !r.sus ? 'streaming' : cut(r.st, 20), sync: /^SYNCHRONOUS/.test(r.mode) ? 'sync' : 'async', lagSec: lag(r), lagBytes: r.lag_b == null ? null : num(r.lag_b) })) };
+      } catch (e) { if (e.lost) throw e; return { role: 'unknown', denied: denied(e), error: cut(e.message, 200) }; }
+    },
+    // 데이터 · 로그 파일이 얼마나 찼나 (1분마다). 저절로 커지는 파일은 정해 둔 최대와 디스크에 남은 자리 가운데 작은 쪽까지다
+    async spaces() {
+      return slow('spaces', 60000, async () => {
+        const rows = await each(async (name) => (await inDb(name, "SELECT f.file_id AS id, f.name, f.type_desc AS kind, CAST(f.size AS bigint) * 8192 AS size, CAST(FILEPROPERTY(f.name, 'SpaceUsed') AS bigint) * 8192 AS used, f.max_size AS cap, f.growth, (SELECT v.available_bytes FROM sys.dm_os_volume_stats(DB_ID(), f.file_id) v) AS free, d.log_reuse_wait_desc AS why FROM sys.database_files f JOIN sys.databases d ON d.database_id = DB_ID() WHERE f.type IN (0, 1)", true)).map((f) => ({ ...f, base: name })));
+        return rows.map((f) => {
+          const now = num(f.size), limit = [num(f.cap) > 0 ? num(f.cap) * 8192 : Infinity, f.free != null ? now + num(f.free) : Infinity];
+          const max = num(f.growth) === 0 ? now : Math.min(...limit);
+          return { name: `${f.base}.${f.name}`, kind: f.kind === 'LOG' ? 'log' : 'data', used: num(f.used), size: now, max: Number.isFinite(max) ? Math.max(max, now) : null, note: f.kind === 'LOG' && f.why !== 'NOTHING' ? cut(f.why, 40) : '' };
+        }).sort((a, b) => b.used / (b.max || Infinity) - a.used / (a.max || Infinity)).slice(0, 100);
+      }, []);
+    },
+    async stats() {
+      const out = { tables: [], unused: [], stmts: [], stmtState: 'denied', notes: [] };
+      const tryIt = async (note, fn) => { try { return await fn(); } catch (e) { if (e.lost) throw e; out.notes.push(note); return []; } };
+      const [up] = await soft('up', () => q('SELECT DATEDIFF(SECOND, sqlserver_start_time, GETDATE()) AS s FROM sys.dm_os_sys_info'), []);
+      out.since = up ? Date.now() - num(up.s) * 1000 : 0;
+      out.params = await soft('params', async () => {
+        const conf = (await q(`SELECT name, CAST(value AS bigint) AS v, CAST(value_in_use AS bigint) AS now FROM sys.configurations WHERE name IN (${slots(MS_PARAMS.length, (i) => `@p${i}`)})`, MS_PARAMS.map((p, i) => [`p${i}`, 'NVarChar', p]))).map((p) => ({ name: p.name, value: String(p.now), set: null, wait: String(p.v) !== String(p.now) && !(p.name === 'min server memory (MB)' && num(p.v) === 0) })); // 최소 메모리 0 은 늘 16 으로 적용된다
+        const dbs = await q(`SELECT TOP 7 name, ${MS_DB_PARAMS.join(', ')} FROM sys.databases WHERE ${one ? 'name = DB_NAME()' : 'database_id > 4'} ORDER BY name`);
+        return [...conf, ...dbs.flatMap((d) => MS_DB_PARAMS.map((k) => ({ name: `[${d.name}] ${k}`, value: typeof d[k] === 'boolean' ? (d[k] ? 'on' : 'off') : String(d[k]), set: null, wait: false })))];
+      }, []);
+      out.spaces = await tryIt('spaces', () => this.spaces());
+      const { list, hidden } = await bases();
+      // 볼 수 없는 테이블은 에러 없이 빠진 채로 온다. "없다"와 "못 본다"를 가린다
+      const [can] = await q("SELECT HAS_PERMS_BY_NAME(NULL, NULL, 'VIEW ANY DEFINITION') AS def, HAS_PERMS_BY_NAME(NULL, NULL, 'VIEW SERVER STATE') AS st");
+      if (!num(can.def) || !num(can.st) || hidden || !list.length && one) out.notes.push('tables');
+      out.tables = await slow('tables', 300000, async () => (await each(async (name) => (await inDb(name, `SELECT TOP 100 t.*, (SELECT MAX(STATS_DATE(z.object_id, z.stats_id)) FROM sys.stats z WHERE z.object_id = t.object_id) AS ana, u.seq, u.idx AS idx_use FROM (SELECT o.object_id, SCHEMA_NAME(o.schema_id) AS sch, o.name, SUM(CASE WHEN p.index_id < 2 THEN p.row_count ELSE 0 END) AS n_rows, SUM(p.reserved_page_count) * 8192 AS size, SUM(CASE WHEN p.index_id > 1 THEN p.reserved_page_count ELSE 0 END) * 8192 AS ix
+          FROM sys.dm_db_partition_stats p JOIN sys.objects o ON o.object_id = p.object_id WHERE o.type = 'U' AND o.is_ms_shipped = 0 GROUP BY o.object_id, o.schema_id, o.name) t
+          LEFT JOIN (SELECT object_id, SUM(CASE WHEN index_id < 2 THEN user_scans ELSE 0 END) AS seq, SUM(user_seeks + user_lookups + CASE WHEN index_id > 1 THEN user_scans ELSE 0 END) AS idx FROM sys.dm_db_index_usage_stats WHERE database_id = DB_ID() GROUP BY object_id) u ON u.object_id = t.object_id ORDER BY t.size DESC`, true))
+        .map((t) => ({ name: named(name, t.sch, t.name), rows: num(t.n_rows), size: num(t.size), idxSize: num(t.ix), seqScan: num(t.seq), seqRows: null, idxScan: num(t.idx_use), idxRows: null, dead: null, ana: t.ana ? new Date(t.ana).getTime() : null })))).sort((a, b) => b.size - a.size).slice(0, 100), []);
+      out.tablesAt = slow.at('tables');
+      out.unused = await slow('unused', 300000, async () => (await each(async (name) => (await inDb(name, `SELECT TOP 50 OBJECT_SCHEMA_NAME(i.object_id) AS sch, OBJECT_NAME(i.object_id) AS tbl, i.name, (SELECT SUM(p.reserved_page_count) * 8192 FROM sys.dm_db_partition_stats p WHERE p.object_id = i.object_id AND p.index_id = i.index_id) AS size
+          FROM sys.indexes i JOIN sys.objects o ON o.object_id = i.object_id AND o.type = 'U' AND o.is_ms_shipped = 0 LEFT JOIN sys.dm_db_index_usage_stats u ON u.database_id = DB_ID() AND u.object_id = i.object_id AND u.index_id = i.index_id
+          WHERE i.index_id > 1 AND i.is_unique = 0 AND i.is_disabled = 0 AND i.is_hypothetical = 0 AND COALESCE(u.user_seeks + u.user_scans + u.user_lookups, 0) = 0 ORDER BY 4 DESC`, true)).map((x) => ({ table: named(name, x.sch, x.tbl), name: x.name, size: x.size == null ? null : num(x.size) })))).sort((a, b) => (b.size || 0) - (a.size || 0)).slice(0, 50), []);
+      try {
+        out.stmts = await slow('stmts', 55000, async () => {
+          // 값만 다른 문장은 DB 가 같은 지문(query_hash)을 준다
+          const rows = (await q(`SELECT TOP 200 x.*, (SELECT TOP 1 CAST(a.value AS int) FROM sys.dm_exec_plan_attributes(x.ph) a WHERE a.attribute = 'dbid') AS dbid, DB_ID() AS here FROM (SELECT query_hash AS id, sql_handle AS h, plan_handle AS ph, statement_start_offset AS so, statement_end_offset AS eo, ROW_NUMBER() OVER (PARTITION BY query_hash ORDER BY last_execution_time DESC) AS rn,
+            SUM(execution_count) OVER (PARTITION BY query_hash) AS calls, SUM(total_elapsed_time) OVER (PARTITION BY query_hash) / 1000.0 AS ms, MAX(max_elapsed_time) OVER (PARTITION BY query_hash) / 1000.0 AS max_ms, SUM(total_rows) OVER (PARTITION BY query_hash) AS n_rows,
+            SUM(total_physical_reads) OVER (PARTITION BY query_hash) AS disk, SUM(total_logical_reads) OVER (PARTITION BY query_hash) AS gets, DATEDIFF(SECOND, MAX(last_execution_time) OVER (PARTITION BY query_hash), GETDATE()) AS ago
+            FROM sys.dm_exec_query_stats WHERE query_hash <> 0x0) x WHERE x.rn = 1 ORDER BY x.ms DESC OPTION (MAXDOP 1)`, [], true)).filter((r) => !one || num(r.dbid) === num(r.here));
+          await loadTexts(rows);
+          const now = Date.now();
+          const d = delta(rows.map((r) => ({ r, t: texts.get(keyOf(r)) })).filter(({ t }) => t && !t.includes(TAG)).slice(0, 50).map(({ r, t }) => {
+            const sql = shape(t).slice(0, 600), calls = num(r.calls);
+            refs.set(sql, { ph: r.ph, so: num(r.so), eo: num(r.eo) });
+            return { id: r.id.toString('hex'), sql, calls, totalMs: num(r.ms), avgMs: calls ? num(r.ms) / calls : 0, maxMs: num(r.max_ms), rows: num(r.n_rows), disk: num(r.disk), hitPct: num(r.gets) > 0 ? Math.max(0, 1 - num(r.disk) / num(r.gets)) * 100 : null, last: now - num(r.ago) * 1000 };
+          }));
+          out.stmtSec = d.sec;
+          return d.list;
+        }, null);
+        out.stmtState = 'ok';
+      } catch (e) { if (e.lost) throw e; out.stmtState = denied(e) ? 'denied' : 'error'; out.stmtError = cut(e.message, 200); }
+      return out;
+    },
+    async explain(sql) {
+      let ref = refs.get(sql);
+      if (!ref) {
+        const want = shape(sql).slice(0, 600);
+        const rows = await q('SELECT TOP 500 sql_handle AS h, plan_handle AS ph, statement_start_offset AS so, statement_end_offset AS eo FROM sys.dm_exec_query_stats ORDER BY last_execution_time DESC', [], true);
+        await loadTexts(rows);
+        ref = rows.find((r) => shape(texts.get(keyOf(r)) || '').slice(0, 600) === want);
+      }
+      const [r] = ref ? await q('SELECT query_plan AS xml FROM sys.dm_exec_text_query_plan(@h, @s, @e)', [['h', 'VarBinary', ref.ph], ['s', 'Int', num(ref.so)], ['e', 'Int', num(ref.eo)]]) : [];
+      if (!r || !r.xml) throw new Error(NO_PLAN);
+      return { text: planText(r.xml), actual: true };
+    },
+    async kill(id, mode, since) {
+      if (mode !== 'terminate') throw new Error('SQL Server 에는 쿼리만 취소하는 명령이 없습니다. 세션 끊기를 쓰세요.');
+      const [s] = await q('SELECT DATEDIFF(SECOND, login_time, GETDATE()) AS s FROM sys.dm_exec_sessions WHERE session_id = @i AND is_user_process = 1', [['i', 'Int', id]]);
+      if (!s || !since || Math.abs(Date.now() - num(s.s) * 1000 - since) > 3000) throw new Error(GONE);
+      try { await q(`KILL ${Math.trunc(id)}`); } catch (e) {
+        if (e.number === 6106) throw new Error(GONE);
+        if (e.number === 6102 || denied(e)) throw new Error('DB 에이전트의 계정에 세션을 끊을 권한이 없습니다 (ALTER ANY CONNECTION 권한이 필요합니다).');
+        throw e;
+      }
+      return { ok: true };
+    },
+  };
+}
+// SQL Server 의 실행 계획(XML)을 들여쓴 글로
+function planText(xml) {
+  const un = (s) => s.replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&#x?[0-9a-f]+;/gi, ' ').replace(/&amp;/g, '&'), bare = (s) => un(s || '').replace(/[[\]]/g, '');
+  const lines = [], stack = [], missing = [];
+  let miss = null, group = '';
+  for (const [, close, tag, raw, self] of xml.matchAll(/<(\/?)([\w:]+)((?:\s+[\w:]+="[^"]*")*)\s*(\/?)>/g)) {
+    const a = (k) => (new RegExp(`\\s${k}="([^"]*)"`).exec(raw) || [])[1];
+    if (tag === 'RelOp') {
+      if (close) { stack.pop(); continue; }
+      const op = a('PhysicalOp'), log = a('LogicalOp'), n = { depth: stack.length, op: un(op) + (log && log !== op ? ` (${un(log)})` : ''), obj: '', rows: num(a('EstimateRows')), cost: num(a('EstimatedTotalSubtreeCost')) };
+      lines.push(n); if (!self) stack.push(n);
+    } else if (tag === 'Object' && !close && stack.length) { const n = stack[stack.length - 1]; if (!n.obj) n.obj = [bare(a('Schema')), bare(a('Table')), bare(a('Index'))].filter(Boolean).join('.'); }
+    else if (tag === 'MissingIndexGroup' && !close) miss = { impact: num(a('Impact')), cols: {} };
+    else if (tag === 'MissingIndex' && !close && miss) miss.table = `${bare(a('Schema'))}.${bare(a('Table'))}`;
+    else if (tag === 'ColumnGroup' && !close) group = a('Usage');
+    else if (tag === 'Column' && !close && miss) (miss.cols[group] ||= []).push(bare(a('Name')));
+    else if (tag === 'MissingIndexGroup' && close && miss) { missing.push(miss); miss = null; }
+  }
+  return lines.map((n) => `${'  '.repeat(n.depth)}${n.depth ? '-> ' : ''}${n.op}${n.obj ? `  [${n.obj}]` : ''}  (예상 ${Math.round(n.rows).toLocaleString('en-US')}행, 비용 ${n.cost.toFixed(4)})`).join('\n') +
+    missing.map((x) => { const k = [...(x.cols.EQUALITY || []), ...(x.cols.INEQUALITY || [])], inc = x.cols.INCLUDE || []; return `\n\nMissing Index (SQL Server 의 제안, 예상 효과 ${x.impact.toFixed(0)}%): ${x.table} (${k.join(', ')})${inc.length ? ` INCLUDE (${inc.join(', ')})` : ''}`; }).join('');
+}
+
+// ---------- 지원하는 DB ----------
+// 새 DB 를 더하려면 collect · stats · explain · kill 을 갖춘 함수를 만들고 여기에 한 줄을 더한다. 화면의 이름 · 안내는 web/views/db/db-engines.js 에 있다
+const ENGINES = [
+  { scheme: /^postgres(ql)?:/i, pkg: 'pg', make: postgres },
+  { scheme: /^(mysql|mariadb):/i, pkg: 'mysql2', make: mysql },
+  { scheme: /^oracle:/i, pkg: 'oracledb', make: oracle },
+  { scheme: /^(mssql|sqlserver):/i, pkg: 'tedious', make: mssql },
+];
+
 // ---------- 주기 실행 ----------
 for (const db of LIST) {
+  const kind = ENGINES.find((x) => x.scheme.test(db.url));
+  if (!kind) { console.error(`[watching] ${db.name}: 지원하지 않는 접속 주소입니다 (postgres:// · mysql:// · oracle:// · mssql:// 로 시작해야 합니다).`); continue; }
   let driver;
-  try {
-    driver = /^postgres(ql)?:/i.test(db.url) ? postgres(db) : /^(mysql|mariadb):/i.test(db.url) ? mysql(db) : null;
-  } catch (e) {
-    console.error(`[watching] ${db.name}: DB 드라이버가 없습니다 (${e.message}). PostgreSQL 은 "npm install pg", MySQL 은 "npm install mysql2" 가 필요합니다.`);
+  try { driver = kind.make(db); } catch (e) {
+    console.error(e.code === 'MODULE_NOT_FOUND' ? `[watching] ${db.name}: DB 드라이버가 없습니다. 이 폴더에서 "npm install ${kind.pkg}" 를 실행하세요.` : `[watching] ${db.name}: 접속 주소를 읽을 수 없습니다. 비밀번호에 @ / : # 같은 글자가 있으면 %40 처럼 바꿔 적어야 합니다.`);
     continue;
   }
-  if (!driver) { console.error(`[watching] ${db.name}: 지원하지 않는 접속 주소입니다 (postgres:// 또는 mysql:// 로 시작해야 합니다).`); continue; }
   const long = new Map(); // 오래 도는 쿼리: 세션+시작 시각 → 가장 길게 본 시간
   let failed = '';
+  let resting = null; // 접속에 실패하면 잠시 쉰다: { until, body, times }
   let heavyAt = 0;
   const slow = [];
   let busy = false;
@@ -579,8 +1127,12 @@ for (const db of LIST) {
   };
   const step = async (light) => {
     let body;
-    try {
+    if (resting && Date.now() < resting.until) {
+      if (light) return;
+      body = resting.body;
+    } else try {
       const d = await driver.collect(light);
+      resting = null;
       if (failed) { console.log(`[watching] ${db.name}: 다시 연결됐습니다.`); failed = ''; }
       // 기준보다 오래 도는 쿼리를 따라가다가, 끝났으면(목록에서 사라지면) 느린 쿼리로 보고한다
       const seen = new Set();
@@ -611,19 +1163,32 @@ for (const db of LIST) {
       waitAgg = new Map();
       waitTicks = 0;
     } catch (e) {
-      const raw = e.message || String(e);
+      const inner = [...((e.cause && e.cause.errors) || e.errors || []), e.cause].map((x) => x && x.message).filter((m) => m && !String(e.message).includes(m)); // tedious 는 진짜 이유를 안쪽 에러에 담는다 ("Could not connect (sequence)")
+      const raw = [e.message || String(e), inner[0]].filter(Boolean).join(' — ').replace(/\s*\(CONNECTION_ID=[^)]*\)|\s*Help: https:\S+/g, ''); // 매번 달라지는 번호는 뺀다
       // 흔한 접속 실패는 무슨 뜻인지 먼저 말해 준다
-      const why = /ECONNREFUSED/.test(`${e.code} ${raw}`) ? 'DB 가 접속을 받지 않습니다 (꺼져 있거나 주소 · 포트가 다릅니다)'
-        : /ENOTFOUND|EAI_AGAIN/.test(`${e.code} ${raw}`) ? 'DB 주소를 찾을 수 없습니다'
-        : /ETIMEDOUT|timeout/i.test(`${e.code} ${raw}`) ? 'DB 가 응답하지 않습니다 (시간 초과)'
+      const why = /ECONNREFUSED|NJS-511|ORA-12541/.test(`${e.code} ${raw}`) ? 'DB 가 접속을 받지 않습니다 (꺼져 있거나 주소 · 포트가 다릅니다)'
+        : /ENOTFOUND|EAI_AGAIN|NJS-530/.test(`${e.code} ${raw}`) ? 'DB 주소를 찾을 수 없습니다'
+        : /ETIMEDOUT|ETIMEOUT|timeout|NJS-510/i.test(`${e.code} ${raw}`) ? 'DB 가 응답하지 않습니다 (시간 초과)'
         : /Access denied for user .* to database|ER_DBACCESS_DENIED/i.test(`${e.code} ${raw}`) ? '비밀번호는 맞지만 이 계정에 그 DB 를 열 권한이 없습니다 (접속 주소 끝의 DB 이름을 지우면 됩니다)'
         : /password authentication failed|Access denied for user|ER_ACCESS_DENIED/i.test(`${e.code} ${raw}`) ? '계정 이름이나 비밀번호가 맞지 않습니다'
+        : /ORA-01017|ELOGIN|Login failed for user/.test(`${e.code} ${raw}`) ? (/Cannot open database/i.test(raw) ? '비밀번호는 맞지만 이 계정에 그 DB 를 열 권한이 없거나 그런 DB 가 없습니다' : '계정 이름이나 비밀번호가 맞지 않습니다')
+        : /ORA-28000/.test(raw) ? '계정이 잠겨 있습니다 (ALTER USER 계정 ACCOUNT UNLOCK;)'
+        : /ORA-28001/.test(raw) ? '계정의 비밀번호 기한이 지났습니다'
+        : /ORA-01045/.test(raw) ? '계정에 접속할 권한이 없습니다 (GRANT CREATE SESSION TO 계정;)'
+        : /ORA-12514|NJS-518/.test(raw) ? '그런 서비스 이름이 없습니다 (접속 주소 끝의 이름을 확인하세요. SID 라면 ?sid=이름 으로 적습니다)'
+        : /ORA-12505|NJS-517/.test(raw) ? '그런 SID 가 없습니다'
+        : /NJS-138/.test(raw) ? 'Oracle 12.1 보다 낮은 버전은 지원하지 않습니다'
+        : /NJS-533|ORA-12660/.test(raw) ? '이 DB 는 Oracle 의 네트워크 암호화(NNE)를 꼭 쓰도록 돼 있어 접속할 수 없습니다'
+        : /self.signed|unable to (verify|get)|certificate/i.test(raw) ? 'DB 가 사설 인증서를 씁니다 (SQL Server 는 접속 주소 끝에 ?trustServerCertificate=true 를 붙이세요)'
         : /insecure transport/i.test(raw) ? '이 DB 는 암호화된 접속만 받습니다 (접속 주소 끝에 ?ssl={"rejectUnauthorized":false} 를 붙이세요)'
         : '';
       const msg = why ? `${why} — ${raw}` : raw;
       if (failed !== msg) { console.error(`[watching] ${db.name}: DB 에 접속하지 못했습니다 — ${msg}`); failed = msg; }
       heavyAt = Date.now(); // 가볍게 살피다 실패했어도 바로 알린다 (다음 5초 차례까지 기다리지 않는다)
       body = { type: 'db', agent: db.name, engine: driver.engine, down: msg.slice(0, 300) };
+      // 비밀번호가 틀린 채 자꾸 두드리면 DB 가 계정을 잠근다 (Oracle 은 기본 10번). 세 번 뒤에는 한 시간에 한 번만 해 본다
+      const login = /password authentication failed|Access denied for user|ER_ACCESS_DENIED|ORA-01017|ORA-28000|ORA-28001|ELOGIN/i.test(`${e.code} ${raw}`), times = login ? ((resting && resting.times) || 0) + 1 : 0;
+      resting = { until: Date.now() + (login ? (times > 3 ? 3600000 : 60000) : 4000), body, times };
     }
     try {
       const res = await post(body);
@@ -635,7 +1200,7 @@ for (const db of LIST) {
           if (cmd.kind === 'explain') out = { ok: true, result: await driver.explain(String(cmd.sql || '')) };
           else if (cmd.kind === 'cancel' || cmd.kind === 'terminate') {
             if (!CONTROL) throw new Error('이 DB 에이전트는 쿼리 취소 · 세션 끊기를 받지 않도록 설정돼 있습니다 (WATCHING_DB_CONTROL=0).');
-            out = { ok: true, result: await driver.kill(Number(cmd.pid), cmd.kind) };
+            out = { ok: true, result: await driver.kill(Number(cmd.pid), cmd.kind, Number(cmd.since) || 0) };
           } else throw new Error('모르는 요청: ' + cmd.kind);
         } catch (e) {
           out = { ok: false, error: (e.message || String(e)).slice(0, 500) };

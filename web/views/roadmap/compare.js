@@ -246,7 +246,7 @@ const COMPARE = [
        [-1, "Telegraf 형식만 확인", "https://github.com/scouter-project/scouter/blob/master/scouter.document/main/Telegraf-Server_kr.md"]]],
   ]],
   ["데이터베이스", [
-    ["DB 내부 지표 (세션 · 대기 · 자원)", [1, "PostgreSQL · MySQL 만. Oracle · MSSQL 은 없음"],
+    ["DB 내부 지표 (세션 · 대기 · 자원)", [2, "PostgreSQL·MySQL/MariaDB·Oracle·SQL Server"],
       [[2, "PostgreSQL·Oracle·MySQL/MariaDB·SQL Server·Tibero·CUBRID·Altibase·Redis·MongoDB·Db2·SAP ASE·SingleStore", "https://docs.whatap.io/db-support-functions"],
        [-1, "자체 수집은 못 찾음, 셀파(Oracle · Tibero) 등 타사 DB 제품 연동만 확인", ""],
        [2, "exemONE: Oracle·PostgreSQL·MySQL/MariaDB·SQL Server·MongoDB·Redis·CUBRID·Tibero·Altibase·ClickHouse·Redshift·SingleStore / 맥스게이지 연동: Oracle·DB2", "https://docs.exemone.com/docs/소개/주요_기능"],
@@ -267,7 +267,7 @@ const COMPARE = [
        [1, "DBMS: Lock 세션 제어·데드락. 락 트리는 못 찾음", "https://www.brainz.co.kr/DBMS"],
        [0, "DB 내부 감시는 범위 밖", "https://github.com/pinpoint-apm/pinpoint"],
        [1, "락 목록 조회(MariaDB), 세션 종료는 못 찾음", "https://github.com/scouter-project/scouter/blob/master/scouter.client/src/scouter/client/maria/views/DbLockListView.java"]]],
-    ["테이블/테이블스페이스 크기 · 파라미터 변경 이력", [2, "테이블 크기와 늘어난 양, 설정이 바뀐 기록"],
+    ["테이블/테이블스페이스 크기 · 파라미터 변경 이력", [2, "테이블 크기와 늘어난 양, 테이블스페이스(Oracle · SQL Server 의 파일), 설정이 바뀐 기록"],
       [[2, "파라미터 날짜 비교, 크기는 DB별로 다름", "https://docs.whatap.io/mysql/table-size"],
        null,
        [2, "exemONE: 테이블스페이스·객체 크기, 파라미터 이력", "https://docs.exemone.com/docs/모니터링_대상/데이터베이스/Oracle/tablespace"],
