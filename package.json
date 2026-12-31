@@ -6,7 +6,11 @@
   "scripts": {
     "start": "node start.js",
     "collector": "node collector/server.js",
-    "agent": "node agent/server-agent.js"
+    "agent": "node agent/server-agent.js",
+    "demo": "node demo-app/start.js",
+    "test": "node --test \"test/*/*.test.js\"",
+    "test:docker": "docker compose -f docker-compose.test.yml run --rm --build test",
+    "test:quick": "node --test test/collector/unit.test.js"
   },
   "engines": {
     "node": ">=22.5"

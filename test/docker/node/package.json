@@ -1,0 +1,12 @@
+{
+  "name": "watching-test-mq-libs",
+  "private": true,
+  "description": "test/mq.test.js 가 실제로 불러 보는 라이브러리",
+  "dependencies": {
+    "amqplib": "2.4.5",
+    "ioredis": "6.2.0",
+    "kafkajs": "2.2.4",
+    "mongodb": "8.0.0",
+    "redis": "6.4.0"
+  }
+}

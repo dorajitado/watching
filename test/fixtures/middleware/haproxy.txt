@@ -1,0 +1,32 @@
+# HELP haproxy_frontend_current_sessions Number of current sessions on the frontend, backend or server
+# TYPE haproxy_frontend_current_sessions gauge
+haproxy_frontend_current_sessions{proxy="web"} 0
+haproxy_frontend_current_sessions{proxy="metrics"} 2
+# HELP haproxy_frontend_http_requests_total Total number of HTTP requests processed by this object since the worker process started
+# TYPE haproxy_frontend_http_requests_total counter
+haproxy_frontend_http_requests_total{proxy="web"} 1180
+haproxy_frontend_http_requests_total{proxy="metrics"} 48
+# HELP haproxy_backend_http_responses_total Total number of HTTP responses with status 100-199 returned by this object since the worker process started
+# TYPE haproxy_backend_http_responses_total counter
+haproxy_backend_http_responses_total{proxy="app",code="1xx"} 0
+haproxy_backend_http_responses_total{proxy="app",code="2xx"} 560
+haproxy_backend_http_responses_total{proxy="app",code="3xx"} 0
+haproxy_backend_http_responses_total{proxy="app",code="4xx"} 0
+haproxy_backend_http_responses_total{proxy="app",code="5xx"} 620
+haproxy_backend_http_responses_total{proxy="app",code="other"} 0
+# HELP haproxy_server_current_sessions Number of current sessions on the frontend, backend or server
+# TYPE haproxy_server_current_sessions gauge
+haproxy_server_current_sessions{proxy="app",server="was1"} 0
+haproxy_server_current_sessions{proxy="app",server="was2"} 0
+# HELP haproxy_server_status Current status of the service, per state label value.
+# TYPE haproxy_server_status gauge
+haproxy_server_status{proxy="app",server="was1",state="DOWN"} 0
+haproxy_server_status{proxy="app",server="was1",state="UP"} 1
+haproxy_server_status{proxy="app",server="was1",state="MAINT"} 0
+haproxy_server_status{proxy="app",server="was1",state="DRAIN"} 0
+haproxy_server_status{proxy="app",server="was1",state="NOLB"} 0
+haproxy_server_status{proxy="app",server="was2",state="DOWN"} 1
+haproxy_server_status{proxy="app",server="was2",state="UP"} 0
+haproxy_server_status{proxy="app",server="was2",state="MAINT"} 0
+haproxy_server_status{proxy="app",server="was2",state="DRAIN"} 0
+haproxy_server_status{proxy="app",server="was2",state="NOLB"} 0

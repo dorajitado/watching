@@ -1,0 +1,5 @@
+# 가짜 DB 드라이버는 올린다 (바깥 .gitignore 의 node_modules/ 보다 이 줄이 앞선다)
+!fixtures/esm-app/node_modules/
+!fixtures/flow/node_modules/
+lib-java/
+lib-python/
