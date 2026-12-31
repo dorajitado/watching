@@ -39,7 +39,7 @@
     const close = () => { if (open) out.push(`</${open}>`); open = ''; };
     for (let i = 0; i < L.length; i++) {
       const s = L[i];
-      if (/^\s*```[^`]*$/.test(s)) { // 한 줄 안에서 열고 닫은 ``` 는 글 속의 코드로 본다
+      if (/^\s*(?:(?:[-*•]|\d+[.)])\s+)*```[^`]*$/.test(s)) { // 한 줄 안에서 열고 닫은 ``` 는 글 속의 코드로 본다
         close(); const code = []; while (++i < L.length && !/^\s*```/.test(L[i])) code.push(L[i]); out.push(`<pre>${esc(code.join('\n'))}</pre>`); continue; }
       if (/^\s*\|.*\|\s*$/.test(s) && /^\s*\|[\s:|-]+\|\s*$/.test(L[i + 1] || '')) {
         close();
@@ -62,11 +62,11 @@
   function turnHtml(t, i, refs) {
     const run = t.state === 'run', fold = folded.has(i) ? folded.get(i) : run;
     const steps = t.steps.map((s) => `<li class="${s.state}">${s.ref ? `<button type="button" class="lnk" data-airef="${s.ref}" title="${esc(refs[s.ref].label)} 화면을 엽니다">${esc(s.say)}</button> <span class="note">근거 ${s.ref.slice(1)}</span>` : `${esc(s.say)} ${s.state === 'miss' ? '<span class="note">찾지 못함</span>' : ''}`}</li>`).join('');
-    const use = t.use && t.use.in + t.use.out, way = t.state === 'done' && t.steps.find((s) => s.ref && refs[s.ref].go); // 사용법 답: 모델이 근거를 적지 않아도 그 화면으로 가는 단추를 붙인다
+    const use = t.use && t.use.in + t.use.out, way = t.state === 'done' && t.steps.find((s) => s.ref && refs[s.ref].go), tell = t.state === 'done' && t.steps.find((s) => s.ref && refs[s.ref].tell); // 사용법 답: 모델이 근거를 적지 않아도 그 화면으로 가는 단추를 붙인다
     return `<div class="aiq">${t.about ? `<div class="note">${esc(label(t.about))}</div>` : ''}${esc(t.q)}</div>
       ${t.steps.length ? `<details class="aist" data-turn="${i}"${fold ? ' open' : ''}><summary>${run ? '조사하고 있습니다' : `조사한 것 ${t.steps.length}가지`}</summary><ol>${steps}</ol></details>` : ''}
       ${run ? `<div class="aiwait"><i></i><span>${DOING[t.now] || (t.steps.length ? '확인한 내용을 살펴보고 있습니다' : '무엇을 볼지 정하고 있습니다')}</span><span class="note aiage" aria-hidden="true"></span></div><div class="note ailate"></div>` : ''}
-      ${t.state === 'done' ? `<div class="aia">${md(t.answer, refs)}</div>${t.odd ? `<div class="note">▲ 조회한 내용에 그대로 없는 숫자입니다: <b>${t.odd.map(esc).join(', ')}</b>. AI 가 계산했거나 잘못 옮긴 것일 수 있으니 근거 화면에서 확인하세요.</div>` : ''}${t.mixed ? '<div class="note">▲ 모델이 다른 나라 말을 섞어 썼습니다. 뜻이 분명하지 않으면 다시 물어봐 주세요.</div>' : ''}${t.cut ? '<div class="note">답이 길어 뒷부분이 잘렸습니다</div>' : ''}${way ? `<div class="quick"><button type="button" class="btn primary" data-airef="${way.ref}">${esc(refs[way.ref].go)}</button></div>` : ''}` : ''}
+      ${tell ? `<p class="aitell"><b>${esc(refs[tell.ref].tell)}</b></p>` : ''}${t.state === 'done' ? `<div class="aia">${md(t.answer, refs)}</div>${t.odd ? `<div class="note">▲ 조회한 내용에 그대로 없는 숫자입니다: <b>${t.odd.map(esc).join(', ')}</b>. AI 가 계산했거나 잘못 옮긴 것일 수 있으니 근거 화면에서 확인하세요.</div>` : ''}${t.mixed ? '<div class="note">▲ 모델이 다른 나라 말을 섞어 썼습니다. 뜻이 분명하지 않으면 다시 물어봐 주세요.</div>' : ''}${t.cut ? '<div class="note">답이 길어 뒷부분이 잘렸습니다</div>' : ''}${way ? `<div class="quick"><button type="button" class="btn primary" data-airef="${way.ref}">${esc(refs[way.ref].go)}</button></div>` : ''}` : ''}
       ${t.state === 'stop' ? '<div class="note">멈췄습니다</div>' : t.state === 'error' ? `<div class="aierr"><span class="st critical">✕ ${esc(t.error)}</span>${t.detail ? `<div class="note mono">${esc(t.detail)}</div>` : ''}</div>` : ''}
       ${!run && t.ms ? `<div class="note aifoot">${fmtMs(Math.max(1000, Math.round(t.ms / 1000) * 1000))}${use ? ` · 토큰 ${use.toLocaleString()}` : ''}</div>` : ''}`;
   }

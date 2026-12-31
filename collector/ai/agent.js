@@ -15,7 +15,7 @@ const { DEFS, KINDS, Miss, run, fit } = require('./tools');
 const { scrub, maskText } = require('./mask');
 const { strange } = require('./numbers');
 const { mixed, mend } = require('./language');
-const { intent, unmix } = require('./guide');
+const { intent, fences, unmix } = require('./guide');
 const SYSTEM = require('./prompt');
 
 const DAY = 86400000, KEEP = 30 * DAY;
@@ -285,7 +285,7 @@ module.exports = function createAi(S) {
         const parts = early.filter((x) => /^#{1,4}\s/m.test(x) && !text.includes(/^#{1,4}\s.*/m.exec(x)[0].trim()));
         text = [...new Set(parts), text].join('\n\n');
         const known = new Set(chat.turns.flatMap((t) => Object.keys(t.refs)));
-        text = refs(text, known).trim();
+        text = refs(fences(text), known).trim();
         if (Object.values(turn.refs).some((x) => x.kind === 'add' || x.go)) text = unmix(text);
         const all = [...seen, chat.turns.map((t) => t.q).join('\n')];
         if (mixed(text, turn.q, all).length && !spent()) {

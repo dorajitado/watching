@@ -63,19 +63,20 @@ function read(kind, { sample, db, os, place, project, admin }) {
   };
 }
 
+const ASK = '대상 추가는 관리자만 할 수 있습니다. 관리자에게 부탁하세요.'; // 모델이 빠뜨려도 화면이 답 앞에 늘 보여 준다
 // what: 질문이나 이름 · list: 미들웨어 템플릿 · project: { port, external, platform }
 function add(what, { list, os, place, project, admin }) {
   const hit = pick(what, list), out = {};
   const who = admin ? '' : '대상 추가는 관리자만 할 수 있습니다. 이 사람은 보기 전용이라 명령이 보이지 않습니다. 순서만 짧게 알려 주고 관리자에게 부탁하라고 하세요. 단추를 누르거나 명령을 복사하라고 하지 마세요';
   if (!hit) {
-    return { ref: { kind: 'add', name: '', label: '대상 추가', go: admin ? '대상 추가 화면 열기' : undefined }, say: '추가할 수 있는 대상', data: {
+    return { ref: { kind: 'add', name: '', label: '대상 추가', go: admin ? '대상 추가 화면 열기' : undefined, tell: admin ? undefined : ASK }, say: '추가할 수 있는 대상', data: {
       안내: '무엇을 추가할지 분명하지 않습니다. 아래에서 고를 수 있는 것을 짧게 보여 주고 어떤 것인지 물어보세요', 권한: who,
       여는_곳: '왼쪽 아래 "＋ 대상 추가"', 추가할_수_있는_것: KINDS.map(([, n, d, how]) => `${n}: ${d} (${how})`), 데이터베이스_종류: Object.values(DB).map((d) => d.name).join(' · '), 미들웨어: list.map((t) => t.name).join(' · '),
     } };
   }
   const where = `왼쪽 아래 "＋ 대상 추가" > ${hit.tpl ? hit.name : KINDS.find((k) => k[0] === hit.kind)[1]}`;
   const KEYED = admin ? '복사하라고 적힌 명령에는 프로젝트 키가 들어 있어 여기에 없습니다. 만들어 내지 말고, 답 아래의 "대상 추가 화면 열기" 단추를 눌러 복사하라고 알려 주세요' : '';
-  const go = admin ? '대상 추가 화면 열기' : undefined;
+  const go = admin ? '대상 추가 화면 열기' : undefined, tell = admin ? undefined : ASK;
   if (hit.tpl) {
     const t = list.find((x) => x.id === hit.tpl), step = [];
     const g = t.guide;
@@ -84,7 +85,7 @@ function add(what, { list, os, place, project, admin }) {
       if (t.prep) step.push(`준비: ${t.prep.text}`);
       step.push(`주소 입력: 이름과 주소를 넣습니다. 예: ${AddGuide.mwAddr(t)}. ${AddGuide.mwNote(t)}`, '확인: "연결 확인"을 누르면 값이 읽히는지 보여 줍니다. 읽히면 "추가"가 켜집니다. 안 되면 그 이유가 그 자리에 나옵니다');
     }
-    return { ref: { kind: 'add', name: '', add: { tpl: t.id }, label: `대상 추가 · ${t.name}`, go }, say: `${t.name} 추가 방법`, data: {
+    return { ref: { kind: 'add', name: '', add: { tpl: t.id }, label: `대상 추가 · ${t.name}`, go, tell }, say: `${t.name} 추가 방법`, data: {
       대상: t.name, 볼_수_있는_것: t.desc, 권한: who, 여는_곳: where, ...out, 단계: step.map((s, i) => `${i + 1}. ${s}`), ...(t.prep ? { 준비할_때_넣는_설정: t.prep.code } : {}), 제한: t.limit,
       로그도_보려면: t.logs ? '추가한 뒤 그 대상의 "연결 설정" 메뉴에서 로그 파일을 고릅니다. 그 서버에 서버 에이전트가 있어야 합니다' : '',
     } };
@@ -102,7 +103,7 @@ function add(what, { list, os, place, project, admin }) {
   }
   if (hit.kind === 'job') out.추가한_뒤_작업에_붙일_명령 = Object.fromEntries(JOB_HOW.map(([k, n]) => [n, `${jobCode(k, '<추가하면 화면에 나오는 주소>', {})}\n(${JOB_NOTE[k]})`]));
   const text = r.단계.join('\n') + r.내용;
-  return { ref: { kind: 'add', name: '', add: { kind: hit.kind, db: hit.db, sample: hit.sample }, label: `대상 추가 · ${hit.name}`, go }, say: `${hit.name} 추가 방법`, data: {
+  return { ref: { kind: 'add', name: '', add: { kind: hit.kind, db: hit.db, sample: hit.sample }, label: `대상 추가 · ${hit.name}`, go, tell }, say: `${hit.name} 추가 방법`, data: {
     대상: hit.name === kindName ? kindName : `${kindName} (${hit.name})`, 권한: who, 여는_곳: where, 소개: r.소개, 단계: r.단계, 내용: r.내용, ...out, 주의: r.주의, 비밀번호_자리: hit.kind === 'db' ? `SQL 의 ${PW} 자리에는 정한 비밀번호를 넣습니다.${admin ? ' 화면의 SQL 에는 이미 채워져 있습니다' : ''}` : '', 키가_든_명령: text.includes(COPY) ? KEYED : '', 잘_안_될_때: r.잘_안_될_때, 더: r.더,
   } };
 }
@@ -156,12 +157,38 @@ function howTo(q, open) {
   } };
 }
 
+// 명령 칸의 모양을 맞춘다. 모델은 "* ```", "설명: ```", "명령```" 처럼 글과 붙여 열고 닫기도 해서, 그대로 두면 칸과 글이 뒤바뀐다.
+// 여는 줄과 닫는 줄을 따로 두고, 칸 안의 들여쓰기를 없앤다. 닫히지 않는 칸과 한 줄 안에서 열고 닫은 것은 건드리지 않는다
+function fences(text) {
+  const L = String(text).split('\n'), out = [];
+  for (let i = 0; i < L.length; i++) {
+    const m = /^([^`]*)```([\w.+-]*)\s*$/.exec(L[i]);
+    let end = -1;
+    if (m) for (let k = i + 1; k < L.length && end < 0; k++) if (/^[^`]*```\s*$/.test(L[k])) end = k;
+    if (end < 0) { out.push(L[i]); continue; }
+    const tail = L[end].replace(/```\s*$/, ''), body = [...L.slice(i + 1, end), ...(tail.trim() ? [tail] : [])], pad = Math.min(...body.filter((l) => l.trim()).map((l) => /^\s*/.exec(l)[0].length), 99);
+    if (m[1].replace(/^\s*(?:(?:[-*•]|\d+[.)])(?:\s+|$))+/, '').trim()) out.push(m[1].trimEnd());
+    out.push('```' + m[2], ...body.map((l) => l.slice(pad)), '```');
+    i = end;
+  }
+  return out.join('\n');
+}
+
 // 사용법 답 다듬기: 명령 칸에는 실행할 것만 남긴다. "화면에서 복사합니다" 같은 안내가 명령 칸에 들어가면 그대로 복사되므로 밖으로 꺼낸다
 const TELL = /(?:화면에서|단추).{0,12}복사|관리자에게만 보입니다|칸을 채웁니다|가운데 고릅니다/;
-const unmix = (text) => text.replace(/^([ \t]*)```([^\n`]*)\n([\s\S]*?)\n?[ \t]*```[ \t]*$/gm, (all, pad, lang, body) => {
-  const L = body.split('\n'), out = L.filter((l) => TELL.test(l)), keep = L.filter((l) => !TELL.test(l));
-  if (!out.length) return all;
-  return [...out.map((l) => pad + l.trim().replace(/^(?:#|--|\/\/)\s*/, '')), ...(keep.some((l) => l.trim()) ? [`${pad}\`\`\`${lang}`, ...keep, `${pad}\`\`\``] : [])].join('\n');
+// "리눅스: ./watching/run …" 처럼 칸 안에 붙은 이름표도 꺼낸다
+const TAG = /^\s*(?:[-*•]\s+)?((?:[가-힣]|Linux|Windows|macOS|Java|Node\.js|Python|Tomcat)[^:"'`=]{0,30}):(?:\s+(\S.*))?$/i;
+const unmix = (text) => text.replace(/^```([^\n`]*)\n([\s\S]*?)\n?```$/gm, (all, lang, body) => {
+  const out = []; let run = [], moved = false;
+  const flush = () => { if (run.some((l) => l.trim())) out.push(`\`\`\`${lang}`, ...run, '```'); run = []; };
+  for (const l of body.split('\n')) {
+    const t = TELL.test(l) ? [0, l.trim().replace(/^(?:#|--|\/\/)\s*/, '')] : TAG.exec(l);
+    if (!t) { run.push(l); continue; }
+    moved = true; flush(); out.push(t[0] === 0 ? t[1] : `${t[1].trim()}:`);
+    if (t[2]) run.push(t[2]);
+  }
+  flush();
+  return moved ? out.join('\n') : all;
 }).replace(/(`+)([^`\n]+)\1/g, (all, q, x) => (TELL.test(x) ? x.trim() : all));
 
 // ---------- 어떤 질문인가 ----------
@@ -206,4 +233,4 @@ function connections(S, me, can, project, at) {
   } };
 }
 
-module.exports = { unmix, add, howTo, intent, connections, KEY };
+module.exports = { fences, unmix, add, howTo, intent, connections, KEY };
