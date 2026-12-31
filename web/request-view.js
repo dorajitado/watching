@@ -149,7 +149,7 @@
       const st = n.rows.length === 1 ? n.rows[0].st : (n.fails[0] || {}).st, here = n.rows.some((r) => r.id === sel), to = (n.fails[0] || [...n.rows].sort((p, q) => q.elapsed - p.elapsed)[0]).id;
       const mark = n.fails.length ? `<span class="st critical">✕ ${n.rows.length > 1 ? `${n.fails.length}건 실패` : st || '실패'}</span>` : st >= 400 ? `<span class="st warning">! ${st}</span>` : '';
       const tip = `${n.app} · ${n.service}${n.fails.length ? ' · ' + n.fails[0].error : ''}\n걸린 시간 ${fmtMs(n.el)} · 그중 이 서비스가 쓴 시간 ${fmtMs(n.own)}${n.leaf.map((f) => ` · ${f.name} ${fmtMs(f.el)}`).join('')}`;
-      return `<button type="button" class="tb${n.fails.length ? ' bad' : ''}${here ? ' on' : ''}" style="left:${x}px;top:${t}px;width:${W}px;height:${bh}px" data-tx="${esc(to)}" title="${esc(tip)}">` +
+      return `<button type="button" class="tb${n.fails.length ? ' bad' : ''}${here ? ' on' : ''}" style="left:${x}px;top:${t}px;width:${W}px;height:${bh}px" data-ids="${esc(n.rows.map((r) => r.id).join(' '))}" data-tx="${esc(to)}" title="${esc(tip)}">` +
         `<span class="t1"><span class="badge" style="background:${color(n.app)}">${esc(n.app)}</span>${n.rows.length > 1 ? `<span class="xn">×${n.rows.length}</span>` : ''}${mark}</span><span class="t2 mono">${esc(n.service)}</span>` +
         `<span class="t3"><span class="tbar"><i style="width:${pct(n.el)}%"></i><i style="width:${pct(n.own)}%;background:${n === worst ? C.orange : C.blue}"></i></span><b>${fmtMs(n.el)}</b></span>` +
         (n.leaf.length && !apart ? `<span class="t4">${n.leaf.map((f) => `${esc(f.name)} <b>${fmtMs(f.el)}</b>`).join(' · ')}</span>` : '') + '</button>';
@@ -160,21 +160,38 @@
     return `<div class="tmap"><div class="tmi" style="width:${w}px;height:${h}px"><svg width="${w}" height="${h}" aria-hidden="true">${lines.map(arrow).join('')}</svg>${boxes.map(boxHtml).join('')}${ends2.map(endHtml).join('')}</div></div>` +
       `<div class="legend"><span><i class="sw" style="background:var(--line)"></i>걸린 시간</span><span><i class="sw" style="background:${C.blue}"></i>그 서비스가 스스로 쓴 시간</span><span><i class="sw" style="background:${C.orange}"></i>가장 오래 걸린 곳</span></div>`;
   }
+  // 그림에서 고른 상자의 요약 한 줄. 보던 요청은 그대로 두고, 옮겨 가는 것은 단추를 눌렀을 때만 한다
+  function pickLine(rows, sel, id, color) {
+    const r = rows.find((v) => v.id === id);
+    if (!r) return '';
+    const res = r.error ? `<span class="st critical">✕ 실패${r.st ? ' ' + r.st : ''}</span>` : r.st >= 400 ? `<span class="st warning">! ${r.st}</span>` : '<span class="st ok">✓ 성공</span>';
+    return `<div class="tmsel" role="status"><span class="badge" style="background:${color(r.app)}">${esc(r.app)}</span><b class="mono">${esc(r.service)}</b><b>${fmtMs(r.elapsed)}</b>${res}` +
+      (r.id === sel ? '<span class="note">지금 보는 요청입니다</span>' : `<button class="chip" type="button" data-go="${esc(r.id)}">이 요청의 상세 보기 →</button>`) + (r.error ? `<div class="note">${esc(String(r.error).slice(0, 200))}</div>` : '') + '</div>';
+  }
   // 패널을 넓히거나 창 크기를 바꾸면 폭에 맞춰 다시 그린다
   // 돌려주는 것: zoom(배율 | 'fit') · leaf(DB · 외부 서비스를 보일지)
   const eyes = new WeakMap(); // 그림이 놓인 자리 → 폭을 지켜보는 것
   function mount(host, rows, sel, color, pick) {
     if (eyes.has(host)) eyes.get(host).disconnect();
-    let w = 0, z = 1, leaf = true;
+    let w = 0, z = 1, leaf = true, now = sel; // now: 그림에서 고른 요청
     const draw = () => {
       if (!host.isConnected) { if (eyes.has(host)) eyes.get(host).disconnect(); return; }
-      const now = host.clientWidth; if (!now || Math.abs(now - w) < 8) return;
-      w = now; host.innerHTML = map(rows, sel, color, w, leaf);
+      const cw = host.clientWidth; if (!cw || Math.abs(cw - w) < 8) return;
+      w = cw; host.innerHTML = map(rows, now, color, w, leaf) + `<div class="tmline">${pickLine(rows, sel, now, color)}</div>`;
       host.querySelector('.tmi').style.zoom = z;
       const on = host.querySelector('.tb.on'), m = host.querySelector('.tmap');
       if (on) { m.scrollLeft = Math.max(0, on.offsetLeft - 20); m.scrollTop = Math.max(0, on.offsetTop - 60); }
     };
-    host.addEventListener('click', (e) => { const t = e.target.closest('[data-tx]'); if (t && !dragged) pick(t.dataset.tx); });
+    const choose = (id) => {
+      now = id;
+      host.querySelectorAll('.tb').forEach((b) => { const on = b.dataset.ids.split(' ').includes(id); b.classList.toggle('on', on); b.setAttribute('aria-pressed', on); });
+      host.querySelector('.tmline').innerHTML = pickLine(rows, sel, id, color);
+    };
+    host.addEventListener('click', (e) => {
+      const go = e.target.closest('[data-go]'), t = e.target.closest('[data-tx]');
+      if (go) return pick(go.dataset.go);
+      if (t && (!dragged || !e.detail)) choose(t.dataset.tx); // 키보드로 누른 것(detail 0)은 끌기와 헷갈리지 않는다
+    });
     // 빈 곳을 잡고 끌면 그림이 움직인다
     let from = null, dragged = false;
     host.addEventListener('pointerdown', (e) => { const m = e.target.closest('.tmap'); dragged = false; if (!m || e.button || e.pointerType === 'touch') return; from = { x: e.clientX, y: e.clientY, l: m.scrollLeft, t: m.scrollTop, m }; });
@@ -195,5 +212,5 @@
     };
   }
 
-  window.requestView = { country, info, wire, whoHtml, map, mount, group, curl, say, level };
+  window.requestView = { country, info, wire, whoHtml, map, mount, pickLine, group, curl, say, level };
 })();
