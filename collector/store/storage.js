@@ -341,7 +341,7 @@ const api = {
     db.exec('BEGIN');
     try {
       for (const [table, col] of T) { try { rows += Number(db.prepare(`DELETE FROM ${table} WHERE ${col} = ?`).run(name).changes) || 0; } catch { /* 아직 만들어지지 않은 표 */ } }
-      try { rows += Number(db.prepare('DELETE FROM logs WHERE kind = ? AND name = ?').run(kind, name).changes) || 0; } catch { }
+      try { rows += Number(db.prepare('DELETE FROM logs WHERE kind = ? AND name = ?').run(kind, name).changes) || 0; db.prepare('DELETE FROM web_hits WHERE kind = ? AND name = ?').run(kind, name); } catch { }
       rows += Number(db.prepare('DELETE FROM events WHERE tkind = ? AND tname = ?').run(kind, name).changes) || 0;
       api.incidents.forget(kind, name);
       db.exec('COMMIT');
@@ -512,6 +512,8 @@ const api = {
   },
 
   // 추적 번호 하나에 묶인 요청들 (여러 서비스를 거친 흐름)
+  // 그 무렵에 끝난 요청들 (웹서버의 접속 기록과 맞춰 본다)
+  txNear: (name, from, to) => db.prepare('SELECT id, name AS app, t_end AS end, elapsed, error IS NOT NULL AS err, service, url, st, sql_time AS sqlTime, api_time AS apiTime FROM tx INDEXED BY tx_i WHERE name = ? AND t_end BETWEEN ? AND ? LIMIT 5000').all(name, from, to),
   traceRows: (trace) => withLeaves(db.prepare('SELECT id, name AS app, service, t_end - elapsed AS start, t_end AS end, elapsed, error, parent, st, url, sql_time AS sqlTime, api_time AS apiTime, json FROM tx WHERE trace = ? ORDER BY start LIMIT 300').all(trace)),
 
   txById(id) {

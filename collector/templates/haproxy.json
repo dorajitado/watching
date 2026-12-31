@@ -6,6 +6,7 @@
     "text": "HAProxy 설정에 지표 주소를 엽니다",
     "code": "frontend metrics\n  bind :8404\n  mode http\n  http-request use-service prometheus-exporter if { path /metrics }"
   },
+  "logs": { "files": ["/var/log/haproxy.log"] },
   "limit": "HAProxy 2.4 이상이고, Prometheus 기능을 넣어 만든 것이어야 합니다. haproxy -vv 결과에 prometheus-exporter 가 있으면 됩니다.",
   "values": {
     "sess":  { "metric": "haproxy_frontend_current_sessions" },

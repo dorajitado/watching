@@ -193,17 +193,19 @@
     if (!isMw()) return;
     const name = cur.name, my = ++wants;
     if (fresh) redo = true;
-    if (fresh && (!V || V.name !== name)) { V = null; $('mwKpis').innerHTML = ''; $('mwTable').innerHTML = ''; $('mwNote').innerHTML = ''; layCharts(); for (const id of ['mwRules', 'mwConf', 'mwFile']) $(id).innerHTML = '<div class="empty">불러오는 중…</div>'; }
+    if (fresh && (!V || V.name !== name)) { V = null; $('mwKpis').innerHTML = ''; $('mwTable').innerHTML = ''; $('mwNote').innerHTML = ''; layCharts(); $('mwLogConf').innerHTML = ''; for (const id of ['mwRules', 'mwConf', 'mwFile']) $(id).innerHTML = '<div class="empty">불러오는 중…</div>'; }
     const to = FIXED ? FIXED.to : Date.now(), from = FIXED ? FIXED.from : to - (RANGE || 1800000);
     const d = await fetch(`/api/mw/${encodeURIComponent(name)}?from=${from}&to=${to}`).then((r) => (r.ok ? r.json() : null)).catch(() => null);
     if (my !== wants || !isMw() || cur.name !== name || !d) return;
     V = d; range = { from, to };
     layCharts();
     renderDash();
-    if (redo) { redo = false; renderRules(); renderConf(); renderFile(); }
+    if (redo) { redo = false; renderRules(); renderConf(); renderFile(); window.mwLogs.drawConf(); }
+    window.mwLogs.render();
     redraw();
   }
-  window.loadMw = load;
+  window.loadMw = (fresh) => { if (window.mwLogs) window.mwLogs.load(fresh); return load(fresh); };
+  window.mwNow = () => (V && isMw() && V.name === cur.name ? V : null);
   // 실시간으로 온 값: 기간을 정하지 않았을 때만 그래프 끝에 이어 붙인다
   window.liveMw = (d) => {
     if (!V || V.name !== d.agent) return;

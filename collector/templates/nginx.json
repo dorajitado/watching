@@ -10,7 +10,18 @@
     "text": "Nginx 설정에 상태 페이지를 켭니다 (한 번만). IP 를 넣었는데도 막혔다고 나오면 이 웹서버의 접속 로그 맨 앞에 찍힌 IP 를 넣으세요 (도커로 띄웠으면 도커 네트워크의 주소로 찍힙니다)",
     "code": "server {\n  listen 8080;\n  location /stub_status {\n    stub_status;\n    allow 127.0.0.1;\n    allow <수집 서버 IP>;\n    deny all;\n  }\n}"
   },
-  "limit": "무료 Nginx 의 상태 페이지에는 응답 코드(404 · 502)와 응답시간이 없습니다. 이 화면으로는 볼 수 없습니다.",
+  "logs": {
+    "files": ["/var/log/nginx/access.log", "/var/log/nginx/error.log"],
+    "format": {
+      "text": "Nginx 의 기본 로그에는 걸린 시간이 없습니다. http { } 안에 형식을 하나 만들고 access_log 에 그 이름을 적은 뒤 다시 읽게 합니다 (nginx -s reload). 그다음 위 목록의 '형식 확인'에 log_format 줄을 붙여 넣습니다.",
+      "code": "log_format watching '$remote_addr - $remote_user [$time_local] \"$request\" $status $body_bytes_sent '\n                    '\"$http_referer\" \"$http_user_agent\" $request_time';\naccess_log /var/log/nginx/access.log watching;"
+    },
+    "trace": {
+      "text": "그대로 두면 주소와 시각이 비슷한 요청을 찾아 보여 줍니다. 아래처럼 하면 요청마다 번호가 붙어 정확히 그 요청이 열립니다. map 과 log_format 은 http { } 안에, proxy_set_header 는 앱으로 넘기는 location 안에 넣습니다. 이미 번호를 달고 온 요청은 그 번호를 그대로 씁니다.",
+      "code": "map $request_id $wt_span { \"~^(?<wt_half>.{16})\" $wt_half; }\nmap $http_traceparent $wt_trace { \"\" \"00-$request_id-$wt_span-01\"; default $http_traceparent; }\nlog_format watching '$remote_addr - $remote_user [$time_local] \"$request\" $status $body_bytes_sent '\n                    '\"$http_referer\" \"$http_user_agent\" $request_time $wt_trace';\n\nproxy_set_header traceparent $wt_trace;"
+    }
+  },
+  "limit": "무료 Nginx 의 상태 페이지에는 응답 코드(404 · 502)와 응답시간이 없습니다. 접속 로그를 이으면 볼 수 있습니다.",
   "values": {
     "active": { "metric": "active" },
     "req": { "metric": "requests", "calc": "rate" },

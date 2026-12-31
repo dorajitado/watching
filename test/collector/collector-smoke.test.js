@@ -50,7 +50,7 @@ test('조회 주소는 어느 것도 서버 오류를 내지 않는다', async (
   const paths = ['/', '/app.js', '/login.html', '/browser.js', '/replay.js', '/install/ca.crt', '/install/watching-agent.jar', '/install.ps1',
     '/api/auth/state', '/api/projects', '/api/users', '/api/custom-rules', '/api/db/db', '/api/db-cmd/nope', '/api/net/switch', '/api/report', '/api/dashboards',
     '/api/anomaly?kind=server&name=sv', '/api/audit', '/api/audit?format=csv', '/api/api-keys', '/api/audit-verify', '/api/usage', '/api/usage?days=7',
-    '/api/logs?kind=server&name=sv', '/api/logs?kind=app&name=app&q=boom', '/api/log-rules', '/api/settings', '/api/project', '/api/storage',
+    '/api/logs?kind=server&name=sv', '/api/logs?kind=app&name=app&q=boom', '/api/logs?kind=mw&name=none', '/api/mw-web?name=none', '/api/log-tx?id=x', '/api/log-sources', '/api/log-rules', '/api/settings', '/api/project', '/api/storage',
     '/api/app/app/runtime', '/api/app/app/otel-metrics', '/api/app/app/releases', '/api/app/app/releases?rel=v1', '/api/app/app/stats', '/api/app/app/tx', '/api/app/app/tx?sort=recent&limit=5&offset=1&service=GET', '/api/app/app/services', '/api/app/app/range',
     '/api/diag/nope', '/api/trace/' + 'a'.repeat(32), '/api/trace/bad', '/api/tx/nope', '/api/rum/trace/nope',
     '/api/web/site/summary', '/api/web/site/list', '/api/web/site/list?type=error', '/api/web/site/sessions', '/api/web/site/session?sid=nope', '/api/web/site/paths', '/api/web/site/releases', '/api/web/site/replay?sid=' + 'a'.repeat(16), '/api/web/site/settings',
