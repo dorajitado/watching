@@ -569,17 +569,19 @@ const lru = (max) => { const m = new Map(); return { get: (k) => m.get(k), has: 
 // 테이블이 많은 DB 에서 무거워질 수 있는 조회: 정한 간격보다 자주 하지 않고, 오래 걸렸으면 그 200배를 쉰다 (DB 가 쓰는 시간이 0.5% 를 넘지 않게). 그 사이에는 앞의 결과를 쓴다
 function spaced() {
   const kept = new Map();
-  return async (key, every, fn, fallback) => {
+  const run = async (key, every, fn, fallback) => {
     const k = kept.get(key) || { v: fallback, got: false, next: 0, err: null };
     if (Date.now() >= k.next) {
       const t = Date.now();
-      try { k.v = await fn(); k.got = true; k.err = null; } catch (e) { if (e && e.lost) throw e; k.err = e; }
+      try { k.v = await fn(); k.got = true; k.at = t; k.err = null; } catch (e) { if (e && e.lost) throw e; k.err = e; }
       k.next = Date.now() + Math.max(k.err && !k.err.timeout ? 60000 : every, (Date.now() - t) * 200);
       kept.set(key, k);
     }
     if (k.err && !k.got) throw k.err; // 한 번도 읽지 못했으면 "없다"가 아니라 "못 읽었다"로 알린다
     return k.v;
   };
+  run.at = (key) => (kept.get(key) || {}).at || null; // 지금 쓰는 값을 언제 읽었나
+  return run;
 }
 // 앞의 값과 견주어 1초에 얼마나 늘었는지
 function rates() {
@@ -760,8 +762,10 @@ function oracle(db) {
           WHERE (p.operation = 'INDEX' OR (p.operation = 'TABLE ACCESS' AND p.options LIKE '%FULL%')) AND p.object_owner IN (${USERS}) GROUP BY NVL(i.table_owner, p.object_owner), NVL(i.table_name, p.object_name)`, [], true), null) || []) reads.set(`${r.owner}.${r.name}`, r);
         const read = (t, k) => num((reads.get(`${t.owner}.${t.tbl}`) || {})[k]);
         const now = Date.now();
-        return rows.map((t) => ({ name: `${t.owner}.${t.tbl}`, rows: num(t.num_rows), size: num(t.total), idxSize: num(t.idx), seqScan: read(t, 'seq'), seqRows: null, idxScan: read(t, 'idx'), idxRows: null, dead: null, ana: t.ana == null ? null : now - num(t.ana) * 1000 })).sort((a, b) => b.size - a.size);
+        return rows.map((t) => ({ name: `${t.owner}.${t.tbl}`, rows: t.num_rows == null ? null : num(t.num_rows), // 통계를 낸 적이 없으면 0 이 아니라 모르는 것이다 (세어 보면 DB 에 짐이 된다)
+           size: num(t.total), idxSize: num(t.idx), seqScan: read(t, 'seq'), seqRows: null, idxScan: read(t, 'idx'), idxRows: null, dead: null, ana: t.ana == null ? null : now - num(t.ana) * 1000 })).sort((a, b) => b.size - a.size);
       }, []));
+      out.tablesAt = slow.at('tables');
       // 쓰이지 않은 인덱스 (12.2 이상). 만든 지 하루가 안 된 것은 아직 판단하지 않는다
       out.unused = await tryIt('usage', () => slow('unused', 600000, async () => {
         const used = new Set((await q('SELECT owner, name FROM dba_index_usage WHERE total_access_count > 0', [], true)).map((x) => `${x.owner}.${x.name}`));
@@ -1014,6 +1018,7 @@ function mssql(db) {
           FROM sys.dm_db_partition_stats p JOIN sys.objects o ON o.object_id = p.object_id WHERE o.type = 'U' AND o.is_ms_shipped = 0 GROUP BY o.object_id, o.schema_id, o.name) t
           LEFT JOIN (SELECT object_id, SUM(CASE WHEN index_id < 2 THEN user_scans ELSE 0 END) AS seq, SUM(user_seeks + user_lookups + CASE WHEN index_id > 1 THEN user_scans ELSE 0 END) AS idx FROM sys.dm_db_index_usage_stats WHERE database_id = DB_ID() GROUP BY object_id) u ON u.object_id = t.object_id ORDER BY t.size DESC`, true))
         .map((t) => ({ name: named(name, t.sch, t.name), rows: num(t.n_rows), size: num(t.size), idxSize: num(t.ix), seqScan: num(t.seq), seqRows: null, idxScan: num(t.idx_use), idxRows: null, dead: null, ana: t.ana ? new Date(t.ana).getTime() : null })))).sort((a, b) => b.size - a.size).slice(0, 100), []);
+      out.tablesAt = slow.at('tables');
       out.unused = await slow('unused', 300000, async () => (await each(async (name) => (await inDb(name, `SELECT TOP 50 OBJECT_SCHEMA_NAME(i.object_id) AS sch, OBJECT_NAME(i.object_id) AS tbl, i.name, (SELECT SUM(p.reserved_page_count) * 8192 FROM sys.dm_db_partition_stats p WHERE p.object_id = i.object_id AND p.index_id = i.index_id) AS size
           FROM sys.indexes i JOIN sys.objects o ON o.object_id = i.object_id AND o.type = 'U' AND o.is_ms_shipped = 0 LEFT JOIN sys.dm_db_index_usage_stats u ON u.database_id = DB_ID() AND u.object_id = i.object_id AND u.index_id = i.index_id
           WHERE i.index_id > 1 AND i.is_unique = 0 AND i.is_disabled = 0 AND i.is_hypothetical = 0 AND COALESCE(u.user_seeks + u.user_scans + u.user_lookups, 0) = 0 ORDER BY 4 DESC`, true)).map((x) => ({ table: named(name, x.sch, x.tbl), name: x.name, size: x.size == null ? null : num(x.size) })))).sort((a, b) => (b.size || 0) - (a.size || 0)).slice(0, 50), []);
@@ -1158,7 +1163,8 @@ for (const db of LIST) {
       waitAgg = new Map();
       waitTicks = 0;
     } catch (e) {
-      const raw = (e.message || String(e)).replace(/\s*\(CONNECTION_ID=[^)]*\)|\s*Help: https:\S+/g, ''); // 매번 달라지는 번호는 뺀다
+      const inner = [...((e.cause && e.cause.errors) || e.errors || []), e.cause].map((x) => x && x.message).filter((m) => m && !String(e.message).includes(m)); // tedious 는 진짜 이유를 안쪽 에러에 담는다 ("Could not connect (sequence)")
+      const raw = [e.message || String(e), inner[0]].filter(Boolean).join(' — ').replace(/\s*\(CONNECTION_ID=[^)]*\)|\s*Help: https:\S+/g, ''); // 매번 달라지는 번호는 뺀다
       // 흔한 접속 실패는 무슨 뜻인지 먼저 말해 준다
       const why = /ECONNREFUSED|NJS-511|ORA-12541/.test(`${e.code} ${raw}`) ? 'DB 가 접속을 받지 않습니다 (꺼져 있거나 주소 · 포트가 다릅니다)'
         : /ENOTFOUND|EAI_AGAIN|NJS-530/.test(`${e.code} ${raw}`) ? 'DB 주소를 찾을 수 없습니다'

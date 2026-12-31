@@ -66,8 +66,8 @@ module.exports = function createDbmon({ note, storage, touch, broadcast, setAler
   const cleanStats = (st, now) => {
     if (st.error) return { t: now, error: str(st.error, 200), tables: [], unused: [], stmts: [], stmtState: 'error', notes: [] };
     return {
-      t: now, since: nn(st.since),
-      tables: arr(st.tables, 100).map((x) => ({ name: str(x.name, 130), rows: nn(x.rows), size: nn(x.size), idxSize: nn(x.idxSize), seqScan: opt(x.seqScan), seqRows: opt(x.seqRows), idxScan: opt(x.idxScan), idxRows: opt(x.idxRows), dead: opt(x.dead), ins: opt(x.ins), upd: opt(x.upd), del: opt(x.del), vac: opt(x.vac), ana: opt(x.ana) })),
+      t: now, since: nn(st.since), tablesAt: opt(st.tablesAt), // 테이블을 잰 때 (천천히 모으는 DB 만 보낸다)
+      tables: arr(st.tables, 100).map((x) => ({ name: str(x.name, 130), rows: opt(x.rows), size: nn(x.size), idxSize: nn(x.idxSize), seqScan: opt(x.seqScan), seqRows: opt(x.seqRows), idxScan: opt(x.idxScan), idxRows: opt(x.idxRows), dead: opt(x.dead), ins: opt(x.ins), upd: opt(x.upd), del: opt(x.del), vac: opt(x.vac), ana: opt(x.ana) })),
       params: arr(st.params, 80).map((x) => ({ name: str(x.name, 80), value: str(x.value, 300), set: x.set == null ? null : !!x.set, wait: !!x.wait })),
       spaces: arr(st.spaces, 200).map((x) => ({ name: str(x.name, 130), kind: ['data', 'log', 'temp', 'undo'].includes(x.kind) ? x.kind : 'data', used: nn(x.used), size: opt(x.size), max: opt(x.max), note: str(x.note, 40) })),
       unused: arr(st.unused, 50).map((x) => ({ table: str(x.table, 130), name: str(x.name, 130), size: opt(x.size) })),

@@ -74,7 +74,7 @@
       ? `<span class="st warning">! 테이블이 보이지 않습니다.</span> 테이블이 있지만 이 계정으로는 볼 수 없습니다. ${grant('tables')} 을 주면 이름과 크기가 보입니다. 테이블의 내용을 읽는 권한은 아닙니다.`
       : !big
       ? '<span class="st ok">✓</span> 아직 테이블이 없습니다.'
-      : `<span class="st ${full.length || unused.length ? 'warning' : 'ok'}">${full.length || unused.length ? '! 살펴볼 곳 있음' : '✓ 정상'}</span> 가장 큰 테이블은 <b class="mono">${esc(big.name)}</b> (${fmtBytes(big.size)} · 약 ${cnt(big.rows)}행) 입니다. ` +
+      : `<span class="st ${full.length || unused.length ? 'warning' : 'ok'}">${full.length || unused.length ? '! 살펴볼 곳 있음' : '✓ 정상'}</span> 가장 큰 테이블은 <b class="mono">${esc(big.name)}</b> (${fmtBytes(big.size)}${big.rows == null ? '' : ` · 약 ${cnt(big.rows)}행`}) 입니다. ` +
         (noUsage ? '읽는 방식과 인덱스 사용 여부는 권한이 없어 볼 수 없습니다.' : `인덱스 없이 전체를 훑는 테이블 <b>${full.length}개</b>, 한 번도 쓰이지 않은 인덱스 <b>${unused.length}개</b>.`);
     const since = st.since ? `${day(st.since)} 부터 쌓인 통계` : E().since;
     const how = (t) => {
@@ -91,7 +91,7 @@
     };
     return `<div class="verdict">${lead}</div>` + dbMore.spaces(st, (st.notes || []).includes('spaces') ? grant('spaces') : '') +
       (big
-        ? dbMore.tables(R, tsort, E(), `테이블 <span class="note">${tables.length > 50 ? '50개까지 · ' : `${tables.length}개 · `}${since} · 1분마다 갱신 (${fmtTime(st.t)} 기준)</span>`, how, noUsage ? `<div class="note" style="margin-top:8px">"어떻게 읽나"와 안 쓰는 인덱스는 이 계정으로 볼 수 없습니다. ${grant('usage')} 을 주면 보입니다.</div>` : `<div class="note" style="margin-top:8px">전체 훑기 = 인덱스를 쓰지 않고 테이블을 처음부터 끝까지 읽는 것. 작은 테이블은 괜찮지만, 큰 테이블에서 자주 일어나면 인덱스가 필요합니다.${E().readNote ? ` ${E().readNote}` : ''}</div>`)
+        ? dbMore.tables(R, tsort, E(), `테이블 <span class="note">${tables.length > 50 ? '50개까지 · ' : `${tables.length}개 · `}${since} · ${st.tablesAt ? `${fmtTime(st.tablesAt)} 에 잰 값 (${E().tableEvery || '5분'}마다 다시 잽니다)` : `1분마다 갱신 (${fmtTime(st.t)} 기준)`}</span>`, how, noUsage ? `<div class="note" style="margin-top:8px">"어떻게 읽나"와 안 쓰는 인덱스는 이 계정으로 볼 수 없습니다. ${grant('usage')} 을 주면 보입니다.</div>` : `<div class="note" style="margin-top:8px">전체 훑기 = 인덱스를 쓰지 않고 테이블을 처음부터 끝까지 읽는 것. 작은 테이블은 괜찮지만, 큰 테이블에서 자주 일어나면 인덱스가 필요합니다.${E().readNote ? ` ${E().readNote}` : ''}</div>`)
         : '') +
       (unused.length
         ? '<div class="panel" style="margin-top:10px"><h2>한 번도 쓰이지 않은 인덱스 <span class="note">읽을 때는 안 쓰이는데, 쓸 때마다 같이 고쳐야 해서 느려지고 자리도 차지합니다</span></h2>' +

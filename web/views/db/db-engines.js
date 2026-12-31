@@ -1,5 +1,6 @@
 // DB 종류마다 다른 이름 · 안내 · 지표. 화면(db-view.js · db-more.js)은 종류를 묻지 않고 여기에 적힌 것만 읽는다.
 // 새 DB 를 더할 때: agent/db-agent.js 의 ENGINES 에 한 줄, 여기에 한 묶음, "대상 추가"(admin/add-view.js)의 DB 에 한 묶음을 더한다.
+//   tableEvery  테이블을 얼마마다 재나 (무거울 수 있어 천천히 재는 DB)
 //   need   권한이 모자랄 때 알려 줄 SQL (process 세션 · locks 락 관계 · tables 테이블 · repl 복제 · stmts 문장 통계 · usage 인덱스 사용 · spaces 저장 공간)
 //   extras 그 DB 에만 있는 지표: [이름, 제목, 모양(n 수 · s 초 · b 크기 · bs 초당 크기), 설명]. 앞의 넷은 그래프로도 보인다
 //   waits  대기 이름 → 우리말. 앞에서부터 맞는 것을 쓴다
@@ -22,7 +23,7 @@ window.DBE = (() => {
       waits: [[/^Lock: row$/, '락 대기 — 다른 세션이 쥔 행 락을 기다림'], [/metadata lock/i, '락 대기 — 테이블 구조 변경(DDL) 때문에 기다림'], [/^(executing|Sending data)$/i, '실행 중 — 행을 읽고 쓰는 중'], [/^User sleep$/i, '일부러 쉬는 중 (SLEEP)'], [/^statistics$/i, '실행 계획을 세우는 중'], [/sort/i, '정렬하는 중'], [/tmp table|temporary/i, '임시 테이블을 만드는 중'], [/^updating/i, '행을 고치는 중'], [/commit/i, '저장 확정(커밋)을 기다리는 중'], [/lock/i, '락 대기']],
     },
     oracle: {
-      name: 'Oracle', need: all(ORA), dates: 'ana', sizeNote: '테이블스페이스에서 쓰는 크기', connNote: 'DB 자신의 작업 포함', isLock: /enq: |library cache (lock|pin)|row cache lock/,
+      name: 'Oracle', need: all(ORA), tableEvery: '10분', dates: 'ana', sizeNote: '테이블스페이스에서 쓰는 크기', connNote: 'DB 자신의 작업 포함', isLock: /enq: |library cache (lock|pin)|row cache lock/,
       temp: { ...BASE.temp, title: '임시 테이블스페이스', note: '초당 · 메모리(PGA)가 모자라 디스크에 쓴 양' },
       readNote: '어떻게 읽었는지는 DB 의 문장 보관함(shared pool)에 남아 있는 문장으로 셉니다.', unusedNote: 'Oracle 은 인덱스 사용을 표본으로 재므로, 아주 드물게 쓰는 인덱스는 빠졌을 수 있습니다.',
       extras: [['execs', '초당 SQL 실행', 'n', '프로시저 안의 것까지'], ['hardParse', '초당 하드 파싱', 'n', '문장을 새로 해석한 수 · 많으면 값을 바인드 변수로 넘기세요'], ['redo', '리두 발생량', 'bs', '변경 기록이 쌓이는 속도'], ['readBytes', '디스크 읽기', 'bs', '데이터 파일에서 읽은 양'], ['sga', 'SGA', 'b', '모든 세션이 함께 쓰는 메모리'], ['pga', 'PGA', 'b', '세션마다 따로 쓰는 메모리의 합']],
