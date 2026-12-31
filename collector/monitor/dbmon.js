@@ -44,8 +44,8 @@ module.exports = function createDbmon({ note, storage, touch, broadcast, setAler
     const ss = busy.sort((a, b) => blocks.has(b.id) - blocks.has(a.id) || RANK[a.state] - RANK[b.state] || b.runMs - a.runMs).slice(0, SNAP_MAX).map((x) => ({ ...x, sql: x.sql.slice(0, 500) }));
     insSnap.run(name, s.t, zlib.deflateRawSync(JSON.stringify({ ss, idle: s.sessions.length - busy.length, more: busy.length - ss.length })));
   }
-  // 값만 다른 같은 문장을 하나로 묶는다
-  const shape = (sql) => String(sql).replace(/'(?:[^'\\]|\\.|'')*'/g, '?').replace(/\b\d+(\.\d+)?\b/g, '?').replace(/\(\s*\?(\s*,\s*\?)+\s*\)/g, '(?)').replace(/\s+/g, ' ').trim().slice(0, 600);
+  // 값만 다른 같은 문장을 하나로 묶는다. 숫자는 1.5e0 · 0x1f 로도 적힌다
+  const shape = (sql) => String(sql).replace(/'(?:[^'\\]|\\.|'')*'/g, '?').replace(/\b0x[0-9a-f]+\b|\b\d+(?:\.\d+)?(?:e[+-]?\d+)?\b/gi, '?').replace(/\(\s*\?(\s*,\s*\?)+\s*\)/g, '(?)').replace(/\s+/g, ' ').trim().slice(0, 600);
 
   // ---------- 에이전트가 보낸 값 다듬기 ----------
   const str = (v, n) => (v == null ? '' : String(v)).slice(0, n);

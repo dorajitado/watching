@@ -20,6 +20,7 @@
 //   PostgreSQL  GRANT pg_monitor TO 계정;                       -- 다른 사용자의 세션 · 복제 상태
 //               (문장 통계는 pg_stat_statements 확장이 켜져 있을 때만)
 //   MySQL       GRANT PROCESS, REPLICATION CLIENT ON *.* TO 계정;   -- 다른 사용자의 세션 · 열린 트랜잭션 · 복제 상태
+//               GRANT REFERENCES ON *.* TO 계정;                    -- 테이블의 이름과 크기 (내용은 읽지 못한다)
 //               GRANT SELECT ON mysql.innodb_index_stats TO 계정;   -- (선택) 안 쓰는 인덱스의 크기
 //               GRANT SELECT ON performance_schema.* TO 계정;       -- 락 관계(누가 누구를 막는지, 테이블 구조 변경 포함) · 테이블/인덱스 사용 통계 · 문장 통계
 // 쿼리 취소 · 세션 끊기를 쓰려면 PostgreSQL pg_signal_backend 역할(슈퍼유저의 세션은 슈퍼유저만 가능), MySQL CONNECTION_ADMIN(또는 SUPER) 권한이 더 필요하다.
@@ -305,11 +306,37 @@ function postgres(db) {
 // ---------- MySQL · MariaDB ----------
 function mysql(db) {
   const my = require('mysql2/promise');
+  // 접속 주소에 DB 이름이 있으면 그 DB 만, 없으면 MySQL 이 스스로 쓰는 것을 뺀 모든 DB 를 본다. 여럿을 볼 때는 테이블 이름 앞에 DB 이름을 붙인다
+  const one = /^[a-z]+:\/\/[^/?#]*\/[^?#]/i.test(db.url);
+  const SYS = "('mysql', 'sys', 'performance_schema', 'information_schema')";
+  const mine = (col) => (one ? `${col} = DATABASE()` : `${col} NOT IN ${SYS}`);
+  const named = (schema, name) => (one ? name : `${schema}.${name}`);
   let c = null;
   let prev = null;
   let prevStmt = null;
   const limits = new Set(); // 권한이 모자라 못 보는 것
   const soft = gate();
+  // information_schema 는 볼 권한이 없는 테이블을 에러 없이 빼고 준다. 하나도 안 보이면, 정말 없는지 권한이 없는지 InnoDB 의 목록(PROCESS 권한)으로 가린다
+  async function hiddenTables() {
+    const [d] = one ? await q('SELECT DATABASE() AS n') : [];
+    for (const t of ['INNODB_TABLES', 'INNODB_SYS_TABLES']) { // MySQL 8 · MariaDB
+      try {
+        const rows = await q(`SELECT NAME AS n FROM information_schema.${t} WHERE NAME LIKE '%/%' AND SUBSTRING_INDEX(NAME, '/', 1) ${d ? '= ?' : `NOT IN ${SYS}`} LIMIT 1`, d ? [d.n] : []);
+        return rows.length > 0;
+      } catch (e) { if (e.lost) throw e; }
+    }
+    return false;
+  }
+  // DB 를 여럿 볼 때는 테이블 수만큼 무거워질 수 있어 1분에 한 번만 잰다
+  let sized = { t: 0, size: 0 };
+  async function sizeNow() {
+    if (!one && Date.now() - sized.t < 60000) return sized.size;
+    const [sz] = await q(`SELECT COALESCE(SUM(data_length + index_length), 0) AS size FROM information_schema.tables WHERE ${mine('table_schema')}`);
+    const hidden = num(sz.size) === 0 && await hiddenTables();
+    if (hidden) limits.add('tables'); else limits.delete('tables');
+    sized = { t: Date.now(), size: hidden ? null : num(sz.size) };
+    return sized.size;
+  }
   const connect = async () => {
     if (c) return c;
     let n;
@@ -359,12 +386,12 @@ function mysql(db) {
       if (light) return { sessions: await this.sessions() };
       const st = Object.fromEntries((await q("SHOW GLOBAL STATUS WHERE Variable_name IN ('Threads_connected','Threads_running','Questions','Com_commit','Com_rollback','Innodb_buffer_pool_read_requests','Innodb_buffer_pool_reads','Slow_queries','Innodb_row_lock_current_waits','Innodb_rows_read','Innodb_rows_inserted','Innodb_rows_updated','Innodb_rows_deleted','Created_tmp_disk_tables','Innodb_deadlocks')")).map((r) => [r.Variable_name, num(r.Value)]));
       const [v] = await q('SELECT @@max_connections AS max_conn, @@version AS version, DATABASE() AS dbname, CONNECTION_ID() AS me');
-      const [sz] = await q('SELECT COALESCE(SUM(data_length + index_length), 0) AS size FROM information_schema.tables WHERE table_schema = DATABASE()');
+      const size = await sizeNow();
       // 교착(데드락) 횟수: MariaDB 는 상태 값에, MySQL 은 InnoDB 지표 표에 있다 (PROCESS 권한이 있어야 보인다)
       if (st.Innodb_deadlocks == null) { const [d] = await soft('dead', () => q("SELECT `COUNT` AS n FROM information_schema.INNODB_METRICS WHERE NAME = 'lock_deadlocks'"), []); if (d) st.Innodb_deadlocks = num(d.n); }
       const sessions = await this.sessions();
       const now = Date.now();
-      const m = { conn: st.Threads_connected, maxConn: num(v.max_conn), size: num(sz.size), running: st.Threads_running };
+      const m = { conn: st.Threads_connected, maxConn: num(v.max_conn), size, running: st.Threads_running };
       if (prev) {
         const dt = Math.max(0.5, (now - prev.t) / 1000);
         const diff = (k) => Math.max(0, num(st[k]) - num(prev.st[k]));
@@ -450,10 +477,11 @@ function mysql(db) {
         return rows.map((r) => ({ name: r.Variable_name, value: MY_BYTES.has(r.Variable_name) ? size(num(r.Value)) : cut(r.Value, 200), set: by ? by.has(r.Variable_name) && by.get(r.Variable_name) !== 'COMPILED' : null, wait: false }));
       }, []);
       out.since = up ? Date.now() - num(up.Value) * 1000 : 0;
-      const tables = await q("SELECT table_name AS name, table_rows AS n_rows, data_length + index_length AS size, index_length AS idx_size FROM information_schema.tables WHERE table_schema = DATABASE() AND table_type = 'BASE TABLE' ORDER BY 3 DESC LIMIT 100");
+      const tables = await q(`SELECT table_schema AS db, table_name AS name, table_rows AS n_rows, data_length + index_length AS size, index_length AS idx_size FROM information_schema.tables WHERE ${mine('table_schema')} AND table_type = 'BASE TABLE' ORDER BY 4 DESC LIMIT 100`);
+      if (!tables.length && await hiddenTables()) out.notes.push('tables');
       // 인덱스 없이 읽은 행 수(index_name 이 비어 있는 줄)와 인덱스로 읽은 행 수. performance_schema 를 볼 권한이 필요하다
       let io = null;
-      try { io = await q('SELECT OBJECT_NAME AS tbl, INDEX_NAME AS idx, COUNT_READ AS n_read, COUNT_STAR AS n_all, COUNT_INSERT AS ins, COUNT_UPDATE AS upd, COUNT_DELETE AS del FROM performance_schema.table_io_waits_summary_by_index_usage WHERE OBJECT_SCHEMA = DATABASE() LIMIT 5000'); } catch (e) {
+      try { io = (await q(`SELECT OBJECT_SCHEMA AS db, OBJECT_NAME AS tbl, INDEX_NAME AS idx, COUNT_READ AS n_read, COUNT_STAR AS n_all, COUNT_INSERT AS ins, COUNT_UPDATE AS upd, COUNT_DELETE AS del FROM performance_schema.table_io_waits_summary_by_index_usage WHERE ${mine('OBJECT_SCHEMA')} LIMIT 5000`)).map((r) => ({ ...r, tbl: named(r.db, r.tbl) })); } catch (e) {
         if (e.lost) throw e;
         out.notes.push('usage');
       }
@@ -465,23 +493,23 @@ function mysql(db) {
         use.set(r.tbl, u);
       }
       out.tables = tables.map((t) => {
-        const u = use.get(t.name);
-        return { name: t.name, rows: num(t.n_rows), size: num(t.size), idxSize: num(t.idx_size), seqScan: null, seqRows: u ? u.seq : null, idxScan: null, idxRows: u ? u.idx : null, dead: null, ins: u ? u.ins : null, upd: u ? u.upd : null, del: u ? u.del : null };
+        const name = named(t.db, t.name), u = use.get(name);
+        return { name, rows: num(t.n_rows), size: num(t.size), idxSize: num(t.idx_size), seqScan: null, seqRows: u ? u.seq : null, idxScan: null, idxRows: u ? u.idx : null, dead: null, ins: u ? u.ins : null, upd: u ? u.upd : null, del: u ? u.del : null };
       });
       if (io) {
         // 켜진 뒤로 한 번도 쓰이지 않은 인덱스 (기본 키 · 중복 방지(UNIQUE) 인덱스는 뺀다)
-        const plain = new Set((await q('SELECT DISTINCT table_name AS tbl, index_name AS idx FROM information_schema.statistics WHERE table_schema = DATABASE() AND non_unique = 1 LIMIT 5000')).map((r) => `${r.tbl}\n${r.idx}`));
+        const plain = new Set((await q(`SELECT DISTINCT table_schema AS db, table_name AS tbl, index_name AS idx FROM information_schema.statistics WHERE ${mine('table_schema')} AND non_unique = 1 LIMIT 5000`)).map((r) => `${named(r.db, r.tbl)}\n${r.idx}`));
         let sizes = new Map();
-        try { sizes = new Map((await q("SELECT table_name AS tbl, index_name AS idx, stat_value * @@innodb_page_size AS size FROM mysql.innodb_index_stats WHERE database_name = DATABASE() AND stat_name = 'size'")).map((r) => [`${r.tbl}\n${r.idx}`, num(r.size)])); } catch (e) { if (e.lost) throw e; }
+        try { sizes = new Map((await q(`SELECT database_name AS db, table_name AS tbl, index_name AS idx, stat_value * @@innodb_page_size AS size FROM mysql.innodb_index_stats WHERE ${mine('database_name')} AND stat_name = 'size'`)).map((r) => [`${named(r.db, r.tbl)}\n${r.idx}`, num(r.size)])); } catch (e) { if (e.lost) throw e; }
         out.unused = io.filter((r) => r.idx != null && r.idx !== 'PRIMARY' && num(r.n_all) === 0 && plain.has(`${r.tbl}\n${r.idx}`))
           .map((r) => ({ table: r.tbl, name: r.idx, size: sizes.has(`${r.tbl}\n${r.idx}`) ? sizes.get(`${r.tbl}\n${r.idx}`) : null }))
           .sort((a, b) => (b.size || 0) - (a.size || 0)).slice(0, 50);
       }
       // 문장 통계: 1초보다 짧은 쿼리까지 DB 가 직접 세어 둔 것
       try {
-        const rows = await q(`SELECT DIGEST AS id, DIGEST_TEXT AS query, COUNT_STAR AS calls, SUM_TIMER_WAIT / 1e9 AS total_ms, AVG_TIMER_WAIT / 1e9 AS avg_ms, MAX_TIMER_WAIT / 1e9 AS max_ms,
+        const rows = await q(`SELECT ${one ? 'DIGEST' : "CONCAT(COALESCE(SCHEMA_NAME, ''), ' ', DIGEST)"} AS id, DIGEST_TEXT AS query, COUNT_STAR AS calls, SUM_TIMER_WAIT / 1e9 AS total_ms, AVG_TIMER_WAIT / 1e9 AS avg_ms, MAX_TIMER_WAIT / 1e9 AS max_ms,
           SUM_ROWS_EXAMINED AS examined, SUM_ROWS_SENT AS sent, SUM_NO_INDEX_USED AS no_index, UNIX_TIMESTAMP(LAST_SEEN) * 1000 AS last_seen, SUM_ROWS_AFFECTED AS changed, SUM_LOCK_TIME / 1e9 AS lock_ms, SUM_CREATED_TMP_DISK_TABLES AS tmp, SUM_ERRORS AS errs
-          FROM performance_schema.events_statements_summary_by_digest WHERE SCHEMA_NAME = DATABASE() AND DIGEST_TEXT IS NOT NULL ORDER BY SUM_TIMER_WAIT DESC LIMIT 80`);
+          FROM performance_schema.events_statements_summary_by_digest WHERE ${one ? mine('SCHEMA_NAME') : `(SCHEMA_NAME IS NULL OR ${mine('SCHEMA_NAME')})`} AND DIGEST_TEXT IS NOT NULL ORDER BY SUM_TIMER_WAIT DESC LIMIT 80`);
         const now = Date.now();
         const cur = new Map();
         out.stmts = rows.filter((x) => !OWN_MY.test(x.query || '')).slice(0, 50).map((x) => {

@@ -69,7 +69,10 @@
     const unused = st.unused || [];
     const big = tables[0];
     const total = tables.reduce((a, t) => a + t.size, 0) || 1;
-    const lead = !big
+    const denied = !big && (st.notes || []).includes('tables');
+    const lead = denied
+      ? `<span class="st warning">! 테이블이 보이지 않습니다.</span> 테이블이 있지만 이 계정으로는 볼 수 없습니다. ${grant('GRANT REFERENCES ON *.* TO 계정;', 'GRANT pg_monitor TO 계정;')} 을 주면 이름과 크기가 보입니다. 테이블의 내용을 읽는 권한은 아닙니다.`
+      : !big
       ? '<span class="st ok">✓</span> 아직 테이블이 없습니다.'
       : `<span class="st ${full.length || unused.length ? 'warning' : 'ok'}">${full.length || unused.length ? '! 살펴볼 곳 있음' : '✓ 정상'}</span> 가장 큰 테이블은 <b class="mono">${esc(big.name)}</b> (${fmtBytes(big.size)} · 약 ${cnt(big.rows)}행) 입니다. ` +
         (noUsage ? '읽는 방식과 인덱스 사용 여부는 권한이 없어 볼 수 없습니다.' : `인덱스 없이 전체를 훑는 테이블 <b>${full.length}개</b>, 한 번도 쓰이지 않은 인덱스 <b>${unused.length}개</b>.`);
@@ -232,7 +235,7 @@
       ['실행 중인 쿼리', active.length, '개', longest ? `가장 오래된 것 ${fmtMs(longest.runMs)} 째` : '지금 도는 쿼리 없음', longest && longest.runMs >= 30000 ? 'warning' : 'ok'],
       blind && !waiting.length ? ['락 대기', '?', '', '권한이 없어 볼 수 없음', 'warning'] : ['락 대기', waiting.length, '개', waiting.length ? '다른 세션을 기다리는 중' : '서로 막는 세션 없음', waiting.length ? 'critical' : 'ok'],
       ['캐시 적중률', m.hit == null ? '–' : m.hit.toFixed(1), '%', '메모리에서 바로 읽은 비율', m.hit != null && m.hit < 90 ? 'warning' : 'ok'],
-      ['DB 크기', fmtBytes(m.size || 0).split(' ')[0], fmtBytes(m.size || 0).split(' ')[1] || '', isMy() ? '테이블 + 인덱스' : '이 데이터베이스 전체'],
+      limited('tables') ? ['DB 크기', '?', '', '권한이 없어 볼 수 없음', 'warning'] : ['DB 크기', fmtBytes(m.size || 0).split(' ')[0], fmtBytes(m.size || 0).split(' ')[1] || '', isMy() ? '테이블 + 인덱스' : '이 데이터베이스 전체'],
     ]);
     el.querySelector('.dbH2').innerHTML = isMy() ? '초당 쿼리 <span class="note">건/초 · 일이 얼마나 들어오는지</span>' : '초당 트랜잭션 <span class="note">건/초 · 일이 얼마나 들어오는지</span>';
     const top = R.slow.slice(0, 3), dead = R.rows.reduce((a, r) => a + (r.deadlocks || 0), 0);

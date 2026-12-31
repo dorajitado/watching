@@ -17,7 +17,7 @@ window.dbMore = (() => {
 
   // ---------- 세션 하나 ----------
   // 이 SQL 을 지금 돌리고 있는 애플리케이션의 요청을 찾는다 (값을 뺀 글이 같은 것)
-  const shape = (s) => String(s || '').replace(/'(?:[^'\\]|\\.|'')*'/g, '?').replace(/\$\d+|\b\d+(\.\d+)?\b/g, '?').replace(/\s+/g, '').toLowerCase().slice(0, 200);
+  const shape = (s) => String(s || '').replace(/'(?:[^'\\]|\\.|'')*'/g, '?').replace(/\$\d+|\b0x[0-9a-f]+\b|\b\d+(?:\.\d+)?(?:e[+-]?\d+)?\b/gi, '?').replace(/\s+/g, '').toLowerCase().slice(0, 200);
   function owners(sql) {
     const k = shape(sql), out = [];
     if (k.length < 12 || typeof D === 'undefined') return out;

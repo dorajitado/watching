@@ -32,14 +32,14 @@
   // 미들웨어 준비 안내의 빈칸도 같은 주소로 채운다
   window.collectorAddr = () => addrOf('other');
   // 다른 서버가 부를 주소: 수집 서버가 이 PC 안에서 온 것만 받는 상태면 닿지 않으므로 이 PC 의 주소를 준다
-  window.signalAddr = () => (P().external ? { url: addrOf('other'), local: false } : { url: addrOf('here'), local: true });
+  window.signalAddr = (place) => ({ url: addrOf(place || (P().external ? 'other' : 'here')), external: !!P().external });
 
   // ---------- 시작 ----------
   window.openAdd = (kind, sample) => {
     const p = P();
     S = {
       kind, place: 'here', os: (p.platform ? p.platform === 'win32' : /Windows/.test(navigator.userAgent)) ? 'win' : 'unix', addr: '', name: '', named: false, cmd: '', sample: sample || 'java',
-      auto: false, bg: true, db: { type: 'pg', host: '127.0.0.1', port: '', base: '', pw: password() }, net: { host: '', comm: 'public' },
+      auto: false, bg: true, db: { type: 'pg', host: '127.0.0.1', port: '', base: '', pw: password() }, dnet: '', net: { host: '', comm: 'public' },
       opened: Date.now(), was: new Set([...D.targets.values()].filter((t) => t.kind === kind && alive(t)).map((t) => t.name)), found: '', rejected: null,
     };
     if (!LOCAL.test(location.hostname) || kind === 'web') S.place = 'other';
@@ -125,13 +125,26 @@
     pg: { name: 'PostgreSQL', scheme: 'postgres', port: 5432, pkg: 'pg', base: 'postgres', tail: '',
       sql: (pw) => `CREATE USER watching PASSWORD '${pw}';\nGRANT pg_monitor TO watching;` },
     mysql: { name: 'MySQL', scheme: 'mysql', port: 3306, pkg: 'mysql2', base: '', tail: `?ssl=${encodeURIComponent('{"rejectUnauthorized":false}')}`,
-      sql: (pw) => `CREATE USER 'watching'@'%' IDENTIFIED BY '${pw}';\nGRANT PROCESS, REPLICATION CLIENT ON *.* TO 'watching'@'%';\nGRANT SELECT ON sys.* TO 'watching'@'%';\nGRANT SELECT ON performance_schema.* TO 'watching'@'%';` },
+      sql: (pw) => `CREATE USER 'watching'@'%' IDENTIFIED BY '${pw}';\nGRANT PROCESS, REFERENCES, REPLICATION CLIENT ON *.* TO 'watching'@'%';\nGRANT SELECT ON sys.* TO 'watching'@'%';\nGRANT SELECT ON performance_schema.* TO 'watching'@'%';` },
     maria: { name: 'MariaDB', scheme: 'mysql', port: 3306, pkg: 'mysql2', base: '', tail: '',
-      sql: (pw) => `CREATE USER 'watching'@'%' IDENTIFIED BY '${pw}';\nGRANT PROCESS ON *.* TO 'watching'@'%';\nGRANT SELECT ON performance_schema.* TO 'watching'@'%';` },
+      sql: (pw) => `CREATE USER 'watching'@'%' IDENTIFIED BY '${pw}';\nGRANT PROCESS, REFERENCES ON *.* TO 'watching'@'%';\nGRANT SELECT ON performance_schema.* TO 'watching'@'%';` },
   };
 
+  // 컨테이너 안에서 127.0.0.1 은 그 컨테이너 자신이다. 이 PC 를 뜻한 것이면 도커가 정한 PC 의 이름으로 바꾼다
+  const reach = (host) => (S.place === 'docker' && LOCAL.test(host) ? 'host.docker.internal' : host);
+  // DB · 네트워크 장비를 지켜보는 프로그램을 컨테이너 하나로 띄운다. PowerShell · sh · Git Bash 에 그대로 붙여 넣을 수 있게, 안쪽 명령에는 따옴표를 쓰지 않고 /로 시작하는 경로도 적지 않는다 (Git Bash 가 윈도우 경로로 바꾼다)
+  const boxName = (role) => `watching-${role}-${expected()}`.replace(/[^\w.-]/g, '-');
+  function dockerRun(role, what, pkg) {
+    const p = P(), file = `${role}-agent.js`, env = { WATCHING_URL: S.addr, WATCHING_KEY: p.key, [role === 'db' ? 'WATCHING_DBS' : 'WATCHING_SNMP']: what };
+    let get = `wget -q --header x-watching-key:$WATCHING_KEY -O ${file} $WATCHING_URL/install/${file}`;
+    if (p.tls && p.selfSigned) {
+      env.WATCHING_CA = 'ca.pem';
+      get = `apk add -q curl && curl -fsSLk $WATCHING_URL/install/ca.crt -o ca.pem && echo ${p.caSha256}\\ \\ ca.pem | sha256sum -c - && curl -fsSL --cacert ca.pem -H x-watching-key:$WATCHING_KEY $WATCHING_URL/install/${file} -o ${file}`;
+    }
+    return `docker run -d --restart unless-stopped --name ${boxName(role)} --add-host host.docker.internal:host-gateway${S.dnet.trim() ? ` --network ${S.dnet.trim()}` : ''} ${Object.entries(env).map(([k, v]) => `-e '${k}=${v}'`).join(' ')} node:22-alpine sh -c 'cd && ${pkg ? `{ test -d node_modules/${pkg.split('@')[0]} || npm install --silent ${pkg}; } && ` : ''}${get} && exec node ${file}'`;
+  }
   // DB · 네트워크 장비를 지켜보는 프로그램: 재부팅해도 저절로 켜지게 서비스로 설치한다. 나중에 같은 PC 에서 다시 실행하면 목록에 더해진다
-  const monitor = (role, what) => ({
+  const monitor = (role, what, pkg) => (S.place === 'docker' ? { install: dockerRun(role, what, pkg), log: `docker logs ${boxName(role)}`, del: `docker rm -f ${boxName(role)}` } : {
     install: unix()
       ? fetchSh('install.sh', `--key ${P().key} --install-node --${role} '${what}'`, true)
       : fetchPs('install.ps1', `-Key ${q1(P().key)} -InstallNode -${role === 'db' ? 'Db' : 'Snmp'} ${q1(what)}`),
@@ -143,9 +156,9 @@
   const CODES = {
     server: () => ({
       run: unix()
-        ? fetchSh('install.sh', `--key ${P().key} --install-node${S.name ? ` --name '${S.name}'` : ''}${S.auto ? ' --auto-update' : ''}`, true)
+        ? fetchSh('install.sh', `--key ${P().key} --install-node${S.name ? ` --name '${S.name}'` : ''}${S.auto ? ' --auto-update' : ''}`, S.place !== 'docker')
         : fetchPs('install.ps1', `-Key ${q1(P().key)} -InstallNode${S.name ? ` -Name ${q1(S.name)}` : ''}${S.auto ? ' -AutoUpdate' : ''}`),
-      del: unix() ? fetchSh('install.sh', '--uninstall', true) : fetchPs('install.ps1', '-Uninstall'),
+      del: unix() ? fetchSh('install.sh', '--uninstall', S.place !== 'docker') : fetchPs('install.ps1', '-Uninstall'),
     }),
     app: () => {
       const n = appName(), cmd = S.cmd.trim() || sampleCmd(), args = `| sh -s -- --name '${n}'`, head = `{'x-watching-key': '${P().key}'}`;
@@ -167,10 +180,10 @@
     },
     db: () => {
       const t = DB[S.db.type], base = S.db.base.trim() || t.base, name = S.name || dbName();
-      const url = `${name}=${t.scheme}://watching:${encodeURIComponent(S.db.pw)}@${S.db.host.trim() || '127.0.0.1'}:${S.db.port.trim() || t.port}/${base}${t.tail}`;
+      const url = `${name}=${t.scheme}://watching:${encodeURIComponent(S.db.pw)}@${reach(S.db.host.trim() || '127.0.0.1')}:${S.db.port.trim() || t.port}/${base}${t.tail}`;
       return {
         sql: t.sql(S.db.pw),
-        ...monitor('db', url),
+        ...monitor('db', url, `${t.pkg}@${t.pkg === 'pg' ? 8 : 3}`),
         prep: unix()
           ? `mkdir -p watching-db && cd watching-db\n${getFile('db-agent.js')}\nnpm install --prefix . ${t.pkg}`
           : `mkdir watching-db -Force | Out-Null; cd watching-db\n${getFile('db-agent.js')}\nnpm.cmd install --prefix . ${t.pkg}`,
@@ -197,15 +210,16 @@
         <tr><td>node · npm 을 찾을 수 없습니다</td><td><span class="mono">https://nodejs.org</span> 에서 Node.js 를 설치한 뒤 창을 새로 열고 다시 실행하세요.</td></tr>
         <tr><td>아무 반응이 없음</td><td>실행한 폴더의 <span class="mono">.log</span> 파일에 이유가 적혀 있습니다.</td></tr>`;
   // 설치 단계 · 설치하지 않고 돌려 보기 · 지우기 (DB 와 네트워크 장비가 같이 쓴다)
-  const installStep = (n) => step(n, S.os === 'win' ? '관리자 권한 PowerShell 에 붙여 넣기' : '그 PC 의 터미널에 붙여 넣기', code('install') + '<span class="note">재부팅해도 저절로 다시 켜집니다. Node.js 가 없으면 설치 폴더 안에 받아서 씁니다.</span>', S.os === 'win' ? '시작 메뉴에서 PowerShell 을 오른쪽 클릭 → 관리자 권한으로 실행' : '');
-  const tryBox = (what) => more('설치하지 않고 잠깐 돌려 보기', `<p>관리자 권한이 없을 때 씁니다. 그 PC 에 Node.js 18 이상이 있어야 하고, PC 를 다시 켜면 멈춥니다.</p>${code('prep')}${code('run')}${bgBox()}`) +
-    more('지우는 방법', `<p>설치한 PC 에서 실행합니다. 이 ${what}만 빼기:</p>${code('drop')}<p>프로그램까지 모두 지우기:</p>${code('del')}`);
+  const installStep = (n) => (S.place === 'docker' ? step(n, '도커가 있는 PC 의 터미널에 붙여 넣기', code('install') + `<div class="two">${field('도커 네트워크', 'dnet', S.dnet, 'class="inp mono"', '선택 · 지켜볼 것도 컨테이너면 그 컨테이너의 네트워크 이름을 넣고, 1번 주소에는 컨테이너 이름을 적으세요')}</div><span class="note">컨테이너가 하나 뜨고, 도커가 켜질 때 저절로 다시 켜집니다. PowerShell 과 리눅스 터미널에서 똑같이 씁니다.</span>`) : step(n, S.os === 'win' ? '관리자 권한 PowerShell 에 붙여 넣기' : '그 PC 의 터미널에 붙여 넣기', code('install') + '<span class="note">재부팅해도 저절로 다시 켜집니다. Node.js 가 없으면 설치 폴더 안에 받아서 씁니다.</span>', S.os === 'win' ? '시작 메뉴에서 PowerShell 을 오른쪽 클릭 → 관리자 권한으로 실행' : ''));
+  const tryBox = (what) => (S.place === 'docker' ? more('안 될 때 · 지우는 방법', `<p>무엇 때문에 안 되는지 보기:</p>${code('log')}<p>지우기 (주소나 이름을 바꿔 다시 띄울 때도 먼저 지웁니다):</p>${code('del')}`) : more('설치하지 않고 잠깐 돌려 보기', `<p>관리자 권한이 없을 때 씁니다. 그 PC 에 Node.js 18 이상이 있어야 하고, PC 를 다시 켜면 멈춥니다.</p>${code('prep')}${code('run')}${bgBox()}`) +
+    more('지우는 방법', `<p>설치한 PC 에서 실행합니다. 이 ${what}만 빼기:</p>${code('drop')}<p>프로그램까지 모두 지우기:</p>${code('del')}`));
   const bgBox = () => `<label class="ck"><input type="checkbox" data-ck="bg"${S.bg ? ' checked' : ''}><span>창을 닫아도 계속 돌게 하기</span><span class="note">서버를 다시 켜면 이 명령을 한 번 더 실행해야 합니다</span></label>`;
   const VIEWS = {
     server: () => head('서버 연결', 'CPU · 메모리 · 디스크 · 네트워크 · 프로세스를 봅니다. 재부팅해도 저절로 다시 켜집니다.') +
-      where(1, '어느 서버를 지켜볼까요?') +
+      where(1, '어느 서버를 지켜볼까요?', true) +
       step(2, '이름', `<div class="two">${field('화면에 나올 이름', 'name', S.name, 'placeholder="비워 두면 그 서버의 이름을 씁니다" maxlength="60"', '선택')}</div>`) +
-      step(3, S.os === 'win' ? '관리자 권한 PowerShell 에 붙여 넣기' : '그 서버의 터미널에 붙여 넣기', code('run') +
+      step(3, S.place === 'docker' ? '컨테이너 안에서 root 로 실행하기' : S.os === 'win' ? '관리자 권한 PowerShell 에 붙여 넣기' : '그 서버의 터미널에 붙여 넣기', code('run') +
+        (S.place === 'docker' ? '<div class="note">이 컨테이너 하나를 서버처럼 봅니다. 컨테이너를 다시 켜면 이 명령을 한 번 더 실행해야 하므로, 계속 볼 것이면 시작 명령에 넣으세요. 컨테이너를 돌리는 PC 를 보려면 위에서 그 PC 를 고르고, 여러 컨테이너를 한꺼번에 보려면 목록의 "Docker 컨테이너"를 쓰세요.</div>' : '') +
         `<label class="ck"><input type="checkbox" data-ck="auto"${S.auto ? ' checked' : ''}><span>새 버전이 나오면 스스로 교체하기</span></label>`, S.os === 'win' ? '시작 메뉴에서 PowerShell 을 오른쪽 클릭 → 관리자 권한으로 실행' : '') +
       waitBox(4) +
       more('잘 안 될 때', `<table class="rules fix"><tbody>
@@ -236,9 +250,9 @@
     db: () => head('데이터베이스 연결', 'DB 에 접속할 수 있는 PC 한 곳에서 작은 프로그램을 돌립니다. <b>DB 서버에 설치할 것은 없습니다.</b>') +
       step(1, '어떤 DB 인가요?', `<div class="quick" style="margin-top:6px">${seg('dbtype', S.db.type, Object.entries(DB).map(([k, v]) => [k, v.name]))}</div>
         <div class="two">${field('DB 주소', 'db.host', S.db.host, 'class="inp mono" placeholder="127.0.0.1"')}${field('포트', 'db.port', S.db.port, `class="inp mono" inputmode="numeric" placeholder="${DB[S.db.type].port}"`)}
-        ${S.db.type === 'pg' ? field('DB 이름', 'db.base', S.db.base, 'class="inp mono" placeholder="postgres"') : ''}${field('화면에 나올 이름', 'name', S.name, `placeholder="${dbName()}" maxlength="60"`, '비워 두면 회색 글자를 씁니다')}</div>`) +
-      step(2, '모니터링 전용 계정 만들기', `${code('sql', 'SQL')}<div class="two">${field('비밀번호', 'db.pw', S.db.pw, 'class="inp mono"', '방금 만든 무작위 값입니다. 이미 계정이 있으면 그 비밀번호로 바꾸세요')}</div>`, 'DB 관리자 계정으로 실행합니다. 읽기 권한만 줍니다') +
-      where(3, '프로그램을 어디에서 돌릴까요?') +
+        ${field('DB 이름', 'db.base', S.db.base, `class="inp mono" placeholder="${DB[S.db.type].base || '비워 두면 모든 DB'}"`)}${field('화면에 나올 이름', 'name', S.name, `placeholder="${dbName()}" maxlength="60"`, '비워 두면 회색 글자를 씁니다')}</div>`) +
+      step(2, '모니터링 전용 계정 만들기', `${code('sql', 'SQL')}<div class="two">${field('비밀번호', 'db.pw', S.db.pw, 'class="inp mono"', '방금 만든 무작위 값입니다. 이미 계정이 있으면 그 비밀번호로 바꾸세요')}</div>`, 'DB 관리자 계정으로 실행합니다. 테이블의 내용은 읽지 못합니다') +
+      where(3, '프로그램을 어디에서 돌릴까요?', true) +
       installStep(4) +
       waitBox(5) +
       tryBox('DB') +
@@ -248,7 +262,7 @@
     net: () => head('네트워크 장비 연결', '장비에 설치할 것은 없습니다. 장비에 닿을 수 있는 PC 한 곳이 10초마다 장비를 읽습니다 (SNMP).') +
       step(1, '장비', `<div class="two">${field('장비 주소', 'net.host', S.net.host, 'class="inp mono" placeholder="192.168.0.1"')}${field('커뮤니티', 'net.comm', S.net.comm, 'class="inp mono"', '장비의 SNMP 설정에 적힌 이름')}${field('화면에 나올 이름', 'name', S.name, `placeholder="${netName()}" maxlength="60"`, '비워 두면 회색 글자를 씁니다')}</div>
         <span class="note">장비에서 SNMP(v2c) 읽기를 켜고, 아래 PC 의 주소만 허용해 두세요.</span>`) +
-      where(2, '프로그램을 어디에서 돌릴까요?') +
+      where(2, '프로그램을 어디에서 돌릴까요?', true) +
       installStep(3) +
       waitBox(4) +
       tryBox('장비') +
@@ -300,7 +314,9 @@
     const w = $('addWarn'), p = P();
     if (w) {
       const local = LOCAL.test((/^https?:\/\/([^/:]+|\[[^\]]+\])/.exec(S.addr) || ['', ''])[1]);
-      w.innerHTML = S.place === 'other' && !p.external
+      w.innerHTML = S.place === 'docker' && !p.external && p.platform === 'linux'
+        ? '<div class="lim"><b>지금 수집 서버는 이 PC 안에서 온 데이터만 받습니다.</b> 리눅스의 도커 컨테이너는 다른 PC 처럼 보이므로 <span class="mono">collector/project.json</span> 에 <span class="mono">"host": "0.0.0.0"</span> 을 넣고 수집 서버를 다시 켜세요.</div>'
+        : S.place === 'other' && !p.external
         ? `<div class="lim"><b>지금 수집 서버는 이 PC 안에서 온 데이터만 받습니다.</b> ${S.kind === 'web' ? '다른 사람의 브라우저' : '다른 서버'}에서 받으려면 <span class="mono">collector/project.json</span> 에 <span class="mono">"host": "0.0.0.0"</span> 을 넣고 수집 서버를 다시 켜세요.${S.kind === 'web' ? ' 이 PC 의 브라우저로 시험하는 것은 주소를 127.0.0.1 로 바꾸면 지금도 됩니다.' : ''}</div>`
         : S.place === 'other' && local && S.kind !== 'web' ? '<div class="lim">127.0.0.1 은 "그 서버 자신"을 뜻합니다. 다른 서버에서 닿을 수 있는 이 PC 의 주소로 바꾸세요.</div>'
         : S.place === 'other' && S.kind !== 'web' && (p.addrs || []).length > 1 && !p.publicUrl ? `<span class="note">이 PC 의 주소가 여러 개입니다. 닿지 않으면 다른 것으로 바꿔 보세요: ${p.addrs.map((a) => `<button class="lnk mono" type="button" data-addr="${esc(a.address)}">${esc(a.address)}</button>`).join(' · ')}</span>`

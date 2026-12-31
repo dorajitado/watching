@@ -3,8 +3,8 @@
   "desc": "일하는 프로세스 수 · 초당 요청 · 전송량",
   "read": "apache-status", "port": 80, "path": "/server-status?auto",
   "prep": {
-    "text": "Apache 설정에 상태 페이지를 켭니다 (mod_status)",
-    "code": "<Location \"/server-status\">\n  SetHandler server-status\n  Require ip <수집 서버 IP>\n</Location>"
+    "text": "Apache 설정에 상태 페이지를 켭니다 (mod_status). IP 를 넣었는데도 막혔다고 나오면 이 웹서버의 접속 로그 맨 앞에 찍힌 IP 를 넣으세요 (도커로 띄웠으면 도커 네트워크의 주소로 찍힙니다)",
+    "code": "<Location \"/server-status\">\n  SetHandler server-status\n  Require local\n  Require ip <수집 서버 IP>\n</Location>"
   },
   "values": {
     "busy":    { "metric": "BusyWorkers" },

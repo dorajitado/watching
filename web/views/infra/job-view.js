@@ -58,7 +58,10 @@
   // ---------- 작업에 붙일 명령 ----------
   let how = 'cron';
   const HOW = [['cron', '리눅스 cron'], ['sh', '셸 스크립트'], ['ps', '윈도우 PowerShell'], ['code', '프로그램 안에서']];
-  const urlOf = () => `${window.signalAddr().url}/job/${H.token}`;
+  let from = ''; // 작업이 도는 곳. 고르기 전에는 수집 서버의 설정에 맞춘다
+  const FROM = [['here', '수집 서버와 같은 PC'], ['docker', '도커 컨테이너 안'], ['other', '다른 서버']];
+  const place = () => from || (window.signalAddr().external ? 'other' : 'here');
+  const urlOf = () => `${window.signalAddr(place()).url}/job/${H.token}`;
   function code(j) {
     const u = urlOf(), [h, m] = (j.at || '02:00').split(':').map(Number);
     if (how === 'cron') return `${j.mode === 'every' ? (j.every < 60 ? `*/${j.every} * * * *` : j.every % 60 === 0 && j.every < 1440 ? `0 */${j.every / 60} * * *` : '0 0 * * *') : `${m} ${h} * * ${j.days && j.days.length ? j.days.join(',') : '*'}`}  /원래/쓰던/명령; curl -fsS -m 10 --retry 3 -o /dev/null ${u}/$?`;
@@ -72,9 +75,10 @@
     if (box.contains(document.activeElement) && /INPUT|SELECT/.test(document.activeElement.tagName)) return; // 적는 중에는 갈아엎지 않는다
     const html = !admin() ? '<div class="panel empty">설정과 신호 주소는 관리자만 볼 수 있습니다</div>' : `
       <div class="panel"><h2>작업 끝에 붙일 명령 <span class="note">${j.last ? '이미 신호를 받고 있습니다' : '이 명령이 한 번 돌면 기록이 시작됩니다'}</span></h2>
+        <div class="seg" role="group" aria-label="작업이 도는 곳" style="margin-bottom:8px">${FROM.map(([k, n]) => `<button type="button" data-jfrom="${k}" aria-pressed="${k === place()}">${n}</button>`).join('')}</div>
         <div class="seg" role="group" aria-label="붙일 곳">${HOW.map(([k, n]) => `<button type="button" data-jhow="${k}" aria-pressed="${k === how}">${n}</button>`).join('')}</div>
         <div class="code" style="margin-top:10px"><pre id="jCode">${known ? esc(code(j)) : '불러오는 중…'}</pre><button class="btn" type="button" data-jcopy aria-label="명령 복사">복사</button></div>
-        ${window.signalAddr().local ? '<div class="lim"><b>지금 수집 서버는 이 PC 안에서 보낸 신호만 받습니다.</b> 다른 서버의 작업이면 <span class="mono">collector/project.json</span> 에 <span class="mono">"host": "0.0.0.0"</span> 을 넣고 수집 서버를 다시 켜세요. 그러면 이 명령의 주소도 바뀝니다.</div>' : ''}
+        ${place() === 'other' && !window.signalAddr().external ? '<div class="lim"><b>지금 수집 서버는 이 PC 안에서 보낸 신호만 받습니다.</b> 다른 서버의 신호를 받으려면 <span class="mono">collector/project.json</span> 에 <span class="mono">"host": "0.0.0.0"</span> 을 넣고 수집 서버를 다시 켜세요. 그러면 이 명령의 주소도 바뀝니다.</div>' : ''}
         <p class="note">${HOW_NOTE[how]}</p>
         <div class="quick"><button class="btn" type="button" data-jtest>지금 신호 보내 보기</button><button class="btn" type="button" data-jrenew>주소 바꾸기</button><span class="msg" id="jMsg" role="status"></span></div>
         <p class="note">이 주소를 아는 사람은 누구나 "끝났다"는 신호를 보낼 수 있습니다. 다른 곳에 알려졌으면 주소를 바꾸세요.</p></div>
@@ -125,7 +129,7 @@
       const f = b.closest('form');
       for (const x of f.querySelectorAll('[data-jmode]')) x.setAttribute('aria-pressed', x === b);
       for (const x of f.querySelectorAll('[data-when]')) x.hidden = x.dataset.when !== b.dataset.jmode;
-    } else if (b.dataset.jhow) { how = b.dataset.jhow; b.blur(); drawConf(); } else if ('jcopy' in b.dataset) {
+    } else if (b.dataset.jfrom) { from = b.dataset.jfrom; b.blur(); drawConf(); } else if (b.dataset.jhow) { how = b.dataset.jhow; b.blur(); drawConf(); } else if ('jcopy' in b.dataset) {
       let ok = true;
       const pre = $('jCode');
       try { await navigator.clipboard.writeText(pre.textContent); } catch (err) { const r = document.createRange(); r.selectNodeContents(pre); const s = getSelection(); s.removeAllRanges(); s.addRange(r); try { ok = document.execCommand('copy'); } catch (e2) { ok = false; } }
