@@ -49,6 +49,7 @@ module.exports = function createAccess(S) {
       if (pm) tg = { kind: pm[1], name: dec(pm[2]) };
       else if (p === '/api/history') tg = { kind: ['server', 'url', 'web'].includes(q.get('kind')) ? q.get('kind') : 'app', name: q.get('name') || '' }; // 아래 처리와 같은 방식으로 종류를 정한다
       else if (p === '/api/logs' && q.get('tx')) tg = null; // 요청 하나의 로그: 여러 대상에 걸칠 수 있어 조회한 뒤 줄마다 거른다
+      else if (p === '/api/mw-web') tg = { kind: 'mw', name: q.get('name') || '' };
       else if (p === '/api/logs' || p === '/api/anomaly') tg = { kind: q.get('kind') || '', name: q.get('name') || '' };
       else if (['/api/report', '/api/usage', '/api/storage', '/api/custom-rules', '/api/log-rules'].includes(p) || p.startsWith('/api/rum/trace/') || p.startsWith('/api/trace/')) return sendJson(res, 403, { error: '일부 대상만 볼 수 있는 계정에서는 열 수 없는 화면입니다' });
       if (tg && !can(me, tg.kind, tg.name)) return sendJson(res, 403, { error: '이 대상을 볼 권한이 없습니다' });

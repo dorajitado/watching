@@ -82,7 +82,7 @@ module.exports = function createKinds({ storage, targets, servers, limit }) {
       for (const t of C.list) {
         const s = storage.slots('server', t.name, C.from, C.to);
         if (!s.length) continue;
-        const n = s.reduce((a, x) => a + x.n, 0), w = (k, l = s) => { const l2 = l.filter((x) => x[k] != null), m = l2.reduce((a, x) => a + x.n, 0); return m ? l2.reduce((a, x) => a + x[k] * x.n, 0) / m : null; };
+        const w = (k, l = s) => { const l2 = l.filter((x) => x[k] != null), m = l2.reduce((a, x) => a + x.n, 0); return m ? l2.reduce((a, x) => a + x[k] * x.n, 0) / m : null; };
         const top = (k) => s.reduce((a, x) => ((x[k] ?? -1) > (a[k] ?? -1) ? x : a), s[0]);
         const p95 = s.map((x) => x.cpu).sort((a, b) => a - b)[Math.min(s.length - 1, Math.floor(s.length * 0.95))];
         const cm = top('cpuMax'), mm = top('memMax'), mem = (x) => x.memMax ?? x.mem, d = s.filter((x) => x.disk != null), d0 = d.length ? d[0].disk : null, d1 = d.length ? d.at(-1).disk : null;

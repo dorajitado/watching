@@ -68,7 +68,6 @@
     const full = tables.filter(fullScan);
     const unused = st.unused || [];
     const big = tables[0];
-    const total = tables.reduce((a, t) => a + t.size, 0) || 1;
     const denied = !big && (st.notes || []).includes('tables');
     const lead = denied
       ? `<span class="st warning">! 테이블이 보이지 않습니다.</span> 테이블이 있지만 이 계정으로는 볼 수 없습니다. ${grant('GRANT REFERENCES ON *.* TO 계정;', 'GRANT pg_monitor TO 계정;')} 을 주면 이름과 크기가 보입니다. 테이블의 내용을 읽는 권한은 아닙니다.`

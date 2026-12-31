@@ -8,6 +8,9 @@ const { badName, oneLine } = require('../core/clean');
 const TIMEOUT = 5000, MAX_BYTES = 20e6, MAX_ROWS = 100;
 const LEVELS = ['warning', 'serious', 'critical'];
 const DOWN = { id: 'down', title: '응답 없음', for: 15, level: 'critical', about: '상태 페이지를 읽을 수 없음' };
+// 접속 로그를 이어 둔 것에만 있는 알림. 상태 페이지가 아니라 로그로 판단한다
+const HTTP_MIN = 10, HTTP_SPAN = 60000;
+const HTTP5 = { id: 'http5xx', title: '서버 에러(5xx)가 많음', op: '>', limit: 5, unit: '%', for: 0, level: 'serious', about: `최근 1분에 나간 응답 중 5xx 의 비율 (요청이 ${HTTP_MIN}건 이상일 때)` };
 const WHY = {
   ECONNREFUSED: '접속을 거부했습니다 (프로그램이 꺼져 있거나 포트가 다릅니다)', ENOTFOUND: '그런 이름의 서버를 찾을 수 없습니다', EAI_AGAIN: '그런 이름의 서버를 찾을 수 없습니다',
   EHOSTUNREACH: '그 서버까지 갈 수 없습니다', ENETUNREACH: '그 서버까지 갈 수 없습니다', ETIMEDOUT: '응답이 없습니다 (방화벽을 확인하세요)', UND_ERR_CONNECT_TIMEOUT: '응답이 없습니다 (방화벽을 확인하세요)', ECONNRESET: '접속이 끊겼습니다', UND_ERR_SOCKET: '접속이 끊겼습니다',
@@ -28,6 +31,10 @@ module.exports = function createMwmon(S) {
   const save = () => storage.setSetting('mws', S.mws);
   for (const e of S.mws) if (!targets.has(`mw:${e.name}`)) targets.set(`mw:${e.name}`, { kind: 'mw', name: e.name, first: Date.now(), last: 0 });
 
+  // 이 프로그램이 남기는 로그: 어느 대상의 어느 파일인지 이어 두면(e.logs) 이 대상의 화면에서 본다. 줄은 그 서버의 에이전트가 보내고, 여기서는 가리키기만 한다
+  const linksOf = () => S.mws.flatMap((e) => (e.logs || []).map((l) => ({ ...l, mw: e.name })));
+  S.logs.startLinks(linksOf());
+
   const live = new Map(); // 이름 → { st: 계산에 쓰는 지난 값, at: 마지막으로 읽기 시작한 때, busy, last: 마지막 결과, spark: 카드에 그릴 최근 값, hold: 조건이 이어진 시간, seen: 표에 있던 이름들 }
   const newLive = () => ({ st: new Map(), at: 0, busy: false, last: null, spark: [], hold: new Map(), seen: new Map() });
   const liveOf = (name) => { let v = live.get(name); if (!v) live.set(name, (v = newLive())); return v; };
@@ -47,7 +54,7 @@ module.exports = function createMwmon(S) {
   // 이 대상에 쓰는 알림 목록: 응답 없음 + 템플릿이 정한 것(사용자가 바꾼 값 적용) + 직접 더한 조건
   function alertsOf(e, tpl) {
     const own = (a) => { const o = (e.alerts || {})[a.id] || {}; return { ...a, on: o.on !== false, limit: a.limit != null && !a.fixed && Number.isFinite(o.limit) ? o.limit : a.limit, for: Number.isFinite(o.for) ? o.for : a.for || 0, level: LEVELS.includes(o.level) ? o.level : a.level || 'warning', base: { limit: a.limit, for: a.for || 0, level: a.level || 'warning' } }; };
-    return [own(DOWN), ...(tpl && tpl.alerts ? tpl.alerts.map(own) : []), ...(e.conds || []).filter((c) => tpl && tpl.values && tpl.values[c.value]).map((c) => ({ ...own(c), mine: true }))]
+    return [own(DOWN), ...((e.logs || []).length ? [own(HTTP5)] : []), ...(tpl && tpl.alerts ? tpl.alerts.map(own) : []), ...(e.conds || []).filter((c) => tpl && tpl.values && tpl.values[c.value]).map((c) => ({ ...own(c), mine: true }))]
       .map((a) => { if (!a.value || !tpl) return a; const l = labelOf(tpl, a.value); return { ...a, label: l.title, unit: a.unit != null ? a.unit : l.unit || '' }; });
   }
   const limitFrom = (list) => (id) => { const a = list.find((x) => x.id === id); return a ? a.limit : null; };
@@ -133,7 +140,14 @@ module.exports = function createMwmon(S) {
       const key = keyOf(e.name, a.id), was = !!alertState.get(key);
       let on, detail;
       if (a.id === 'down') { on = !r.ok; detail = r.ok ? '다시 읽을 수 있습니다' : r.error; }
-      else if (!r.ok) continue; // 읽지 못한 동안에는 판단하지 않는다
+      else if (a.id === HTTP5.id) {
+        const w = S.logs.webRate(e.logs, now - HTTP_SPAN), p = w.n ? (w.e5 / w.n) * 100 : 0;
+        on = w.n >= HTTP_MIN && p > a.limit;
+        detail = on ? `최근 1분 응답 ${w.n.toLocaleString('ko-KR')}건 중 ${w.e5.toLocaleString('ko-KR')}건 (${n1(p)}%, 기준 ${n1(a.limit)}% 초과)` : '지금은 기준 아래입니다';
+        const ripe = held(a.id, on, a.for);
+        setAlert(key, on && (ripe || was), a.level, a.title, detail, tg, true);
+        continue;
+      } else if (!r.ok) continue; // 읽지 못한 동안에는 판단하지 않는다
       else if (a.rows) {
         if (r.partial) continue;
         const bad = r.rows.filter((x) => rowFits(x, a.rows, limitOf)).map((x) => x.name), set = new Set(bad);
@@ -240,6 +254,11 @@ module.exports = function createMwmon(S) {
     if (tpl.pick && (!old || body.picks != null)) { e.picks = cleanPicks(body.picks, e); if (!e.picks.length) return { error: '볼 지표를 하나 이상 고르세요' }; }
     if (body.alerts != null) e.alerts = cleanAlerts(body.alerts, e.alerts);
     if (body.conds != null) e.conds = cleanConds(body.conds, tplOf(e));
+    if (body.logs != null) {
+      const list = (Array.isArray(body.logs) ? body.logs : []).slice(0, 10).map(S.logs.cleanLink), wrong = list.find((l) => l.error);
+      if (wrong) return { error: wrong.error };
+      e.logs = list.filter((l, i) => list.findIndex((x) => x.kind === l.kind && x.name === l.name && x.src === l.src) === i);
+    }
     if (old) {
       const keep = new Set(alertsOf(e, tplOf(e)).map((a) => a.id));
       for (const a of alertsOf(old, tplOf(old))) if (!keep.has(a.id)) hush(name, a.id);
@@ -251,6 +270,7 @@ module.exports = function createMwmon(S) {
       touch('mw', name, { os: tpl.name, host: u.hostname });
     }
     save();
+    if (body.logs != null) S.logs.setLinks(linksOf());
     liveOf(name).at = 0; // 바로 읽는다
     broadcast('mw-conf', { agent: name, ...conf(e) });
     return { name };
@@ -260,6 +280,7 @@ module.exports = function createMwmon(S) {
     if (e) for (const a of alertsOf(e, tplOf(e))) hush(name, a.id);
     S.mws = S.mws.filter((x) => x.name !== name);
     save();
+    S.logs.setLinks(linksOf());
     live.delete(name);
   }
 
@@ -286,7 +307,7 @@ module.exports = function createMwmon(S) {
   // ---------- 화면에 줄 것 ----------
   const sparkMax = (sec) => Math.max(5, Math.ceil(300 / sec)); // 카드의 작은 선은 최근 5분
   const conf = (e) => { const tpl = tplOf(e); return { tpl: e.tpl, product: tpl ? tpl.name : e.tpl, url: e.url, interval: e.interval, kpis: (tpl && tpl.kpis) || [], line: tpl && tpl.charts && tpl.charts[0] ? { value: tpl.charts[0].value, title: tpl.charts[0].title } : null }; };
-  const rawOf = (t, admin) => ({ id: t.id, name: t.name, cat: t.cat || 'etc', how: t.how || 'easy', desc: t.desc || '', port: t.port, path: t.path, prep: t.prep, limit: t.limit, guide: t.guide, pick: !!t.pick, kpis: t.kpis || [], charts: t.charts || [], table: t.table ? { title: t.table.title } : null, alerts: t.read ? alertsOf({}, t.pick ? { ...t, values: {}, charts: [], alerts: [] } : t).map((a) => ({ id: a.id, title: a.title, level: a.level, for: a.for, about: aboutOf(a) })) : [] });
+  const rawOf = (t, admin) => ({ id: t.id, name: t.name, cat: t.cat || 'etc', how: t.how || 'easy', desc: t.desc || '', port: t.port, path: t.path, prep: t.prep, logs: t.logs, limit: t.limit, guide: t.guide, pick: !!t.pick, kpis: t.kpis || [], charts: t.charts || [], table: t.table ? { title: t.table.title } : null, alerts: t.read ? alertsOf({}, t.pick ? { ...t, values: {}, charts: [], alerts: [] } : t).map((a) => ({ id: a.id, title: a.title, level: a.level, for: a.for, about: aboutOf(a) })) : [] });
   function aboutOf(a) {
     const wait = a.for ? ` · ${a.for}초 이상 이어질 때` : '';
     if (a.about || a.text) return (a.about || a.text) + wait;
@@ -314,7 +335,7 @@ module.exports = function createMwmon(S) {
           points = db.prepare(`SELECT CAST(t / ${b} AS INTEGER) * ${b} AS _t, MIN(ok) AS _ok${cols ? ', ' + cols : ''} FROM mw_samples WHERE name = ? AND t BETWEEN ? AND ? GROUP BY 1 ORDER BY 1`).all(name, from, to).map(({ _t, _ok, ...v }) => ({ t: _t, ok: _ok, v }));
         }
         return {
-          name, ...conf(e), missing: !tpl, picks: e.picks || [],
+          name, ...conf(e), missing: !tpl, picks: e.picks || [], cat: (tpl && tpl.cat) || 'etc', logs: e.logs || [], logTip: (tpl && tpl.logs) || null,
           charts: tpl ? tpl.charts || [] : [], table: tpl ? publicTable(tpl.table) : null, limit: (tpl && tpl.limit) || '',
           values: tpl ? Object.keys(tpl.values).filter((id) => namesOf(tpl).some((c) => c.value === id)).map((id) => { const l = labelOf(tpl, id); return { id, title: l.title, unit: l.unit || '' }; }) : [],
           alerts: list.map((a) => ({ id: a.id, title: a.title, on: a.on, value: a.value, op: a.op, limit: a.limit, unit: a.unit || '', for: a.for, level: a.level, mine: !!a.mine, base: a.base, edit: a.limit != null && !a.fixed, about: aboutOf(a) })),

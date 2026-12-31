@@ -23,7 +23,6 @@ if (!globalThis.watchingActive && require('./ha/standby')(require('./core/config
 
 const http = require('node:http');
 const https = require('node:https');
-const fs = require('node:fs');
 const path = require('node:path');
 const cfg = require('./core/config');
 const { PORT, HOST, project, tlsFiles, SCHEME, WEB_DIR, DASH_URL, TRUST_PROXY, DATA_DIR } = cfg;
@@ -122,6 +121,7 @@ require('./monitor/urlmon')(S);
 require('./ops/upkeep')(S);
 S.checkup = require('./report/checkup')(S);
 require('./monitor/mwmon')(S);
+require('./monitor/mwlogs')(S);
 require('./monitor/jobmon')(S);
 require('./app/control')(S);
 
@@ -143,6 +143,7 @@ S.removeTarget = function removeTarget(kind, name) {
   if (kind === 'db') dbmon.drop(name);
   if (kind === 'net') netmon.drop(name);
   if (kind === 'mw') S.removeMw(name);
+  S.logs.forget();
   if (kind === 'job') S.jobmon.drop(name);
   for (const [k, f] of firing) if (f && f.target && f.target.kind === kind && f.target.name === name) { firing.delete(k); alertState.delete(k); }
   for (const k of [...heldSince.keys()]) if (String(k).includes(key)) heldSince.delete(k);

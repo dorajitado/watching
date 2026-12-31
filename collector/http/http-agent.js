@@ -5,7 +5,7 @@ const { isLocal, trustedLocal } = require('../core/clean');
 const { AGENT_DIR, agentFile } = require('../core/paths');
 
 module.exports = function createAgentRoutes(S) {
-  const { tlsFiles, SCHEME, projectOfKey, keyOk, auth, targets, otel, otelMore, ops, USAGE_KIND, logs, dbmon, sourcemaps, rum, takeDiag, ingest, sendJson, PASS } = S;
+  const { tlsFiles, SCHEME, projectOfKey, keyOk, auth, targets, otel, otelMore, ops, USAGE_KIND, dbmon, sourcemaps, rum, takeDiag, ingest, sendJson, PASS } = S;
 
   // 처리했으면 그 결과를, 이 파일이 맡는 주소가 아니면 PASS 를 돌려준다
   function agentRoutes(req, res, url) {

@@ -5,7 +5,7 @@ const { openStream } = require('./send');
 const live = require('../core/live');
 
 module.exports = function createReadRoutes(S) {
-  const { PORT, project, HOST, lanIps, tlsFiles, SCHEME, tlsInfo, RETENTION_MS, storage, auth, targets, servers, apps, games, txById, urlChecks, events, clients, scoped, can, txPoint, publicRules, anomaly, otel, otelMore, report, ops, logs, releases, dbmon, netmon, sourcemaps, funnelsOf, geo, TRUST_PROXY, rum, customState, topology, rtInfo, sendJson, PASS } = S;
+  const { PORT, project, HOST, lanIps, tlsFiles, SCHEME, tlsInfo, RETENTION_MS, storage, auth, targets, servers, apps, games, txById, urlChecks, events, clients, scoped, can, txPoint, publicRules, anomaly, otelMore, report, ops, logs, releases, dbmon, netmon, sourcemaps, funnelsOf, geo, TRUST_PROXY, rum, customState, topology, rtInfo, sendJson, PASS } = S;
 
   // 요청을 부른 화면: 브라우저 모니터링을 붙인 사이트의 기록에서 같은 번호를 찾는다
   function fromPage(me, x) {
@@ -111,6 +111,7 @@ module.exports = function createReadRoutes(S) {
     if (url.pathname.startsWith('/api/mw/') && req.method === 'GET') {
       const to = Number(url.searchParams.get('to')) || Date.now();
       const v = S.mwmon.view(dec(url.pathname.slice(8)), Number(url.searchParams.get('from')) || to - 1800000, to);
+      if (v) v.logs = v.logs.filter((l) => can(me, l.kind, l.name));
       return v ? sendJson(res, 200, v) : sendJson(res, 404, { error: '없는 대상입니다' });
     }
     // 예방 점검: 최근 7일의 추세로 앞으로 문제가 될 것을 찾는다. 일부 대상만 보는 계정에게는 그 대상의 항목만 준다.
@@ -147,9 +148,25 @@ module.exports = function createReadRoutes(S) {
         const g = (S.meta.of(p.kind, p.name) || {}).group;
         p.targets = p.scope === 'all' && !scoped(me) ? null : [...targets.values()].filter((t) => (t.kind === 'app' || t.kind === 'server') && can(me, t.kind, t.name) && (p.scope === 'all' || (g && (S.meta.of(t.kind, t.name) || {}).group === g))).map((t) => [t.kind, t.name]);
       }
+      // 미들웨어: 이어 둔 파일에서 찾는다. 그 파일을 보낸 대상을 볼 수 있어야 한다
+      delete p.links;
+      let link = null;
+      if (p.kind === 'mw' && !p.targets && p.targets !== null) { link = S.mwLogs.of(p.name, me); p.links = link.list; }
       const r = logs.search(p);
+      if (link) Object.assign(r, { linked: link.list.length, hidden: link.hidden });
       if (p.tx && scoped(me)) { r.rows = r.rows.filter((x) => can(me, x.kind, x.name)); r.total = r.rows.length; }
       return sendJson(res, 200, r);
+    }
+    if (url.pathname === '/api/mw-web' && req.method === 'GET') {
+      const q = url.searchParams, link = S.mwLogs.of(q.get('name') || '', me), to = Number(q.get('to')) || Date.now();
+      return sendJson(res, 200, { linked: link.list.length, hidden: link.hidden, ...(link.list.length ? logs.web(link.list, Number(q.get('from')) || to - 1800000, to, q.get('sort')) : {}) });
+    }
+    if (url.pathname === '/api/log-sources' && req.method === 'GET') return me.role === 'admin' ? sendJson(res, 200, { list: logs.sources() }) : sendJson(res, 403, { error: '관리자만 볼 수 있습니다' });
+    // 웹서버의 접속 기록 한 줄 → 그 요청을 처리한 애플리케이션의 기록
+    if (url.pathname === '/api/log-tx' && req.method === 'GET') {
+      const r = logs.one(Number(url.searchParams.get('id')) || 0);
+      if (!r || !can(me, r.kind, r.name)) return sendJson(res, 404, { error: '이 줄은 보관 기간이 지나 지워졌습니다' });
+      return sendJson(res, 200, S.mwLogs.txOf(r, me));
     }
     if (url.pathname === '/api/log-around' && req.method === 'GET') {
       const r = logs.around(Number(url.searchParams.get('id')) || 0, 40);
@@ -219,7 +236,7 @@ module.exports = function createReadRoutes(S) {
       if (when(p.at)) return sendJson(res, 200, { ...base, past: true, ...S.procs.at(name, when(p.at)) });
       // 같은 서버에서 도는, 에이전트를 붙인 애플리케이션: 프로세스 번호로 잇는다
       const hosts = new Set([name, ((sv.samples.slice(-5).reverse().find((x) => x.info) || {}).info || {}).host].filter(Boolean)), appOf = {};
-      for (const [k, t] of targets) if (t.kind === 'app' && hosts.has(t.host) && can(me, 'app', t.name)) for (const id of S.appPids(t.name)) appOf[id] = t.name;
+      for (const t of targets.values()) if (t.kind === 'app' && hosts.has(t.host) && can(me, 'app', t.name)) for (const id of S.appPids(t.name)) appOf[id] = t.name;
       return sendJson(res, 200, { ...base, ...(S.procs.live(name) || { t: 0, rows: [] }), apps: appOf });
     }
     // 상시 프로파일링: 고른 기간에 CPU 를 쓴 호출 경로

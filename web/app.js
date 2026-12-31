@@ -59,7 +59,7 @@ const MENUS = {
   job: [['dash', '한눈에 보기'], ['conf', '설정 · 주소']],
   db: [['dash', '한눈에 보기'], ['sessions', '세션 · 락'], ['slow', '느린 쿼리'], ['tables', '테이블 · 용량'], ['conf', 'DB 설정']],
   net: [['dash', '한눈에 보기']],
-  mw: [['dash', '한눈에 보기'], ['rules', '알림 기준'], ['conf', '연결 설정'], ['file', '템플릿']],
+  mw: [['dash', '한눈에 보기'], ['logs', '로그'], ['rules', '알림 기준'], ['conf', '연결 설정'], ['file', '템플릿']],
   web: [['dash', '한눈에 보기'], ['visits', '방문'], ['paths', '이동 경로'], ['pages', '페이지'], ['ajax', '서버 호출'], ['errors', '화면 에러'], ['releases', '배포 버전'], ['settings', '설정']],
 };
 // 가끔 쓰는 탭: "더 보기" 안에 넣고, 무엇을 하는 곳인지 함께 적는다 (주소는 그대로)
@@ -97,7 +97,8 @@ const MENU_HINT = {
   mw: {
     dash: '수집 서버가 이 프로그램의 상태 페이지를 주기적으로 읽어 보여 줍니다. 위쪽 숫자가 정상이면 아래는 보지 않아도 됩니다. 기간을 고르지 않으면 그래프는 최근 30분입니다.',
     rules: '알림 기준 — 어느 수치를 넘으면 알릴지 정합니다. 처음 값은 템플릿이 정해 둔 것입니다.',
-    conf: '연결 설정 — 읽을 주소와 읽는 간격을 바꿉니다.',
+    logs: '로그 — 이 프로그램이 남긴 로그 파일의 줄을 찾아봅니다. 접속 기록에서는 그 요청을 처리한 앱의 기록으로 넘어갈 수 있습니다.',
+    conf: '연결 설정 — 읽을 주소와 읽는 간격, 이 프로그램의 로그 파일을 정합니다.',
     file: '템플릿 — 이 화면을 만든 파일입니다. 새 프로그램은 이런 파일을 하나 더 넣으면 목록에 나타납니다.',
   },
   job: {
@@ -2186,7 +2187,6 @@ function renderHome() {
   const now = Date.now();
   const all = [...D.targets.values()].filter((t) => (!window.PROJECT || (t.project || 'default') === window.PROJECT) && (!GROUP || metaOf(t).group === GROUP)).sort((a, b) => nameOf(a).localeCompare(nameOf(b))); // 왼쪽 목록과 같은 대상만
   const of = (k) => all.filter((t) => t.kind === k);
-  const down = all.filter((t) => !alive(t)).length;
   const ev5 = D.events.filter((e) => e.level !== 'ok' && e.t >= now - WINDOW);
   // ① 지금 문제가 있는가
   const hs = all.map((t) => [t, health(t)]);
@@ -2366,8 +2366,7 @@ let ruleScope = ''; // '' = 전체 기준, 'server:이름' / 'app:이름' = 그 
 function renderRuleRows() {
   const R = RULES;
   if (!R) return;
-  const [sk, ...rest] = ruleScope.split(':');
-  const sn = rest.join(':');
+  const [sk] = ruleScope.split(':');
   const own = (ruleScope && R.overrides && R.overrides[ruleScope]) || {};
   const rows = RULE_ROWS.filter(([g]) => !ruleScope || g === sk);
   $('ruleScopeNote').textContent = ruleScope ? '"따로 정함"을 켠 항목만 이 대상에 다르게 적용되고, 나머지는 전체 기준을 따릅니다.' : '따로 정하지 않은 모든 대상에 적용됩니다.';
@@ -2600,7 +2599,6 @@ $('side').addEventListener('click', (e) => {
 const sideRow = (icon, to, label, on, tag = '') => `<button data-go="${to}/" aria-current="${on}"><svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><path d="${SIDE_ICON[icon]}"/></svg><span class="nm">${label}</span>${tag}</button>`;
 function renderSide() {
   if (document.activeElement && ['projSel', 'groupSel'].includes(document.activeElement.id) && !renderSide.force) return; // 프로젝트를 고르는 중에는 목록을 다시 그리지 않는다 (펼친 칸이 닫히지 않게)
-  const now = Date.now();
   const inProj = [...D.targets.values()].filter((t) => !window.PROJECT || (t.project || 'default') === window.PROJECT); // 프로젝트를 골랐으면 그 프로젝트의 대상만
   const groups = groupsOf(inProj);
   if (GROUP && !groups.includes(GROUP)) GROUP = '';

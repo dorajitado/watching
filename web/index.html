@@ -817,6 +817,15 @@
   .kinds span { color: var(--ink-2); font-size: 12px; }
   .page[data-page^="mw-"].on, .page[data-page="add"].on { grid-template-columns: minmax(0, 1fr); }
   .page[data-page^="mw-"] > *, #addPick, #addSetup { min-width: 0; }
+  #mwWeb { display: grid; gap: 12px; } #mwWeb:empty { display: none; }
+  .mwAsk, .mwHead, .mwSrc { display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap; }
+  .mwSrc { padding: 8px 0; border-top: 1px solid var(--border); } .mwSrc > div { min-width: 0; overflow-wrap: anywhere; }
+  .mwBars { display: flex; align-items: flex-end; gap: 2px; height: 90px; } .mwBars > div { flex: 1; height: 100%; display: flex; flex-direction: column-reverse; gap: 1px; } .mwBars i { display: block; border-radius: 2px; }
+  .mwAxis { display: flex; justify-content: space-between; gap: 8px; flex-wrap: wrap; margin-top: 4px; } .mwKey { display: flex; gap: 12px; } .mwKey i { display: inline-block; width: 8px; height: 8px; border-radius: 2px; margin-right: 4px; }
+  #mwWeb .lnk, #mwLogConf .lnk { background: none; border: 0; padding: 0; color: inherit; font: inherit; text-align: left; cursor: pointer; text-decoration: underline; text-decoration-color: var(--line); text-underline-offset: 3px; } #mwWeb .lnk.mono { font-family: ui-monospace, monospace; font-size: 12px; overflow-wrap: anywhere; }
+  .mwTop td:first-child { min-width: 160px; }
+  .mwErr { display: grid; grid-template-columns: 150px minmax(0, 1fr); gap: 10px; padding: 4px 0; border-top: 1px solid var(--border); } .mwErr > .mono:last-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .mwTip { margin-top: 10px; } .mwTip summary { cursor: pointer; } .mwMap { display: flex; gap: 12px; flex-wrap: wrap; margin-top: 8px; } #mwLogConf { margin-top: 12px; } #mwLogConf textarea { width: 100%; resize: vertical; }
   #mwKpis { grid-template-columns: repeat(auto-fit, minmax(130px, 1fr)); }
   #mwRules .rules .inp { width: auto; }
   #mwRules .rules input[type="number"] { width: 84px; }
@@ -964,11 +973,6 @@
   #txSplit:hover::before, #txSplit:focus-visible::before, #txSplit.on::before { background: var(--blue); width: 72px; }
   #txSplit:focus-visible { outline: 2px solid var(--blue); outline-offset: -2px; }
   @media (pointer: coarse) { #txSplit { height: 22px; } }
-  .wf { display: grid; grid-template-columns: minmax(0, 1.1fr) minmax(0, 1fr) 56px; gap: 8px; align-items: center; padding: 3px 0; font-size: 12px; }
-  .wf .nm { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .wf .tr { position: relative; height: 12px; background: var(--surface-2); border-radius: 3px; }
-  .wf .tr i { position: absolute; top: 0; bottom: 0; border-radius: 3px; min-width: 2px; }
-  .wf .ms { text-align: right; font-variant-numeric: tabular-nums; color: var(--ink-2); }
   .badge { display: inline-block; font-size: 10px; padding: 0 5px; border-radius: 3px; margin-right: 6px; color: #fff; }
   /* 요청 상세: 처리 흐름 (API → 함수 → SQL) */
   :root { --fl-fn: #7a6bc9; --fl-api: #2f8f6b; --gl: #4a4a4a; }
@@ -1008,11 +1012,6 @@
   .flow.way .fl.onway { background: rgba(251, 179, 21, .10); }
   @keyframes flashrow { from { background: rgba(51, 140, 237, .45); } }
   .fl.flash { animation: flashrow 1.6s ease-out; }
-  .ftable .fgo { padding: 0; border: 0; background: none; color: var(--ink); font-size: 12px; font-weight: 600; cursor: pointer; }
-  .ftable .fgo:hover { color: var(--blue); text-decoration: underline; }
-  .ftable .lb { display: none; color: var(--ink-2); }
-  .ftable table { font-size: 12px; }
-  .ftable td { padding: 5px 8px; }
   .fstrip { margin: 4px 0 10px; }
   .fstrip .lane { position: relative; height: 18px; border-radius: 3px; background: var(--fl-fn); overflow: hidden; }
   .fstrip .lane i { position: absolute; top: 0; bottom: 0; background: var(--fl-fn); }
@@ -1066,9 +1065,6 @@
     .fl .src, .fl .tally, .fhead .note { display: none; }
     .fl.shut .tally { display: inline; }
     .fbar .fright { margin-left: 0; }
-    .ftable .lb { display: inline; }
-    .ftable .none { display: none; }
-    .ftable td { padding: 0; }
   }
   .errbox { margin-top: 10px; padding: 8px 10px; border: 1px solid var(--crit); border-radius: 6px; }
 
@@ -1289,14 +1285,16 @@
     <section class="page" data-page="mw-dash">
       <div id="mwNote"></div>
       <div class="row kpis" id="mwKpis"></div>
+      <div id="mwWeb"></div>
       <div class="row c2" id="mwCharts"></div>
       <div class="panel" id="mwTable" hidden></div>
     </section>
     <section class="page" data-page="mw-rules"><div id="mwRules"></div></section>
-    <section class="page" data-page="mw-conf"><div id="mwConf"></div></section>
+    <section class="page" data-page="mw-conf"><div id="mwConf"></div><div id="mwLogConf"></div></section>
     <section class="page" data-page="mw-file"><div id="mwFile"></div></section>
     <section class="page" data-page="app-logs"><div class="logsBox"></div></section>
     <section class="page" data-page="server-logs"><div class="logsBox"></div></section>
+    <section class="page" data-page="mw-logs"><div class="logsBox"></div></section>
     <section class="page" data-page="app-rel"><div id="appRelBox"></div></section>
     <section class="page" data-page="app-prof"><div id="profBox"></div></section>
     <section class="page" data-page="app-runtime">
@@ -1845,6 +1843,7 @@
 <script src="views/infra/net-view.js"></script>
 <script src="views/infra/job-view.js"></script>
 <script src="views/infra/mw-view.js"></script>
+<script src="views/infra/mw-logs.js"></script>
 <script src="views/report/wall-view.js"></script>
 <script src="views/browser/replay-player.js"></script>
 <script src="views/roadmap/roadmap.js"></script>
