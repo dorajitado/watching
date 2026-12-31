@@ -6,6 +6,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const net = require('node:net');
 const { DatabaseSync } = require('node:sqlite');
+const { lock } = require('./core/private');
 
 const PORT = Number(process.env.WATCHING_PORT || 7700);
 const { KEY_FILE, DATA_DIR } = require('./core/paths');
@@ -53,6 +54,7 @@ const used = (host) => new Promise((r) => { const s = net.connect({ port: PORT, 
   try {
     fs.copyFileSync(src, tmp);
     for (const x of ['', '-wal', '-shm']) if (fs.existsSync(DB + x)) { fs.renameSync(DB + x, keep + x); moved.push(x); }
+    lock(tmp);
     fs.renameSync(tmp, DB);
   } catch (e) {
     fs.rmSync(tmp, { force: true });
@@ -64,7 +66,7 @@ const used = (host) => new Promise((r) => { const s = net.connect({ port: PORT, 
   let note = '이 백업에는 프로젝트 키 파일이 없어, 지금 키를 그대로 씁니다.';
   if (fs.existsSync(key)) {
     const same = fs.existsSync(KEY_FILE) && fs.readFileSync(KEY_FILE, 'utf8') === fs.readFileSync(key, 'utf8');
-    if (!same) { if (fs.existsSync(KEY_FILE)) fs.copyFileSync(KEY_FILE, path.join(DATA_DIR, `before-restore-${at}.project.json`)); fs.copyFileSync(key, KEY_FILE); }
+    if (!same) { if (fs.existsSync(KEY_FILE)) fs.copyFileSync(KEY_FILE, path.join(DATA_DIR, `before-restore-${at}.project.json`)); fs.copyFileSync(key, KEY_FILE); lock(KEY_FILE); }
     note = same ? '프로젝트 키는 지금과 같습니다.' : '프로젝트 키도 그때 것으로 되돌렸습니다.';
   }
   console.log(`✓ ${path.basename(src)} (${when(fs.statSync(src).mtimeMs)}) 로 되돌렸습니다. ${note}`);

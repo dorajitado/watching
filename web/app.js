@@ -2832,6 +2832,7 @@ function go(kind, name, page) {
   if (id === 'app-dash' && window.appRun) window.appRun.load();
   if (id === 'app-dash') { $('aTop').innerHTML = ''; topAt.key = ''; loadDashTop(); }
   if (cur.kind === 'web' && typeof loadWeb === 'function') loadWeb(true);
+  if (window.renderTwofa) window.renderTwofa();
   if (cur.kind === 'mw' && window.loadMw) window.loadMw(true);
   if (id === 'add' && window.openCatalog) window.openCatalog();
   if (id === 'report' && window.reportView) window.reportView.load();
@@ -3107,8 +3108,8 @@ async function loadUsers() {
   }
   const list = await fetch('/api/users').then((r) => (r.ok ? r.json() : [])).catch(() => []);
   USERS = list;
-  $('userList').innerHTML = `<table><thead><tr><th>이름</th><th>권한</th><th>볼 수 있는 대상</th><th>만든 날</th><th>마지막 접속</th><th class="fit"></th></tr></thead><tbody>${list
-    .map((u) => `<tr><td><b>${esc(u.name)}</b>${u.name === ME.name ? ' <span class="note">(나)</span>' : ''}</td><td>${u.name === ME.name ? ROLE[u.role] : `<select class="inp" data-role="${esc(u.name)}" aria-label="${esc(u.name)} 계정의 권한">${['viewer', 'admin'].map((k) => `<option value="${k}" ${u.role === k ? 'selected' : ''}>${ROLE[k]}</option>`).join('')}</select>`}</td><td>${u.role === 'admin' ? '<span class="note">전체 (관리자)</span>' : `${u.scope && u.scope.length ? `<b>${u.scope.length}곳만</b> <span class="note" title="${esc(u.scope.join(', '))}">${esc(u.scope.slice(0, 3).map(scopeLabel).join(', '))}${u.scope.length > 3 ? ' …' : ''}</span>` : '전체'} <button class="chip" type="button" data-scope="${esc(u.name)}">바꾸기</button>`}</td><td>${new Date(u.created).toLocaleDateString('ko-KR')}</td><td class="note">${u.online ? '<span class="st ok">● 지금 접속 중</span>' : u.seen ? fmtStamp(u.seen) : '접속한 적 없음'}</td><td class="fit">${u.name === ME.name ? '' : `<button class="btn" type="button" data-deluser="${esc(u.name)}">삭제</button>`}</td></tr>`)
+  $('userList').innerHTML = `<table><thead><tr><th>이름</th><th style="width:128px">권한</th><th>볼 수 있는 대상</th><th>만든 날</th><th>마지막 접속</th><th>2단계 인증</th><th class="fit"></th></tr></thead><tbody>${list
+    .map((u) => `<tr><td><b>${esc(u.name)}</b>${u.name === ME.name ? ' <span class="note">(나)</span>' : ''}</td><td>${u.name === ME.name ? ROLE[u.role] : `<select class="inp" data-role="${esc(u.name)}" aria-label="${esc(u.name)} 계정의 권한">${['viewer', 'admin'].map((k) => `<option value="${k}" ${u.role === k ? 'selected' : ''}>${ROLE[k]}</option>`).join('')}</select>`}</td><td>${u.role === 'admin' ? '<span class="note">전체 (관리자)</span>' : `${u.scope && u.scope.length ? `<b>${u.scope.length}곳만</b> <span class="note" title="${esc(u.scope.join(', '))}">${esc(u.scope.slice(0, 3).map(scopeLabel).join(', '))}${u.scope.length > 3 ? ' …' : ''}</span>` : '전체'} <button class="chip" type="button" data-scope="${esc(u.name)}">바꾸기</button>`}</td><td>${new Date(u.created).toLocaleDateString('ko-KR')}</td><td class="note">${u.online ? '<span class="st ok">● 지금 접속 중</span>' : u.seen ? fmtStamp(u.seen) : '접속한 적 없음'}</td><td>${u.twofa ? '<span class="st ok">✓ 켜짐</span>' : '<span class="note">꺼짐</span>'}${u.twofa && u.name !== ME.name ? ` <button class="chip" type="button" data-help="2fa-off" data-u="${esc(u.name)}">끄기</button>` : ''}</td><td class="fit">${u.name === ME.name ? '' : `<button class="btn" type="button" data-help="reset" data-u="${esc(u.name)}">비밀번호 재설정</button> <button class="btn" type="button" data-deluser="${esc(u.name)}">삭제</button>`}</td></tr>`)
     .join('')}</tbody></table>`;
 }
 // ---- 단추 아래에 펼쳐지는 작은 메뉴 (계정 · 탭의 "더 보기") ----
@@ -3157,6 +3158,15 @@ $('userList').addEventListener('change', async (e) => {
 $('userList').addEventListener('click', async (e) => {
   const sb = e.target.closest('[data-scope]');
   if (sb) { const old = $('scopeEd'); if (old) old.remove(); const u = USERS.find((x) => x.name === sb.dataset.scope); if (u) $('userListPanel').after(scopeEditor(u)); return; }
+  const hb = e.target.closest('[data-help]');
+  if (hb) {
+    const n = hb.dataset.u, reset = hb.dataset.help === 'reset';
+    if (!(await askConfirm(reset ? `${n} 계정의 비밀번호를 재설정할까요?\n지금 비밀번호는 바로 못 쓰게 되고, 로그인도 끊깁니다.` : `${n} 계정의 2단계 인증을 끌까요?\n휴대폰을 잃은 사람이 맞는지 먼저 확인하세요. 비밀번호만으로 들어올 수 있게 됩니다.`, { title: reset ? '비밀번호 재설정' : '2단계 인증 끄기', ok: reset ? '재설정' : '끄기', danger: true }))) return;
+    const r = await postJson(`/api/users/${encodeURIComponent(n)}/${hb.dataset.help}`, {});
+    say('userMsg', r.ok, r.ok ? (reset ? `${n} 계정의 임시 비밀번호:` : `${n} 계정의 2단계 인증을 껐습니다`) : r.error || '바꾸지 못했습니다');
+    if (r.ok && reset) $('userMsg').insertAdjacentHTML('beforeend', ` <b class="mono" style="user-select:all">${esc(r.password)}</b> <span class="note">지금만 보입니다. 본인에게 전하세요. 24시간 안에 로그인하면 새 비밀번호를 정하게 됩니다.</span>`);
+    return loadUsers();
+  }
   const b = e.target.closest('[data-deluser]');
   if (!b || !(await askConfirm(`${b.dataset.deluser} 계정을 삭제할까요?\n이 계정의 로그인은 바로 끊깁니다.`, { title: '계정 삭제', ok: '삭제', danger: true }))) return;
   const r = await postJson('/api/users/' + encodeURIComponent(b.dataset.deluser), {}, 'DELETE');

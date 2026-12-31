@@ -191,6 +191,15 @@ node collector/restore.js          # 있는 백업 보기
 node collector/restore.js latest   # 가장 최근 백업으로
 ```
 
+## 비밀번호를 잊었을 때
+
+다른 관리자가 있으면 "관리 → 사용자"의 **비밀번호 재설정** 으로 임시 비밀번호를 만들어 줍니다. 관리자가 혼자라면 수집 서버가 도는 컴퓨터에서 아래를 실행합니다. 수집 서버를 끄지 않아도 되고, 그 계정의 2단계 인증도 함께 꺼집니다.
+
+```
+node collector/reset-password.js          # 있는 계정 보기
+node collector/reset-password.js <이름>   # 임시 비밀번호 만들기
+```
+
 ## 수집 서버 두 대로 운영하기 (이중화)
 
 한 대가 죽어도 모니터링이 이어지게 하려면 컴퓨터를 한 대 더 준비합니다.
@@ -216,7 +225,7 @@ node collector/restore.js latest   # 가장 최근 백업으로
 | 위치 | 맡은 일 |
 |---|---|
 | `server.js` | 시작점: 아래 모듈을 잇고 주기 작업과 HTTP 서버를 켠다 |
-| `join.js`, `restore.js`, `make-cert.js` | 명령: 예비 서버로 연결 / 백업으로 되살리기 / HTTPS 인증서 만들기 |
+| `join.js`, `restore.js`, `reset-password.js`, `make-cert.js` | 명령: 예비 서버로 연결 / 백업으로 되살리기 / 잊은 비밀번호 재설정 / HTTPS 인증서 만들기 |
 | `templates/*.json` | 미들웨어 제품별 템플릿. 제품마다 파일 하나. 직접 만든 것은 `collector/data/templates/` 에 넣는다 |
 | `project.json`, `data/` | 프로젝트 키와 수집 데이터 (처음 실행할 때 생기고 저장소에 올리지 않음) |
 | `core/` | 바탕: 시작 설정(`config`), 폴더와 설치 파일의 위치(`paths`), 대상 목록 · 권한 · 실시간 연결(`core`), 밖에서 온 값 다듬기(`clean`), 최근 기록 줄이기(`live`), 별칭 · 묶음 · 메모(`meta`), 에이전트 버전(`agents`) |
