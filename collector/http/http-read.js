@@ -44,6 +44,7 @@ module.exports = function createReadRoutes(S) {
   // 처리했으면 그 결과를, 맡는 주소가 아니면 PASS 를 돌려준다 (그러면 화면 파일을 찾는다)
   function readRoutes(req, res, url, me) {
     if (url.pathname === '/api/projects' && req.method === 'GET') return sendJson(res, 200, { projects: [{ id: 'default', name: project.name && project.name !== 'default' ? project.name : '기본 프로젝트' }, ...S.extraProjects.map((p) => ({ id: p.id, name: p.name, prefix: p.prefix, created: p.created }))].filter((p) => !scoped(me) || me.scope.includes('project:' + p.id)) });
+    if (url.pathname === '/api/ai' || url.pathname.startsWith('/api/ai/')) return sendJson(res, ...S.ai.read(me, url.pathname));
     if (url.pathname === '/api/users' && req.method === 'GET') return me.role === 'admin' ? sendJson(res, 200, auth.list()) : sendJson(res, 403, { error: '관리자만 볼 수 있습니다' });
 
     // ---------- 설정 API (이 PC의 대시보드에서만) ----------

@@ -13,6 +13,9 @@ module.exports = function createReleases({ storage }) {
     lastSeen.set(k, now);
     up.run(name, rel, now, now);
   }
+  // 가장 최근의 배포 하나: since 뒤에 버전이 바뀐 적이 없으면 null
+  const two = db.prepare('SELECT rel, first FROM app_rel WHERE name = ? ORDER BY first DESC LIMIT 2');
+  const latest = (name, since) => { const [cur, prev] = two.all(name); return cur && prev && cur.first >= since ? { rel: cur.rel, prev: prev.rel, at: cur.first } : null; };
   const total = (name, from, to) => {
     const r = db.prepare('SELECT sum(tps) AS reqs, sum(avg * tps) AS w, sum(err) AS errs FROM app_stats WHERE name = ? AND t >= ? AND t < ?').get(name, from, to);
     const reqs = r.reqs || 0;
@@ -44,5 +47,5 @@ module.exports = function createReleases({ storage }) {
     return out;
   }
   setInterval(() => db.prepare('DELETE FROM app_rel WHERE last < ?').run(Date.now() - 400 * 86400000), 3600000).unref();
-  return { seen, view };
+  return { seen, view, latest };
 };

@@ -46,6 +46,10 @@ module.exports = function createOps({ storage }) {
   const names = (list, f) => (Array.isArray(list) ? list.map(f).filter(Boolean).slice(0, 8).join(', ') : '');
   const LABEL = {
     '/api/api-keys': (b) => ['API 키 만들기', clean(b.name, 40)],
+    '/api/ai/ask': (b) => ['AI 에게 질문', b.about && b.about.name ? `보고 있던 대상: ${b.about.name}` : ''],
+    '/api/ai/settings': (b) => ['AI 조사 설정 변경', `${b.on ? '켬' : '끔'} · ${b.provider || '고르지 않음'} ${(b.set && b.set.model) || ''}${b.set && b.set.key ? ' · 키 바꿈' : ''}`],
+    '/api/ai/test': (b) => ['AI 연결 확인', `${b.provider || ''} ${(b.set && b.set.model) || ''}`],
+    '/api/ai/models': (b) => ['AI 모델 목록 조회', `${b.provider || ''}`],
     '/api/settings': () => ['알림 설정 변경', '기준값 · 웹훅 · 메일 설정 저장'],
     '/api/custom-rules': (b) => b.add ? ['직접 만든 알림 조건 추가', `${(b.add && b.add.name) || ''} ${(b.add && b.add.target) || '모든 대상'}`] : b.del ? ['직접 만든 알림 조건 삭제', String(b.name || b.del)] : ['직접 만든 알림 조건 변경', `${(b.rules || []).length}개: ${names(b.rules, (r) => r && r.name)}`],
     '/api/log-rules': (b) => ['로그 패턴 알림 변경', `${(b.rules || []).length}개: ${names(b.rules, (r) => r && r.pattern)}`],

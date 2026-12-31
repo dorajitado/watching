@@ -1177,7 +1177,7 @@ async function loadTx(id) {
     `<div class="stack big" style="margin-top:10px">${parts.filter((p) => p[1] > 0).map(([n, v, c]) => `<i style="flex:${v};background:${c}" title="${n} ${fmtMs(v)}"></i>`).join('')}</div>` +
     `<div class="parts">${parts.map(([n, v, c]) => `<i class="sw" style="background:${c}"></i><span>${n}${n === PART[0][0] ? ` <span class="note">${x.sqlCount || 0}번 실행</span>` : ''}</span><span class="n">${fmtMs(v)}</span><span class="n note">${pct(v)}%</span>`).join('')}</div>${both ? '<div class="note" style="margin-top:4px">여러 개를 동시에 불러 합이 걸린 시간보다 깁니다</div>' : ''}` +
     window.txView.facts(x) +
-    `<div class="note" style="margin-top:8px">요청 ID ${esc(x.id)}${x.trace ? ` · 추적 번호 <span class="mono">${esc(x.trace)}</span>` : ''}${!x.http && x.ip ? ` · 접속 IP <span class="mono">${esc(x.ip)}</span>` : ''} · <button class="lnk" type="button" id="txLike">이 기능의 다른 요청 보기</button> · <button class="lnk" type="button" id="txStat">이 기능의 통계 보기</button></div></div>` +
+    `<div class="note" style="margin-top:8px">요청 ID ${esc(x.id)}${x.trace ? ` · 추적 번호 <span class="mono">${esc(x.trace)}</span>` : ''}${!x.http && x.ip ? ` · 접속 IP <span class="mono">${esc(x.ip)}</span>` : ''} · <button class="lnk" type="button" id="txLike">이 기능의 다른 요청 보기</button> · <button class="lnk" type="button" id="txStat">이 기능의 통계 보기</button>${TREE_ID ? '' : ` <button class="chip aionly" type="button" data-ai="tx" data-tx="${esc(x.id)}" data-app="${esc(x.agent || '')}">AI로 원인 분석</button>`}</div></div>` +
     window.txView.shell(x, (window.requestView ? window.requestView.info(x) : '') +
     '<div id="traceBox"></div><div id="txLogs"></div>' +
     (x.sampledOut ? '<div class="empty">이 요청의 구간 상세는 보관되지 않았습니다.<br>10분이 지나면 에러 · 느린 요청(300ms 이상) · 그 밖의 10건 중 1건만 상세를 남깁니다.</div>' : '') +
@@ -2553,10 +2553,10 @@ $('mailTest').addEventListener('click', async () => {
 // 대상 목록과 화면 전환
 // ====================================================================
 // 가끔 쓰는 것은 왼쪽 목록에 늘어놓지 않고 "관리" 하나로 묶어, 누르면 위쪽 탭으로 나뉜다
-const ADMIN_MENU = [['alerts', '알림 설정'], ['users', '사용자'], ['api', 'API 연동'], ['agents', '에이전트'], ['system', '수집 서버'], ['usage', '사용량'], ['audit', '감사 기록']]; // 만든 기능 목록(#/roadmap)은 쓰는 사람의 메뉴가 아니어서 주소로만 연다
+const ADMIN_MENU = [['alerts', '알림 설정'], ['users', '사용자'], ['api', 'API 연동'], ['ai', 'AI 조사'], ['agents', '에이전트'], ['system', '수집 서버'], ['usage', '사용량'], ['audit', '감사 기록']]; // 만든 기능 목록(#/roadmap)은 쓰는 사람의 메뉴가 아니어서 주소로만 연다
 const inAdmin = () => ADMIN_MENU.some(([k]) => k === cur.kind);
 // 이 계정이 쓸 수 있는 메뉴인가: 감사 기록과 수집 서버는 관리자만, 전체를 합친 화면은 일부 대상만 보는 계정에 보이지 않는다
-const canOpen = (k) => (isAdmin() || !['audit', 'system'].includes(k)) && !(ME && ME.scope && ME.scope.length && ['report', 'usage', 'audit', 'system', 'api'].includes(k));
+const canOpen = (k) => (isAdmin() || !['audit', 'system', 'ai'].includes(k)) && !(ME && ME.scope && ME.scope.length && ['report', 'usage', 'audit', 'system', 'api'].includes(k));
 const adminMenu = () => ADMIN_MENU.filter(([k]) => canOpen(k));
 const SIDE_ICON = {
   home: 'M2.5 7.5 8 3l5.5 4.5v6h-11z',
@@ -2665,7 +2665,7 @@ document.addEventListener('keydown', (e) => {
   e.target.dispatchEvent(new MouseEvent('mousedown', { bubbles: true }));
 });
 
-const NO_RANGE = new Set(['agents', 'home', 'wall', 'events', 'add', 'report', 'alerts', 'users', 'api', 'system', 'usage', 'audit', 'roadmap', 'none', 'app-rel', 'server-proc', 'server-watch', 'server-conns', 'game-dash', 'game-spike', 'game-span', 'game-log', 'mw-rules', 'mw-conf', 'mw-file', 'web-settings', 'job-dash', 'job-conf']);
+const NO_RANGE = new Set(['agents', 'home', 'wall', 'events', 'add', 'report', 'alerts', 'users', 'api', 'ai', 'system', 'usage', 'audit', 'roadmap', 'none', 'app-rel', 'server-proc', 'server-watch', 'server-conns', 'game-dash', 'game-spike', 'game-span', 'game-log', 'mw-rules', 'mw-conf', 'mw-file', 'web-settings', 'job-dash', 'job-conf']);
 // 데이터가 끊긴 대상에서 무엇을 확인할지. 쓰는 사람이 "연결 안 됨"을 보고 멈춰 서지 않게 한다
 let offKey = '';
 function offHelp(t) {
@@ -2708,6 +2708,7 @@ function renderHead() {
   const mt = t ? metaOf(t) : {};
   if (t) link = [mt.alias ? `<span class="note">원래 이름</span> <span class="mono">${esc(t.name)}</span>` : '', link, mt.group ? `<span class="note">묶음</span> ${esc(mt.group)}` : '', mt.owner ? `<span class="note">담당</span> ${esc(mt.owner)}` : ''].filter(Boolean).join('<span class="note"> · </span>') + (mt.memo ? `<span class="tmemo">${esc(mt.memo)}</span>` : '');
   if (t && ME && ME.role === 'admin' && STORE[t.kind]) link += ' <button class="btn" type="button" data-tmenu aria-haspopup="menu" aria-expanded="false" title="이름 · 묶음 · 메모 바꾸기, 알림 잠시 끄기, 대상 지우기">더 보기 ▾</button>';
+  if (t) link += ' <button class="btn aionly" type="button" data-ai="target" title="AI 가 이 대상의 데이터를 조회해 원인을 찾습니다">AI로 원인 분석</button>';
   if ($('titleState').dataset.html !== link) { $('titleState').dataset.html = link; $('titleState').innerHTML = link; }
   const menu = admin ? adminMenu() : MENUS[cur.kind] || [];
   // 가끔 쓰는 탭은 "더 보기"로 묶는다. 그 탭을 보고 있으면 단추에 그 이름이 나온다
@@ -3010,7 +3011,7 @@ function pickInitial() {
   else if (last) setPeriod({ range: last * 60000 });
   else if (MENUS[kind]) setPeriod({ range: 0 });
   if (kind === 'report' && window.reportView) window.reportView.read(q); // 종류 · 기간 · 대상까지 적힌 주소
-  if (['wall', 'events', 'add', 'roadmap', 'alerts', 'users', 'usage', 'audit', 'system', 'agents', 'boards', 'explore', 'report', 'api'].includes(kind)) return go(kind, '');
+  if (['wall', 'events', 'add', 'roadmap', 'alerts', 'users', 'usage', 'audit', 'system', 'agents', 'boards', 'explore', 'report', 'api', 'ai'].includes(kind)) return go(kind, '');
   if (MENUS[kind] && D.targets.has(`${kind}:${name}`)) return go(kind, name, page);
   go('home', '');
 }
