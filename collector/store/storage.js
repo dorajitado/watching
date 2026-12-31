@@ -3,6 +3,7 @@
 // 보관 기간 (환경 변수로 바꿀 수 있다)
 //   WATCHING_KEEP_DAYS      지표·이벤트·통계  (기본 7일)
 //   WATCHING_KEEP_TX_HOURS  트랜잭션 한 건 한 건 (기본 6시간)
+//   WATCHING_MAX_GB         전체 용량. 넘으면 오래된 것부터 지운다 (기본 0 = 제한 없음, space.js)
 //   WATCHING_DATA           저장 폴더 (기본 collector/data)
 //
 // 트랜잭션은 양이 많아 전부를 상세하게 남기지 않는다.
@@ -20,6 +21,7 @@ let KEEP_MS = Number(process.env.WATCHING_KEEP_DAYS || 7) * 86400000;
 let KEEP_TX_MS = Number(process.env.WATCHING_KEEP_TX_HOURS || 6) * 3600000;
 // 장기 보관: 서버·애플리케이션 지표를 5분 평균으로 줄여 오래 둔다 (WATCHING_KEEP_LONG_DAYS, 기본 400일). 1년 전 같은 날과 비교할 수 있다.
 let KEEP_LONG_MS = Math.max(KEEP_MS, Number(process.env.WATCHING_KEEP_LONG_DAYS || 400) * 86400000);
+let MAX_GB = Math.max(0, Number(process.env.WATCHING_MAX_GB) || 0);
 const ROLL = 300000;
 const SLOW_MS = 300;
 
@@ -216,7 +218,7 @@ const api = {
   get keepTxMs() { return KEEP_TX_MS; },
   get keepLogMs() { return KEEP_LOG_MS; },
   // 보관 기간 (화면에서 바꾼 것이 환경 변수보다 먼저다)
-  keep: () => ({ days: KEEP_MS / 86400000, txHours: KEEP_TX_MS / 3600000, longDays: KEEP_LONG_MS / 86400000, logDays: KEEP_LOG_MS / 86400000, replayDays: KEEP_REPLAY_MS / 86400000 }),
+  keep: () => ({ days: KEEP_MS / 86400000, txHours: KEEP_TX_MS / 3600000, longDays: KEEP_LONG_MS / 86400000, logDays: KEEP_LOG_MS / 86400000, replayDays: KEEP_REPLAY_MS / 86400000, maxGB: MAX_GB }),
   setKeep(v, save = true) {
     const n = (x, lo, hi, was) => (Number.isFinite(Number(x)) && Number(x) > 0 ? Math.min(hi, Math.max(lo, Number(x))) : was), k = api.keep(), o = v || {};
     KEEP_MS = n(o.days, 1, 90, k.days) * 86400000;
@@ -224,6 +226,7 @@ const api = {
     KEEP_LONG_MS = Math.max(KEEP_MS, n(o.longDays, 7, 1830, k.longDays) * 86400000);
     KEEP_LOG_MS = n(o.logDays, 1, 90, k.logDays) * 86400000;
     KEEP_REPLAY_MS = n(o.replayDays, 1, 30, k.replayDays) * 86400000;
+    if (o.maxGB != null && Number(o.maxGB) >= 0) MAX_GB = Number(o.maxGB) && Math.min(100000, Math.max(0.1, Number(o.maxGB))); // 0 = 제한 없음
     if (save) api.setSetting('keep', api.keep());
     return api.keep();
   },

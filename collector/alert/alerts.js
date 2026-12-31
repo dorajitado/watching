@@ -196,11 +196,12 @@ module.exports = function createAlerts(S) {
     const hooks = [...(w.url && main ? [{ name: '', url: w.url }] : []), ...(w.more || []).filter((h) => h.levels.includes(ev.level) && forTarget(h.target, ev.target))];
     if (!hooks.length && !(main && S.rules.mail.host)) return;
     const text = `[Watching · ${LEVEL_LABEL[ev.level] || ev.level}] ${ev.target ? S.labelOf(ev.target) + ' · ' : ''}${ev.title}${ev.detail ? ' — ' + ev.detail : ''}${owner ? ` · 담당 ${owner}` : ''}\n${new Date(ev.t).toLocaleString('ko-KR')} · ${ev.target ? `${DASH_URL}/#/${ev.target.kind}/${encodeURIComponent(ev.target.name)}` : DASH_URL + '/#/events'}`;
+    const msg = { ...ev, label: ev.target ? S.labelOf(ev.target) : '', owner, link: ev.target ? `${DASH_URL}/#/${ev.target.kind}/${encodeURIComponent(ev.target.name)}` : DASH_URL + '/#/events' };
     if (main && S.rules.mail.host) queueMail(ev.target ? { ...ev, target: { ...ev.target, label: S.labelOf(ev.target), owner } } : ev);
     for (const h of hooks) {
       let host = h.url; try { host = new URL(h.url).host; } catch { /* 주소 그대로 */ }
       const log = INC.sent('webhook', h.name ? `${h.name} (${host})` : host, `${ev.target ? S.labelOf(ev.target) + ' · ' : ''}${ev.title}`, ev.level); // 웹훅 주소에는 비밀 값이 들어 있어 서버 이름만 남긴다
-      deliver(() => sendWebhook(h.url, text), (r) => {
+      deliver(() => sendWebhook(h.url, text, msg), (r) => {
       log(r);
       if (!r.ok && (!S.webhookLast || S.webhookLast.ok)) console.error(`알림 전송 실패: ${r.error || 'HTTP ' + r.status}${r.retrying ? ' (다시 보냅니다)' : ''}`);
       S.webhookLast = r;

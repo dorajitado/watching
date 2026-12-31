@@ -6,12 +6,16 @@ let need = []; // 비밀번호가 맞은 다음에 더 넣어야 하는 것: nex
   if (!s) { $('lead').textContent = '수집 서버에 연결할 수 없습니다.'; return; }
   if (s.user) { location.replace('/'); return; }
   setup = s.setup;
-  if (setup && !s.canSetup) { $('lead').textContent = '아직 계정이 없습니다. 처음 설정은 수집 서버가 실행 중인 PC에서만 할 수 있습니다.'; return; }
   $('form').hidden = false;
   if (setup) {
     $('title').textContent = '관리자 계정 만들기';
     $('lead').textContent = '처음 실행입니다. 대시보드에 들어올 관리자 계정을 만드세요.';
     $('pw2Row').hidden = false;
+    if (!s.canSetup) {
+      $('setupRow').hidden = false;
+      $('setup').required = true;
+      $('lead').textContent = '처음 실행입니다. 수집 서버를 켤 때 로그에 나온 설정 코드를 넣고, 관리자 계정을 만드세요.';
+    }
     $('pw').autocomplete = 'new-password';
     $('pw').minLength = 8;
     $('go').textContent = '계정 만들고 시작';
@@ -30,7 +34,7 @@ $('form').addEventListener('submit', async (e) => {
   if (setup && $('pw').value !== $('pw2').value) { $('msg').textContent = '두 비밀번호가 서로 다릅니다.'; return; }
   if (need.includes('next') && $('next').value !== $('next2').value) { $('msg').textContent = '새 비밀번호 두 개가 서로 다릅니다.'; return; }
   $('go').disabled = true;
-  const r = await fetch(setup ? '/api/auth/setup' : '/api/auth/login', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ name: $('name').value.trim(), password: $('pw').value, next: $('next').value || undefined, code: $('code').value.trim() || undefined }) }).catch(() => null);
+  const r = await fetch(setup ? '/api/auth/setup' : '/api/auth/login', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ name: $('name').value.trim(), password: $('pw').value, setup: $('setup').value || undefined, next: $('next').value || undefined, code: $('code').value.trim() || undefined }) }).catch(() => null);
   const d = r ? await r.json().catch(() => ({})) : {};
   if (r && r.ok) { location.replace('/' + location.hash); return; }
   $('go').disabled = false;

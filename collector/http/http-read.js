@@ -129,14 +129,14 @@ module.exports = function createReadRoutes(S) {
     if (url.pathname === '/api/audit' && req.method === 'GET' && url.searchParams.get('format') === 'csv') {
       if (me.role !== 'admin') return sendJson(res, 403, { error: '관리자만 내보낼 수 있습니다' });
       const p = Object.fromEntries(url.searchParams);
-      ops.auth(me, 'EXPORT', '/api/audit', {}, 200, req.socket.remoteAddress);
+      ops.auth(me, 'EXPORT', '/api/audit', {}, 200, S.hopIp(req));
       const two = (n) => String(n).padStart(2, '0'); const d = new Date();
       res.writeHead(200, { 'content-type': 'text/csv; charset=utf-8', 'content-disposition': `attachment; filename="watching-audit-${d.getFullYear()}${two(d.getMonth() + 1)}${two(d.getDate())}.csv"`, 'cache-control': 'no-store' });
       return res.end(ops.auditCsv(p));
     }
     if (url.pathname === '/api/api-keys' && req.method === 'GET') return me.role === 'admin' ? sendJson(res, 200, { keys: S.apiKeys.map(({ hash, ...k }) => k) }) : sendJson(res, 403, { error: '관리자만 볼 수 있습니다' });
     if (url.pathname === '/api/audit-verify' && req.method === 'GET') return me.role === 'admin' && !me.api ? sendJson(res, 200, ops.verify()) : sendJson(res, 403, { error: '관리자만 볼 수 있습니다' });
-    if (url.pathname === '/api/audit' && req.method === 'GET' && me.role === 'admin') ops.viewed(me, '감사 기록 조회', '', req.socket.remoteAddress);
+    if (url.pathname === '/api/audit' && req.method === 'GET' && me.role === 'admin') ops.viewed(me, '감사 기록 조회', '', S.hopIp(req));
     if (url.pathname === '/api/audit' && req.method === 'GET') return me.role === 'admin' ? sendJson(res, 200, ops.audit(Object.fromEntries(url.searchParams))) : sendJson(res, 403, { error: '관리자만 볼 수 있습니다' });
     if (url.pathname === '/api/agents' && req.method === 'GET') return sendJson(res, 200, { agents: S.agents.list((k, n) => can(me, k, n)) });
     if (url.pathname === '/api/usage' && req.method === 'GET') return sendJson(res, 200, ops.usageView(url.searchParams.get('days')));
@@ -187,7 +187,7 @@ module.exports = function createReadRoutes(S) {
 
     // "대상 추가" 안내에 쓰는 값
     if (url.pathname === '/api/project') {
-      return sendJson(res, 200, { name: project.name, key: me.role === 'admin' ? project.key : '(관리자만 볼 수 있습니다)', port: PORT, host: HOST, external: HOST !== '127.0.0.1', tls: !!tlsFiles, browserKey: project.browserKey, attach: 1, platform: process.platform, now: Date.now(), addrs: me.role === 'admin' ? lanIps() : [], publicUrl: process.env.WATCHING_PUBLIC_URL || project.publicUrl || '', rejected: me.role === 'admin' ? S.rejected || null : null, ...tlsInfo });
+      return sendJson(res, 200, { name: project.name, key: me.role === 'admin' ? project.key : '(관리자만 볼 수 있습니다)', port: PORT, host: HOST, external: HOST !== '127.0.0.1', tls: !!tlsFiles, browserKey: project.browserKey, attach: 1, platform: process.platform, now: Date.now(), addrs: me.role === 'admin' ? lanIps() : [], publicUrl: process.env.WATCHING_PUBLIC_URL || project.publicUrl || (S.proxy.trusted(req) && S.proxy.secure(req) ? S.proxy.originOf(req) : ''), rejected: me.role === 'admin' ? S.rejected || null : null, ...tlsInfo });
     }
 
     if (url.pathname === '/stream') {
@@ -281,8 +281,8 @@ module.exports = function createReadRoutes(S) {
       const x = txById.get(id) || storage.txById(id); // 10분이 지난 것은 디스크에서
       if (x && scoped(me) && !can(me, 'app', x.agent || '')) return sendJson(res, 403, { error: '이 대상을 볼 권한이 없습니다' });
       // SQL 의 바인드 값 · 결과 미리 보기처럼 개인정보가 들어 있을 수 있는 요청 상세는 본 사실을 남긴다
-      if (x && Array.isArray(x.steps) && x.steps.some((s) => s && (s.params || s.raw || s.result || s.sample || s.preview))) ops.viewed(me, '요청 상세 조회 (SQL 값 포함)', `${x.agent || ''} · ${x.service || ''}`, req.socket.remoteAddress);
-      else if (x && x.http && x.http.body) ops.viewed(me, '요청 상세 조회 (보낸 본문 포함)', `${x.agent || ''} · ${x.service || ''}`, req.socket.remoteAddress);
+      if (x && Array.isArray(x.steps) && x.steps.some((s) => s && (s.params || s.raw || s.result || s.sample || s.preview))) ops.viewed(me, '요청 상세 조회 (SQL 값 포함)', `${x.agent || ''} · ${x.service || ''}`, S.hopIp(req));
+      else if (x && x.http && x.http.body) ops.viewed(me, '요청 상세 조회 (보낸 본문 포함)', `${x.agent || ''} · ${x.service || ''}`, S.hopIp(req));
       const root = x && Array.isArray(x.steps) && x.steps.some((s) => s && s.src) ? { root: S.rootOf(x) || undefined } : {};
       return x ? sendJson(res, 200, x.http ? { ...x, ...root, by: { ...callerOf(x.http.h && x.http.h['user-agent']), ...fromPage(me, x) } } : { ...x, ...root }) : sendJson(res, 404, { error: 'not found' });
     }
@@ -352,7 +352,7 @@ module.exports = function createReadRoutes(S) {
       const name = dec(wm[1]);
       if (wm[2] === 'paths') { const fl = funnelsOf(name); const f = fl.find((x) => x.name === q.get('funnel')) || fl[0]; return sendJson(res, 200, { ...rum.paths(name, from, to, f ? f.steps : []), saved: f ? f.steps : [], funnel: f ? f.name : '', funnels: fl.map((x) => x.name) }); }
       if (wm[2] === 'releases') return sendJson(res, 200, rum.releases(name, from, to));
-      if (wm[2] === 'replay') { ops.viewed(me, '화면 다시 보기 조회', `${name} · 방문 ${String(q.get('sid') || '').slice(0, 12)}`, req.socket.remoteAddress); return sendJson(res, 200, rum.replay(name, q.get('sid') || '')); }
+      if (wm[2] === 'replay') { ops.viewed(me, '화면 다시 보기 조회', `${name} · 방문 ${String(q.get('sid') || '').slice(0, 12)}`, S.hopIp(req)); return sendJson(res, 200, rum.replay(name, q.get('sid') || '')); }
       if (wm[2] === 'settings') return sendJson(res, 200, { admin: me.role === 'admin', origins: scoped(me) ? [] : S.webOrigins, limited: S.webOrigins.length > 0, traffic: scoped(me) ? { seen: [], rejected: [] } : rum.traffic(), partial: scoped(me), maps: sourcemaps.list(name), replay: storage.replayTotal(), geo: { ...geo.status(), proxy: TRUST_PROXY }, collector: `${SCHEME}://${req.headers.host}` });
       if (wm[2] === 'summary') return sendJson(res, 200, rum.summary(name, from, to));
       if (wm[2] === 'sessions') return sendJson(res, 200, rum.sessions(name, from, to, { q: q.get('q') || '', only: q.get('only') || '', sort: q.get('sort') || 'recent', page: Number(q.get('page')) || 0, cc: q.get('cc') || '' }));
@@ -371,7 +371,7 @@ module.exports = function createReadRoutes(S) {
       const kind = ['server', 'url', 'web'].includes(q.get('kind')) ? q.get('kind') : 'app';
       return sendJson(res, 200, storage.history(kind, q.get('name') || '', from, to));
     }
-    if (url.pathname === '/api/storage') return sendJson(res, 200, storage.info());
+    if (url.pathname === '/api/storage') return sendJson(res, 200, { ...storage.info(), space: S.space.view() });
     return PASS;
   }
 

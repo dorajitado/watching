@@ -1,12 +1,28 @@
 // 알림을 밖으로 보내는 두 가지 방법: 웹훅과 메일(SMTP).
 const { oneLine, mailAddrs } = require('../core/clean');
 
-// 알림 전송: 설정한 주소로 한 줄짜리 글을 보낸다 (Slack 수신 웹훅 형식: {"text": "..."} )
+const { isSlack, slackMessage, slackError } = require('./slack');
 
-async function sendWebhook(url, text) {
+// 알림 전송. Slack 주소면 Slack 에 맞춘 글로, 그 밖의 주소에는 한 줄짜리 글로 보낸다 ({"text": "..."})
+// Slack 은 웹훅 하나에 1초 한 건쯤만 받는다. 알림이 몰리면 간격을 두고 차례로 보낸다 (넘치면 429 로 버려진다)
+const SLACK_GAP = 1100;
+const nextAt = new Map(); // 주소 → 다음에 보내도 되는 때
+async function slackTurn(url) {
+  const now = Date.now(), at = Math.max(now, nextAt.get(url) || 0);
+  nextAt.set(url, at + SLACK_GAP);
+  if (nextAt.size > 50) for (const [k, v] of nextAt) if (v < now) nextAt.delete(k);
+  if (at > now) await new Promise((r) => setTimeout(r, at - now));
+}
+
+// Slack 은 틀린 주소를 안내 페이지로 넘긴다. 따라가면 200 이 와서 성공으로 보이므로 따라가지 않는다
+async function sendWebhook(url, text, msg) {
+  const slack = isSlack(url);
+  if (slack && !(msg && msg.test)) await slackTurn(url);
   try {
-    const r = await fetch(url, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ text }), signal: AbortSignal.timeout(5000) });
-    return { t: Date.now(), ok: r.ok, status: r.status };
+    const r = await fetch(url, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(slack && msg ? slackMessage(msg) : { text }), redirect: slack ? 'manual' : 'follow', signal: AbortSignal.timeout(5000) });
+    const out = { t: Date.now(), ok: r.ok, status: r.status };
+    if (slack && !r.ok) out.error = slackError(r.status, await r.text().catch(() => ''));
+    return out;
   } catch (e) {
     return { t: Date.now(), ok: false, error: e.name === 'TimeoutError' ? '시간 초과(5초)' : (e.cause && e.cause.code) || e.message };
   }

@@ -7,12 +7,12 @@ const { buildMail } = require('../alert/mail-template');
 const { KINDS } = require('../report/report-kinds');
 
 module.exports = function createAdminRoutes(S) {
-  const { project, SCHEME, sha256, setProj, storage, auth, targets, servers, apps, broadcast, publicRules, checkWatches, DASH_URL, report, sendReport, ops, logs, dbmon, sourcemaps, funnelsOf, geo, rum, setCustomRules, customState, removeTarget, removeUrl, diagQueue, sendJson } = S;
+  const { project, sha256, setProj, storage, auth, targets, servers, apps, broadcast, publicRules, checkWatches, DASH_URL, report, sendReport, ops, logs, dbmon, sourcemaps, funnelsOf, geo, rum, setCustomRules, customState, removeTarget, removeUrl, diagQueue, sendJson } = S;
 
   function adminRoutes(req, res, url, me, local) {
     // 다른 웹사이트가 이 PC의 브라우저를 통해 설정을 바꾸지 못하게 한다
     const origin = req.headers.origin;
-    if (!String(req.headers['content-type'] || '').startsWith('application/json') || (origin && origin !== `${SCHEME}://${req.headers.host}`)) {
+    if (!String(req.headers['content-type'] || '').startsWith('application/json') || (origin && origin !== S.proxy.originOf(req))) {
       return sendJson(res, 403, { error: 'forbidden' });
     }
     // 크기로 제한한다 (조각 수로 세면, 잘게 나뉘어 온 요청이 중간에 잘린다)
@@ -43,14 +43,14 @@ module.exports = function createAdminRoutes(S) {
         const f = S.firingList().find((x) => x.key === key);
         if (!f) return sendJson(res, 404, { error: '이미 해소됐거나 없는 알림입니다' });
         if (f.target ? !S.can(me, f.target.kind, f.target.name) : S.scoped(me)) return sendJson(res, 403, { error: '이 대상을 볼 권한이 없습니다' });
-        ops.request(me, req.method, url.pathname, { key, title: f.title, target: f.target && f.target.name, owner: body.owner }, req.socket.remoteAddress);
+        ops.request(me, req.method, url.pathname, { key, title: f.title, target: f.target && f.target.name, owner: body.owner }, S.hopIp(req));
         if (req.method === 'DELETE') { S.unackAlert(key); return sendJson(res, 200, { ok: true, ack: null }); }
         return sendJson(res, 200, { ok: true, ack: S.ackAlert(key, me.name, body.owner, body.note) });
       }
       if (me.role !== 'admin') return sendJson(res, 403, { error: '보기 전용 계정은 설정을 바꿀 수 없습니다' });
       if (url.pathname === '/api/control' && body.preview) return sendJson(res, 200, { html: S.control.preview(body) }); // 안내 화면 미리 보기: 아무것도 바꾸지 않는다
       // 감사 기록은 결과를 보고 남긴다: 거절된 변경이 성공한 것처럼 남으면 안 된다. 답을 보내기 직전에 남기고, 답 없이 끊겼으면 끊길 때 남긴다.
-      const ip = req.socket.remoteAddress, end = res.end;
+      const ip = S.hopIp(req), end = res.end;
       let noted = false;
       const note = (ok) => { if (noted) return; noted = true; try { ops.request(me, req.method, url.pathname, body, ip, ok); } catch (e) { console.error('감사 기록을 남기지 못했습니다:', e.message); } };
       res.end = function (...a) { note(res.statusCode < 400); return end.apply(this, a); };
@@ -156,7 +156,7 @@ module.exports = function createAdminRoutes(S) {
         if (st == null || !rum.mark(String(body.app || ''), String(body.name || ''), st, me.name)) return sendJson(res, 400, { error: '표시하지 못했습니다. 그 에러의 기록이 지워졌을 수 있습니다' });
         return sendJson(res, 200, { ok: true });
       }
-      if (url.pathname === '/api/keep' && req.method === 'POST') return sendJson(res, 200, { keep: storage.setKeep(body.keep || {}) });
+      if (url.pathname === '/api/keep' && req.method === 'POST') { const keep = storage.setKeep(body.keep || {}); S.space.check(); return sendJson(res, 200, { keep }); }
       if (url.pathname === '/api/backup' && req.method === 'POST') return sendJson(res, 200, { result: await S.upkeep.backup(), ...S.upkeep.view() });
       if (url.pathname === '/api/heartbeat-test' && req.method === 'POST') {
         const r = await S.upkeep.sendBeat();
@@ -187,7 +187,7 @@ module.exports = function createAdminRoutes(S) {
       if (url.pathname === '/api/webhook-test') {
         const target = String(body.url || '').trim();
         if (!/^https?:\/\//i.test(target)) return sendJson(res, 400, { error: 'http:// 또는 https:// 로 시작하는 주소를 넣으세요' });
-        return sendJson(res, 200, await sendWebhook(target, '[Watching · 시험] 알림 전송 시험입니다.'));
+        return sendJson(res, 200, await sendWebhook(target, '[Watching · 시험] 알림 전송 시험입니다.', { level: 'ok', test: true, title: '알림 전송 시험입니다', detail: '이 채널로 알림이 옵니다.', t: Date.now(), link: DASH_URL + '/#/alerts' }));
       }
       if (url.pathname === '/api/urls' && req.method === 'POST') {
         const name = String(body.name || '').trim().slice(0, 40);

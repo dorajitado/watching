@@ -60,12 +60,15 @@ const RETENTION_MS = 10 * 60 * 1000; // 최근 10분 보관
 // 모든 주소로 받게 켰으면(0.0.0.0) 이 PC 의 네트워크 주소를 쓴다 (localhost 는 다른 PC 에서 열리지 않는다).
 // 도메인이나 프록시를 쓰면 WATCHING_PUBLIC_URL (또는 project.json 의 publicUrl) 로 정한다.
 const VIRTUAL = /vethernet|wsl|docker|virtual|vmware|^br-|^veth/i; // 가상 장치의 주소는 다른 PC 에서 닿지 않으므로 뒤로 보낸다
-const lanIps = () => Object.entries(require('node:os').networkInterfaces()).flatMap(([name, list]) => (list || []).filter((i) => i.family === 'IPv4' && !i.internal && !i.address.startsWith('169.254.')).map((i) => ({ name, address: i.address }))).sort((a, b) => VIRTUAL.test(a.name) - VIRTUAL.test(b.name));
+const IN_DOCKER = process.env.WATCHING_DOCKER === '1'; // 컨테이너 안의 주소는 밖에서 닿지 않아 안내에 쓰지 않는다
+const lanIps = () => (IN_DOCKER ? [] : Object.entries(require('node:os').networkInterfaces()).flatMap(([name, list]) => (list || []).filter((i) => i.family === 'IPv4' && !i.internal && !i.address.startsWith('169.254.')).map((i) => ({ name, address: i.address }))).sort((a, b) => VIRTUAL.test(a.name) - VIRTUAL.test(b.name)));
 const lanIp = () => (lanIps()[0] || { address: 'localhost' }).address;
 const DASH_URL = String(process.env.WATCHING_PUBLIC_URL || project.publicUrl || `${SCHEME}://${['0.0.0.0', '::'].includes(HOST) ? lanIp() : HOST}:${PORT}`).replace(/\/+$/, '');
 // 알림 전송이 실패하면 이 간격으로 다시 보낸다 (기본 10초 · 1분 · 5분 뒤)
 const RETRY_MS = String(process.env.WATCHING_RETRY_MS || '10000,60000,300000').split(',').map(Number).filter((n) => n >= 0);
-// 수집 서버 앞에 프록시 · 로드밸런서가 있으면 WATCHING_TRUST_PROXY=1 로 X-Forwarded-For 를 믿게 한다 (접속 지역 판단에 쓴다)
-const TRUST_PROXY = process.env.WATCHING_TRUST_PROXY === '1' || project.trustProxy === true;
+// 앞에 있는 프록시 (proxy.js 의 설명을 본다)
+// WATCHING_ALLOW_HTTP=1: 암호화 없이도 다른 컴퓨터에서 대시보드를 열게 한다. 비밀번호가 그대로 오가므로, 포트를 이 컴퓨터에만 연 도커처럼 밖에서 닿지 않을 때만 쓴다.
+let proxy;
+try { proxy = require('./proxy')({ trust: process.env.WATCHING_TRUST_PROXY || project.trustProxy, tls: tlsFiles, allowHttp: process.env.WATCHING_ALLOW_HTTP === '1' }); } catch (e) { console.error(e.message); process.exit(1); }
 
-module.exports = { PORT, HOST, project, KEY_FILE, TLS_DIR, caPem, tlsFiles, SCHEME, tlsInfo, DATA_DIR, WEB_DIR, AGENT_DIR, RETENTION_MS, DASH_URL, RETRY_MS, TRUST_PROXY, lanIps };
+module.exports = { PORT, HOST, project, KEY_FILE, TLS_DIR, caPem, tlsFiles, SCHEME, tlsInfo, DATA_DIR, WEB_DIR, AGENT_DIR, RETENTION_MS, DASH_URL, RETRY_MS, proxy, lanIps };

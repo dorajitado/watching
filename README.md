@@ -13,6 +13,31 @@ node start.js
 
 처음 실행하면 `collector/project.json`(프로젝트 키)과 `collector/data/`(수집 데이터)가 만들어집니다. 둘 다 저장소에 올리지 않습니다.
 
+### 도커로 켜기
+
+```
+docker compose up -d --build
+docker compose logs collector   # 처음 설정에 넣을 "설정 코드"가 나옵니다
+```
+
+http://localhost:7700 을 열어 설정 코드를 넣고 관리자 계정을 만듭니다. 기본은 이 컴퓨터에서만 열립니다. 수집 서버만 들어 있으니, 지켜볼 서버에는 "＋ 대상 추가"의 명령으로 에이전트를 설치합니다. 기록 · 설정 · 프로젝트 키는 `watching-data` 볼륨에 남습니다.
+
+### HTTPS 프록시 뒤에 두기
+
+nginx 나 로드밸런서가 HTTPS 를 맡고 있으면 수집 서버를 `WATCHING_TRUST_PROXY=1` 로 켭니다. 같은 컴퓨터나 사설망에 있는 프록시를 믿습니다. 프록시의 주소를 정하려면 `WATCHING_TRUST_PROXY=10.0.0.5,203.0.113.0/24` 처럼 적습니다. 알림에 넣을 주소는 `WATCHING_PUBLIC_URL=https://watching.example.com` 으로 정합니다.
+
+```
+location / {
+  proxy_pass http://127.0.0.1:7700;
+  proxy_http_version 1.1;
+  proxy_set_header Host $http_host;
+  proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+  proxy_set_header X-Forwarded-Proto $scheme;
+  proxy_read_timeout 1h;
+  client_max_body_size 20m;
+}
+```
+
 ## 문서
 
 - [설치 및 서버 모니터링 안내 (PDF)](docs/watching-guide.pdf)
@@ -138,7 +163,7 @@ gunicorn 의 기본 방식(sync)은 프로세스 하나가 한 번에 한 건만
 
 ## 보관 기간과 되살리기
 
-"관리 → 수집 서버"에서 무엇을 얼마나 둘지 고릅니다. 요청 한 건 한 건은 기본 6시간(최대 7일), 1초 단위 지표와 DB · 미들웨어 기록은 7일, 5분 평균은 400일, 로그는 3일입니다.
+"관리 → 수집 서버"에서 무엇을 얼마나 둘지 고릅니다. 요청 한 건 한 건은 기본 6시간(최대 7일), 1초 단위 지표와 DB · 미들웨어 기록은 7일, 5분 평균은 400일, 로그는 3일입니다. 전체 용량을 정해 두면 넘을 때 오래된 요청 기록부터 지웁니다. 디스크가 1GB 아래로 남으면 용량을 정하지 않았어도 더 커지지 않게 막고 알립니다.
 
 백업으로 되살릴 때는 수집 서버를 끄고 실행합니다. 지금 파일은 이름을 바꿔 남겨 두므로 되돌아갈 수 있습니다.
 
