@@ -28,12 +28,33 @@ function numKeys(o) { if (o && typeof o === 'object') for (const k of NUM_KEYS) 
 
 // 설정값 하나를 남겨도 되는 모양으로: 비밀을 뜻하는 이름이면 값 전체를, 주소 속의 계정이나 "password=…" 는 그 부분만 가린다
 const ENV_SECRET = /pass(?!ive|enger|age|es\b)|passwd|pwd|(^|[_.\-])pw$|passphrase|secret|token|credential|authoriz|(^|[_.\-])auth$|(api|access|private|encrypt\w*|sign\w*|master|account|storage|license|_|-|\.)key$|^key$|jwt|cookie|session_?id|dsn$|salt$|webhook|access_?key|private_?key/i;
+// 글 속에 띄어 쓴 비밀: "app --db-password abc" (JAVA_TOOL_OPTIONS · 실행 명령을 담은 환경 변수 등)
+const SPACED = /(^|[\s"'=])(--?(?:[\w.\-]*(?:pass(?!ive|enger|age|es\b)|pwd|secret|token|credential|(?:api|access|private)[-_]?key)[\w.\-]*|(?:[\w.\-]*[_.\-])?(?:pw|auth|key))\s+)(?!--|-\w(?:\s|$))("[^"]*"|'[^']*'|\S+)/gi;
 function envSafe(k, v) {
   if (v === '' || v === '***') return v;
   if (/^(old)?pwd$/i.test(k) && /^(\/|[A-Za-z]:[\\/])/.test(v)) return v; // 지금 폴더
   if (ENV_SECRET.test(k) || (/^[A-Za-z0-9+=_-]{20,}$/.test(v) && /\d.*\d.*\d/.test(v) && /[A-Za-z].*[A-Za-z]/.test(v) && !/sha|commit|revision|digest|hash|version|build|image|host|name|region|zone|node|pod|_id$|\.id$/i.test(k))) return '***'; // 이름으로는 모르지만 무작위 키처럼 생긴 값 (글자와 숫자가 섞인 20자 넘는 한 덩어리). 커밋 번호처럼 남겨도 되는 것은 이름으로 가려낸다
-  return String(v).replace(/([a-z][\w+.\-]*:\/\/)([^/@\s"']*)@/gi, '$1***@').replace(/\b([\w.\-]*(?:pass(?:word|wd)?|pwd|secret|token|api[-_]?key|accountkey|sharedaccesskey)[\w.\-]*\s*[=:]\s*)("[^"]*"|'[^']*'|[^\s;&,"']+)/gi, '$1***').replace(/eyJ[\w-]{8,}\.[\w-]{8,}(?:\.[\w-]*)?/g, '***');
+  return String(v).replace(/([a-z][\w+.\-]*:\/\/)([^/@\s"']*)@/gi, '$1***@').replace(/\b([\w.\-]*(?:pass(?:word|wd)?|pwd|secret|token|api[-_]?key|accountkey|sharedaccesskey)[\w.\-]*\s*[=:]\s*)("[^"]*"|'[^']*'|[^\s;&,"']+)/gi, '$1***').replace(SPACED, '$1$2***').replace(/eyJ[\w-]{8,}\.[\w-]{8,}(?:\.[\w-]*)?/g, '***');
 }
+// 실행 명령의 인자 목록: --password=abc 는 값만, --password abc 처럼 띄어 쓴 것은 다음 칸을 가린다. 주소나 띄어쓰기가 든 글은 = 앞에도 비밀이 있을 수 있어 통째로 본다
+function argsSafe(list) {
+  let hide = false;
+  return list.map((a) => {
+    const mine = hide && !/^(--|-\w?$)/.test(a);
+    hide = !mine && /^--?[\w.\-]+$/.test(a) && ENV_SECRET.test(a);
+    if (mine) return '***';
+    const m = /^((?:(?!:\/\/)[^\s=])+)=/.exec(a); // 이름=값
+    if (m) return m[0] + envSafe(m[1], a.slice(m[0].length));
+    const s = envSafe('', a), i = s.indexOf('=');
+    return i > 0 && ENV_SECRET.test(s.slice(0, i)) ? s.slice(0, i + 1) + '***' : s;
+  });
+}
+// 환경 변수 · 설정값의 비밀은 에이전트가 가려서 보내지만, 옛 에이전트나 빠뜨린 것이 있어도 남지 않게 저장할 때와 보여 줄 때 한 번 더 가린다
+const hideEnv = (kind, r) => {
+  if (kind !== 'env' || !r || typeof r !== 'object') return r;
+  const hide = (l) => (Array.isArray(l) ? l : []).slice(0, 1500).filter(Array.isArray).map(([k, v]) => [String(k).slice(0, 200), envSafe(String(k), String(v == null ? '' : v).slice(0, 2000))]);
+  return { env: hide(r.env), props: hide(r.props), args: argsSafe((Array.isArray(r.args) ? r.args : []).slice(0, 200).map((a) => String(a).slice(0, 1000))), libs: (Array.isArray(r.libs) ? r.libs : []).slice(0, 3000).filter(Array.isArray).map((l) => [String(l[0]).slice(0, 200), String(l[1] == null ? '' : l[1]).slice(0, 60), Number(l[2]) || 0]) };
+};
 const oneLine = (v, max) => String(v == null ? '' : v).replace(/[\r\n]/g, '').trim().slice(0, max);
 
 function mailAddrs(v) { return String(v || '').split(/[,;\s]+/).filter((a) => /^[^@\s<>]+@[^@\s<>]+$/.test(a)); }
@@ -155,4 +176,4 @@ function slimSample(m) {
   if (m.io) delete m.io.devs;
 }
 
-module.exports = { envSafe, slimSample, viaProxy, isLocal, fromWebPage, trustedLocal, badName, STR_KEYS, strict, NUM_KEYS, numKeys, oneLine, mailAddrs, cleanOrigins, cleanSteps, dec, num, cleanTx, cleanActive, shapeServer, shapeProcs };
+module.exports = { envSafe, argsSafe, hideEnv, slimSample, viaProxy, isLocal, fromWebPage, trustedLocal, badName, STR_KEYS, strict, NUM_KEYS, numKeys, oneLine, mailAddrs, cleanOrigins, cleanSteps, dec, num, cleanTx, cleanActive, shapeServer, shapeProcs };

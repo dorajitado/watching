@@ -51,14 +51,8 @@ module.exports = function createReadRoutes(S) {
     if (url.pathname === '/api/events' && req.method === 'GET') {
       const p = query(url);
       const want = Math.min(500, Math.max(1, Math.round(Number(p.limit)) || 100));
-      const out = [];
-      let before = Number(p.before) || 0, more = true;
-      for (let i = 0; i < 20 && out.length < want && more; i++) { // 못 보는 대상의 것을 걸러 내고도 모자라면 더 읽는다
-        const rows = storage.eventsPage({ ...p, before, limit: want });
-        more = rows.length === want;
-        for (const e of rows) { before = e.id; if (out.length < want && (e.target ? can(me, e.target.kind, e.target.name) : !scoped(me))) out.push(e); }
-      }
-      return sendJson(res, 200, { events: out, more });
+      const rows = storage.eventsPage({ ...p, see: S.seeOf(me), limit: want + 1 }); // 하나 더 읽어 남은 것이 있는지 안다
+      return sendJson(res, 200, { events: rows.slice(0, want), more: rows.length > want });
     }
     // URL 하나의 확인 기록 (고른 기간, 실패 · 느림만)
     if (url.pathname === '/api/url-checks' && req.method === 'GET') {
@@ -69,14 +63,9 @@ module.exports = function createReadRoutes(S) {
     }
     // 문제 하나하나: 언제 생겨 언제 풀렸나 (볼 수 있는 대상의 것만)
     if (url.pathname === '/api/incidents' && req.method === 'GET') {
-      const p = query(url), want = Math.min(1000, Math.max(1, Math.round(Number(p.limit)) || 100)), out = [];
-      let before = Number(p.before) || 0, more = true;
-      for (let i = 0; i < 20 && out.length < want && more; i++) {
-        const rows = storage.incidents.list({ ...p, before, limit: want });
-        more = rows.length === want;
-        for (const e of rows) { before = e.id; if (out.length < want && (e.target ? can(me, e.target.kind, e.target.name) : !scoped(me))) out.push(e); }
-      }
-      return sendJson(res, 200, { list: out, more, now: Date.now() });
+      const p = query(url), want = Math.min(1000, Math.max(1, Math.round(Number(p.limit)) || 100));
+      const rows = storage.incidents.list({ ...p, see: S.seeOf(me), limit: want + 1 });
+      return sendJson(res, 200, { list: rows.slice(0, want), more: rows.length > want, now: Date.now() });
     }
     if (url.pathname === '/api/send-log' && req.method === 'GET') return me.role === 'admin' && !me.api ? sendJson(res, 200, { list: storage.incidents.sentList(Number(query(url).limit) || 50, Number(query(url).before) || 0) }) : sendJson(res, 403, { error: '관리자만 볼 수 있습니다' });
     // 지금 켜져 있는 문제와 누가 확인했는지 (볼 수 있는 대상의 것만)
@@ -254,6 +243,7 @@ module.exports = function createReadRoutes(S) {
       const d = storage.diagOne(dec(url.pathname.slice(10)));
       if (d && !can(me, 'app', d.app)) return sendJson(res, 403, { error: '이 대상을 볼 권한이 없습니다' });
       if (d && d.kind === 'env' && me && me.role !== 'admin') return sendJson(res, 403, { error: '환경 변수와 설정은 관리자만 볼 수 있습니다' });
+      if (d && d.status === 'done') d.data = require('../core/clean').hideEnv(d.kind, d.data); // 가리는 규칙이 늘기 전에 저장된 것도 가려서 보여 준다
       return d ? sendJson(res, 200, d.status === 'wait' && Date.now() - d.t > 90000 ? { ...d, status: 'timeout' } : d) : sendJson(res, 404, { error: 'not found' });
     }
     if (url.pathname.startsWith('/api/trace/')) {

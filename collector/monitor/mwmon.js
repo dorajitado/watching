@@ -5,7 +5,6 @@ const path = require('node:path');
 const { READ, CMP, compute, wanted, discover, unitOf, rowFits } = require('./prom');
 const { badName, oneLine } = require('../core/clean');
 
-const KEEP_MS = 7 * 24 * 3600 * 1000;
 const TIMEOUT = 5000, MAX_BYTES = 20e6, MAX_ROWS = 100;
 const LEVELS = ['warning', 'serious', 'critical'];
 const DOWN = { id: 'down', title: '응답 없음', for: 15, level: 'critical', about: '상태 페이지를 읽을 수 없음' };
@@ -21,7 +20,7 @@ module.exports = function createMwmon(S) {
   const db = storage.db;
   db.exec('CREATE TABLE IF NOT EXISTS mw_samples (name TEXT, t REAL, ok REAL, body TEXT); CREATE INDEX IF NOT EXISTS mw_samples_i ON mw_samples (name, t);');
   const ins = db.prepare('INSERT INTO mw_samples VALUES (?, ?, ?, ?)');
-  const clean = () => storage.purgeOld('mw_samples', ['name'], 't', Date.now() - KEEP_MS);
+  const clean = () => storage.purgeOld('mw_samples', ['name'], 't', Date.now() - storage.keepMs);
   setInterval(clean, 3600000).unref();
 
   const templates = require('./templates')([path.join(__dirname, '..', 'templates'), path.join(DATA_DIR, 'templates')]);

@@ -143,6 +143,35 @@ test('알림 기록: 옛날 것까지 나눠서 읽고, 등급 · 글자로 거�
   assert.ok(mine.length >= 2 && mine.every((e) => e.target && e.target.name === 'rs-fixed'));
 });
 
+test('일부 대상만 보는 계정: 못 보는 대상의 기록이 아무리 많이 섞여 있어도 끝까지 이어서 읽힌다', async () => {
+  const db = new (require('node:sqlite').DatabaseSync)(path.join(c.dir, 'watching.db')), t = Date.now() - 86400000, base = 1e9; // 다른 테스트의 기록과 겹치지 않는 번호
+  db.exec('BEGIN');
+  const ev = db.prepare('INSERT INTO events VALUES (?, ?, ?, ?, ?, ?, ?)'), inc = db.prepare("INSERT INTO incidents (id, key, t, until, level, title, detail, tkind, tname, once, muted) VALUES (?, ?, ?, ?, 'warning', 'x', '', 'server', ?, 0, 0)");
+  // 볼 수 있는 것은 7건에 하나씩, 맨 앞에는 못 보는 것만 3,000건
+  for (let i = 0; i < 3210; i++) { const name = i < 210 && i % 7 === 0 ? 'pg-mine' : 'pg-other'; ev.run(base + 3210 - i, t, 'warning', 'x', '', 'server', name); inc.run(base + 3210 - i, 'pg' + i, t, t + 1, name); }
+  ev.run(base - 1, t, 'warning', 'x', '', 'server', 'pg-mine'); inc.run(base - 1, 'pg-last', t, t + 1, 'pg-mine');
+  db.exec('COMMIT'); db.close();
+  const who = await c.user('viewer', ['server:pg-mine']);
+  for (const [url, key] of [['/api/events', 'events'], ['/api/incidents', 'list']]) {
+    for (const limit of [4, 10, 31, 100]) {
+      const seen = []; let before = '', more = true, n = 0;
+      while (more && n++ < 50) { const r = (await c.get(`${url}?limit=${limit}${before}`, who)).json; seen.push(...r[key]); more = r.more; if (r[key].length) before = '&before=' + r[key].at(-1).id; }
+      assert.equal(seen.length, 31, `${url} limit=${limit}`); assert.equal(new Set(seen.map((e) => e.id)).size, 31); assert.ok(seen.every((e) => e.target.name === 'pg-mine'));
+    }
+  }
+  assert.equal((await c.get('/api/events?limit=500', await c.user('viewer', ['server:*']))).json.events.length, 500, '종류 전체를 보는 계정');
+  assert.equal((await c.get('/api/events?limit=5', await c.user('viewer', ['db:*']))).json.events.length, 0);
+  const proj = (await c.get('/api/events?limit=500', await c.user('viewer', ['project:default']))).json.events;
+  assert.ok(proj.length >= 2 && proj.every((e) => e.target && !/^pg-/.test(e.target.name)), '프로젝트로 받은 계정은 그 프로젝트에 있는 대상의 것만');
+});
+
+test('진단: 예전에 가려지지 않은 채 저장된 실행 명령도 보여 줄 때 가린다', async () => {
+  const db = new (require('node:sqlite').DatabaseSync)(path.join(c.dir, 'watching.db')), put = (id, status, data) => db.prepare("INSERT INTO diag VALUES (?, 'py-app', ?, 'env', ?, '', ?)").run(id, Date.now(), status, JSON.stringify(data));
+  put('aaaa', 'done', { env: [['A', '1']], props: [], args: ['python', 'app.py', '--db-password', 'pw1234'], libs: [['flask', '3.0', 1]] }); put('bbbb', 'fail', { error: '실패한 까닭' }); db.close();
+  assert.deepEqual((await c.get('/api/diag/aaaa')).json.data, { env: [['A', '1']], props: [], args: ['python', 'app.py', '--db-password', '***'], libs: [['flask', '3.0', 1]] });
+  assert.equal((await c.get('/api/diag/bbbb')).json.data.error, '실패한 까닭');
+});
+
 test('앱 서버의 시계가 틀려도: 집계가 늦지 않고 기록이 제자리에 찍힌다', async () => {
   const now = Date.now();
   // 20초 빠른 서버
@@ -191,7 +220,7 @@ test('너무 큰 전송(5MB 초과): 조용히 끊지 않고 이유를 돌려준
   const r = await c.req('POST', '/ingest', { body: JSON.stringify({ type: 'app', agent: 'big', tx: [], pad: 'x'.repeat(6e6) }), headers: { 'content-type': 'application/json' } });
   assert.equal(r.status, 413);
   assert.match(r.json.error, /5MB/);
-  assert.match(c.log(), /너무 큰 전송/);
+  assert.ok(await until(() => /너무 큰 전송/.test(c.log()), 3000), '로그에도 남긴다'); // 응답이 로그보다 먼저 닿을 수 있다
 });
 
 test('URL: 정상 코드로 뜨는 "점검 중" 페이지와 느린 응답을 잡아낸다', async () => {

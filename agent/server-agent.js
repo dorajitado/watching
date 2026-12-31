@@ -783,7 +783,9 @@ const TCP_NAMES = { established: 'est', synsent: 'syn', synreceived: 'syn', synr
 const tcpStates = (o) => { const out = {}; for (const [k, n] of Object.entries(o || {})) { const s = TCP_NAMES[k.toLowerCase()]; if (s && n > 0) out[s] = (out[s] || 0) + n; } return out; };
 const HEX_STATE = { '01': 'established', '02': 'synsent', '03': 'synrecv', '04': 'finwait1', '05': 'finwait2', '06': 'timewait', '08': 'closewait', '09': 'lastack', '0A': 'listen', '0B': 'closing' };
 // 명령줄에 적힌 비밀번호 · 토큰은 보내지 않는다: --password=abc, --token abc, -Ddb.password=abc, mysql -pabc, ://계정:비밀번호@
-const SECRET_ARG = /pass(?!ive|enger|age|es\b)|passwd|pwd|secret|token|api[-_]?key|access[-_]?key|private[-_]?key|credential/i;
+const SECRET_ARG = /pass(?!ive|enger|age|es\b)|passwd|pwd|secret|token|api[-_]?key|access[-_]?key|private[-_]?key|credential|(^|[_.\-])(pw|auth)$/i;
+// 한 칸 안에 띄어 쓴 비밀: sh -c "app --db-password abc"
+const SPACED = /(^|[\s"'=])(--?(?:[\w.\-]*(?:pass(?!ive|enger|age|es\b)|pwd|secret|token|credential|(?:api|access|private)[-_]?key)[\w.\-]*|(?:[\w.\-]*[_.\-])?(?:pw|auth|key))\s+)(?!--|-\w(?:\s|$))("[^"]*"|'[^']*'|\S+)/gi;
 // 윈도우의 명령줄은 한 줄 글이다: 따옴표를 지켜 인자로 나눈다 ("C:\\Program Files\\x.exe" --a "b c")
 const winArgs = (line) => (String(line || '').match(/(?:[^\s"]|"[^"]*"?)+/g) || []).map((a) => a.replace(/"/g, '')).join('\0');
 function safeCmd(line) {
@@ -793,11 +795,11 @@ function safeCmd(line) {
   const db = /(^|[\\/])(mysql|mariadb)[\w-]*$/.test(list[0] || '');
   const out = [];
   for (let i = 0; i < list.length; i++) {
-    let a = list[i].replace(/(:\/\/[^\s:/@]*):[^\s@]+@/g, '$1:***@');
+    let a = list[i].replace(/(:\/\/[^\s:/@]*):[^\s@]+@/g, '$1:***@').replace(SPACED, '$1$2***');
     const eq = a.search(/[=:]/);
     if (db && /^-p./.test(a)) a = '-p***';
     else if (eq > 0 && SECRET_ARG.test(a.slice(0, eq)) && a.slice(eq, eq + 3) !== '://') a = a.slice(0, eq + 1) + '***';
-    else if (/^--?[\w.-]+$/.test(a) && SECRET_ARG.test(a) && list[i + 1] && !list[i + 1].startsWith('-')) { out.push(a, '***'); i++; continue; }
+    else if (/^--?[\w.-]+$/.test(a) && SECRET_ARG.test(a) && list[i + 1] && !/^(--|-\w?$)/.test(list[i + 1])) { out.push(a, '***'); i++; continue; }
     else a = a.replace(/([?&;,\s][\w.-]*(?:password|passwd|pwd|secret|token|api_?key)[\w.-]*=)[^&;,\s]+/gi, '$1***');
     out.push(a);
   }
