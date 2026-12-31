@@ -266,6 +266,7 @@
     const hit = all.filter((v) => D.dbs[v.name].last.dbhost === host);
     return (hit.length ? hit : all).slice(0, 4).map((v) => ` <button class="chip" type="button" data-dbgo="${esc(v.name)}" data-dbt="${Math.round(t)}" title="이 SQL 이 돌던 때, DB 에서 어떤 세션이 일하고 누가 막고 있었는지 봅니다">${esc(v.name)} · 그때의 DB 세션 →</button>`).join('');
   };
+  window.dbAt = (t) => { want = Number(t) || 0; P = null; }; // 다음에 여는 세션 화면을 이 시각으로
   document.addEventListener('click', (e) => { const b = e.target.closest('[data-dbgo][data-dbt]'); if (!b) return; want = Number(b.dataset.dbt); P = null; goAt('db', b.dataset.dbgo, 'sessions', want); });
   async function enterPast() {
     const name = cur.name, to = FIXED ? FIXED.to : Date.now(), from = FIXED ? FIXED.from : to - (RANGE || 3600000);

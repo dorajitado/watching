@@ -13,7 +13,7 @@ const RANGE = { from: str('시작 시각. "YYYY-MM-DD HH:mm" 또는 "YYYY-MM-DD 
 const APP = { name: str('애플리케이션 이름') };
 const tool = (name, description, properties = {}, required = []) => ({ name, description, parameters: { type: 'object', properties, required } });
 const DEFS = [
-  tool('overview', '지금 켜져 있는 알림, 볼 수 있는 대상 목록, 애플리케이션이 부르는 곳(DB · 외부 서비스)과 최근 속도. 어디부터 볼지 모를 때 가장 먼저 쓴다.'),
+  tool('overview', '지금 켜져 있는 알림, 하루 안의 배포, 볼 수 있는 대상 목록, 애플리케이션이 부르는 곳(DB · 외부 서비스)과 최근 속도. 어디부터 볼지 모를 때 가장 먼저 쓴다.'),
   tool('alerts', '기간에 켜졌던 알림의 기록: 언제 켜져 언제 풀렸는지.', { ...RANGE, kind: str('대상 종류', { enum: Object.keys(KINDS) }), name: str('대상 이름'), text: str('제목이나 내용에서 찾을 말') }),
   tool('metrics', '대상 하나의 지표 추이. 항목마다 가장 작은 값 · 평균 · 가장 큰 값과 그 시각, 시간순 값을 준다. 언제부터 나빠졌는지 볼 때 쓴다.', { kind: str('대상 종류', { enum: ['app', 'server', 'db', 'web', 'url', 'mw', 'net', 'job'] }), name: str('대상 이름'), ...RANGE }, ['kind', 'name']),
   tool('app_stats', '애플리케이션의 기능 · SQL · 외부 호출 · 부른 쪽 순위. 시간을 많이 쓴 순서다.', { ...APP, ...RANGE }, ['name']),
@@ -23,7 +23,7 @@ const DEFS = [
   tool('logs', '로그의 줄을 찾는다. 최근 것부터 준다. query 는 띄어 쓴 낱말이 모두 든 줄을 찾고, 낱말 앞에 - 를 붙이면 그 말이 없는 줄, status>=500 처럼 항목으로도 찾는다.', { kind: str('대상 종류', { enum: ['app', 'server', 'mw'] }), name: str('대상 이름'), ...RANGE, query: str('찾을 말'), level: str('warn 은 경고와 에러', { enum: ['error', 'warn'] }) }, ['kind', 'name']),
   tool('database', '데이터베이스의 상태: 접속 수, 락 대기, 느린 쿼리 순위, 기다린 이유, 그 기간에서 가장 심했던 때의 세션(누가 누구를 막았는지).', { name: str('데이터베이스 이름'), ...RANGE, at: str('이 시각의 세션을 본다. 비우면 가장 심했던 때') }, ['name']),
   tool('server_processes', '서버에서 CPU 와 메모리를 많이 쓴 프로그램.', { name: str('서버 이름'), at: str('이 시각의 것. 비우면 지금') }, ['name']),
-  tool('releases', '애플리케이션의 배포 기록과, 마지막 배포 앞뒤의 속도 · 에러 비교.', { ...APP }, ['name']),
+  tool('releases', '애플리케이션의 배포 기록과, 마지막 배포 앞뒤의 속도 · 에러 비교, 배포 무렵에만 남은 로그.', { ...APP }, ['name']),
   tool('runtime', '애플리케이션 프로세스의 상태: 메모리, GC, 이벤트 루프 지연, 스레드, DB 커넥션 풀이 가득 찼는지.', { ...APP, ...RANGE }, ['name']),
   tool('web_summary', '웹사이트 방문자가 겪은 속도, 느린 페이지, 화면 에러, 서버 호출.', { name: str('웹사이트 이름'), ...RANGE }, ['name']),
 ];
@@ -123,8 +123,12 @@ async function run(name, a, ctx) {
     for (const t of list) (seen[KINDS[t.kind] || t.kind] ||= []).push(drop({ 이름: t.name, 별명: label(t.kind, t.name) !== t.name ? label(t.kind, t.name) : '', 마지막_수신: ['url', 'job'].includes(t.kind) ? '' : at(t.last) }));
     const calls = [];
     for (const t of list.filter((x) => x.kind === 'app').slice(0, 40)) { const app = S.apps.get(t.name); if (app) for (const e of S.seeEdges(me, S.topology(t.name, app)).slice(0, 12)) calls.push(drop({ 부르는_쪽: e.from, 불리는_쪽: e.to, 종류: e.kind, 횟수: e.calls, 평균_ms: r2(e.avg), 에러율: r2(e.errRate) })); }
+    // 배포 뒤에 켜진 알림이 있으면 함께 적어, 시각을 견주지 못하는 작은 모델도 알아보게 한다
+    const 최근_배포 = list.filter((x) => x.kind === 'app').map((t) => ({ t, r: S.releases.latest(t.name, now - 24 * HOUR) })).filter((x) => x.r).sort((x, y) => y.r.at - x.r.at).slice(0, 10)
+      .map(({ t, r }) => drop({ 애플리케이션: t.name, 버전: `${r.prev} → ${r.rel}`, 시각: at(r.at), 배포_뒤_1시간_안에_켜진_알림: firing.filter((f) => f.target && f.target.kind === 'app' && f.target.name === t.name && f.since >= r.at && f.since < r.at + HOUR).slice(0, 3).map((f) => `${at(f.since)} ${f.title}`) }));
     return give('전체 상태와 켜진 알림', { kind: 'home', label: '전체 현황' }, {
       켜진_알림: firing.length ? firing.slice(0, 25).map((f) => drop({ 등급: LEVEL[f.level] || f.level, 제목: f.title, 내용: clip(f.detail, 300), 대상: f.target && `${KINDS[f.target.kind]} ${f.target.name}`, 언제부터: at(f.since) })) : '없음',
+      하루_안의_배포: 최근_배포.length ? 최근_배포 : '없음',
       대상: Object.fromEntries(Object.entries(seen).map(([k, v]) => [k, v.sort((x, y) => x.이름.localeCompare(y.이름)).slice(0, 60)])), 대상_수: list.length, 최근_호출_관계: calls,
     });
   }
@@ -194,7 +198,7 @@ async function run(name, a, ctx) {
     const n = target('db', text('name')), t = when('at'), d = await get(`/api/db/${enc(n)}?${span}`), s = await get(`/api/db/${enc(n)}/snap?${t ? `at=${t}` : span}`);
     const rank = (x) => (s.sessions.some((y) => (y.blockedBy || []).includes(x.id)) ? 0 : (x.blockedBy || []).length ? 1 : 2);
     const m = (d.last && d.last.m) || {};
-    return give(`${n} 데이터베이스`, see('db', n, 'sessions', '세션 · 락'), {
+    return give(`${n} 데이터베이스`, see('db', n, 'sessions', '세션 · 락', { at: s.t || undefined }), {
       기간, 제품: d.info && `${d.info.engine} ${d.info.version}`, 지금: drop({ 접속: m.conn, 접속_한도: m.maxConn, 초당_쿼리: r2(m.qps), 캐시_적중률: r2(m.hit) }), 기간_요약: series(d.rows, UNIT.db, at).요약,
       느린_쿼리: d.slow.slice(0, 8).map((q) => drop({ SQL: clip(sqlShape(q.shape || q.sample), 500), 횟수: q.n, 평균_ms: r2(q.avg), 최대_ms: r2(q.max), 락을_기다린_횟수: q.locked })),
       최근_10분에_기다린_이유: d.waits.list.slice(0, 8).map((w) => ({ 이유: w.wait, 평균_세션_수: r2(w.n / (d.waits.ticks || 1)) })),
@@ -213,9 +217,21 @@ async function run(name, a, ctx) {
   if (name === 'releases') {
     const n = target('app', text('name')), r = await get(`/api/app/${enc(n)}/releases`), c = r.compare;
     const side = (x) => x && drop(Object.fromEntries(Object.entries(x).filter(([, v]) => typeof v === 'number').map(([k, v]) => [k, r2(v)])));
+    // 배포 무렵의 로그. 늘 나오는 줄 말고 드물게 나온 줄을 고른다: 스키마를 바꾼 기록 같은 것은 INFO 한 줄로만 남는다
+    const near = [];
+    if (c) {
+      const kinds = new Map();
+      for (const [a0, b0] of [[-60000, 30000], [-300000, -60000], [30000, 180000]]) {
+        const l = await get(`/api/logs?kind=app&name=${enc(n)}&from=${c.at + a0}&to=${Math.min(now, c.at + b0)}&limit=300`);
+        for (const x of l.rows) { const k = String(x.msg).replace(/[0-9a-f]{8,}|\d+/gi, '#').slice(0, 120), v = kinds.get(k); if (v) v.n++; else kinds.set(k, { x, n: 1 }); }
+      }
+      const rank = ({ x, n: many }) => many + (x.tx ? 5 : 0) - (/error|warn|fatal/i.test(x.lv || '') ? 3 : 0);
+      near.push(...[...kinds.values()].sort((p, q) => rank(p) - rank(q) || Math.abs(p.x.t - c.at) - Math.abs(q.x.t - c.at)).slice(0, 15).sort((p, q) => p.x.t - q.x.t).map(({ x, n: many }) => drop({ 시각: at(x.t), 등급: x.lv, 줄: clip(x.msg, 300), 비슷한_줄: many > 1 ? many : undefined })));
+    }
     return give(`${n} 배포`, { ...see('app', n, 'rel', '배포 비교'), from: undefined, to: undefined }, {
       배포: r.list.length ? r.list.slice(0, 10).map((x) => ({ 버전: x.rel, 처음_본_때: at(x.first), 마지막으로_본_때: at(x.last) })) : '버전 기록이 없습니다',
       비교: c && { 버전: c.rel, 앞_버전: c.prev, 바뀐_때: at(c.at), 견준_길이_분: Math.round(c.window / 60000), 짧음: c.short || undefined, 앞: side(c.before), 뒤: side(c.after), 많이_느려진_기능: (c.services || []).filter((s) => s.a && s.b && s.a.avg > s.b.avg * 1.3).slice(0, 8).map((s) => ({ 기능: s.service, 앞_평균_ms: r2(s.b.avg), 뒤_평균_ms: r2(s.a.avg), 앞_에러: s.b.err, 뒤_에러: s.a.err })) },
+      배포_무렵의_로그: near,
     });
   }
 

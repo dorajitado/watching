@@ -3,11 +3,14 @@
 //   local   Ollama 의 /api/chat, 또는 OpenAI 와 같은 모양(/chat/completions)을 받는 실행 프로그램 (vLLM · LM Studio · llama.cpp)
 //
 // create(conf).session({ system, tools, history, user }) 는 질문 하나를 맡는다.
-//   next({ results, final, signal }) → { text, calls: [{ id, name, args, bad }], use: { in, out }, cut }
+//   next({ results, final, signal, on }) → { text, calls: [{ id, name, args, bad }], use: { in, out }, cut }
+// on(하는 일) 은 모델이 생각하는지(think) 답을 쓰는지(write) 알려 준다. 조금씩 보내 주는 Ollama 에서만 부른다.
+// tools 를 비우면 조회 없이 글만 받는다.
 // 받은 답은 고치지 않고 그대로 이어 붙여 되돌려 보낸다. 모델의 생각이 담긴 칸을 빼거나 바꾸면 거절하는 곳이 있다.
 // 모델 이름은 여기에 적지 않는다. 고를 목록도 list() 로 그 회사에 물어본다.
 const http = require('node:http');
 const https = require('node:https');
+const { StringDecoder } = require('node:string_decoder');
 
 const CLOUD = {
   openai: { title: 'GPT (OpenAI)', url: 'https://api.openai.com/v1' },
@@ -17,6 +20,7 @@ const CLOUD = {
 const LOCAL = { ollama: 'http://127.0.0.1:11434', openai: '' };
 const CLAUDE_VERSION = '2026-10-21';
 const MAX_BODY = 10 * 1024 * 1024;
+const COOL = 0.2; // 로컬 모델의 temperature. 기본값(대개 1)이면 답에 다른 나라 말이 섞이고 숫자를 틀리기 쉽다. 클라우드의 새 모델은 이 값을 받지 않아 보내지 않는다
 const LAST = '조회는 여기까지입니다. 더 조회하지 말고, 지금까지 확인한 것만으로 답을 정리해 주세요. 확인하지 못한 것은 확인하지 못했다고 적어 주세요.';
 
 class AiError extends Error {
@@ -29,20 +33,20 @@ const wait = (ms, signal) => new Promise((ok, no) => {
 });
 
 // 한 번 보낸다. 다른 주소로 넘기는 답(3xx)은 따라가지 않는다: 키가 엉뚱한 곳으로 가지 않게.
-function once(method, url, headers, body, { signal, timeout }) {
+function once(method, url, headers, body, { signal, timeout, line }) {
   return new Promise((ok, no) => {
     if (signal && signal.aborted) return no(new AiError('멈췄습니다'));
     const u = new URL(url), data = body === undefined ? null : Buffer.from(JSON.stringify(body));
     const req = (u.protocol === 'https:' ? https : http).request(u, { method, headers: { accept: 'application/json', ...(data ? { 'content-type': 'application/json', 'content-length': data.length } : {}), ...headers } }, (res) => {
-      const parts = []; let n = 0;
-      res.on('data', (d) => { n += d.length; if (n > MAX_BODY) req.destroy(new AiError('LLM 의 답이 너무 큽니다')); else parts.push(d); });
+      const parts = [], dec = new StringDecoder('utf8'); let n = 0, rest = '';
+      res.on('data', (d) => { n += d.length; if (n > MAX_BODY) req.destroy(new AiError('LLM 의 답이 너무 큽니다')); else parts.push(d); if (line && res.statusCode === 200) { const l = (rest + dec.write(d)).split('\n'); rest = l.pop(); l.forEach(line); } });
       res.on('end', () => { end(); ok({ status: res.statusCode, headers: res.headers, text: Buffer.concat(parts).toString('utf8') }); });
       res.on('error', fail);
     });
     const end = () => { clearTimeout(t); if (signal) signal.removeEventListener('abort', stop); };
     const fail = (e) => { end(); no(e); };
     const stop = () => req.destroy(new AiError('멈췄습니다'));
-    const t = setTimeout(() => req.destroy(new AiError(`LLM 이 ${Math.round(timeout / 1000)}초 안에 답하지 않았습니다`)), timeout);
+    const t = setTimeout(() => req.destroy(new AiError(`LLM 이 ${timeout < 60000 ? `${Math.round(timeout / 1000)}초` : `${Math.round(timeout / 60000)}분`} 안에 답을 마치지 못했습니다. 더 작은 모델로 바꾸거나 질문을 좁혀 보세요`)), timeout);
     if (signal) signal.addEventListener('abort', stop, { once: true });
     req.on('error', fail);
     req.end(data || undefined);
@@ -65,7 +69,7 @@ async function call(method, url, headers, body, opt) {
       throw new AiError(`LLM 에 연결하지 못했습니다${NET[e.code] ? `: ${NET[e.code]}` : ''}`, e.message);
     }
     if (r.status >= 200 && r.status < 300) {
-      try { return JSON.parse(r.text); } catch { throw new AiError('LLM 의 답을 읽지 못했습니다. 주소가 맞는지 확인하세요', r.text); }
+      try { return (opt.read || JSON.parse)(r.text); } catch (e) { if (e instanceof AiError) throw e; throw new AiError('LLM 의 답을 읽지 못했습니다. 주소가 맞는지 확인하세요', r.text); }
     }
     const after = Number(r.headers['retry-after']);
     if (TRY.has(r.status) && i < 2 && !(after > 20)) { await wait(after > 0 ? after * 1000 : 1500 * 2 ** i, opt.signal); continue; }
@@ -78,6 +82,21 @@ async function call(method, url, headers, body, opt) {
 const num = (v) => (Number.isFinite(v) ? v : 0);
 const argsOf = (v) => { if (v && typeof v === 'object') return { args: v }; try { const o = JSON.parse(v || '{}'); return o && typeof o === 'object' ? { args: o } : { args: {}, bad: true }; } catch { return { args: {}, bad: true }; } };
 const refused = () => new AiError('모델이 이 질문에 답하기를 거절했습니다. 질문을 바꾸거나 다른 모델을 골라 보세요');
+// Ollama 가 조금씩 보낸 줄들을 답 하나로 모은다
+function gather(text) {
+  const m = { role: 'assistant', content: '' }; let end = null;
+  for (const l of text.split('\n')) {
+    if (!l.trim()) continue;
+    const j = JSON.parse(l), x = j.message || {};
+    if (j.error) throw new AiError('LLM 이 답을 만들다 멈췄습니다', j.error);
+    m.content += x.content || '';
+    if (x.thinking) m.thinking = (m.thinking || '') + x.thinking;
+    if (x.tool_calls) m.tool_calls = [...(m.tool_calls || []), ...x.tool_calls];
+    if (j.done) end = j;
+  }
+  if (!end) throw new AiError('LLM 의 답이 중간에 끊겼습니다. 다시 물어봐 주세요');
+  return { ...end, message: m };
+}
 const turns = (history, make) => history.flatMap((h) => [make('user', h.q), make('assistant', h.a)]);
 
 function create(conf) {
@@ -95,7 +114,7 @@ function create(conf) {
         if (final) input.push({ role: 'user', content: LAST });
         const j = await call('POST', `${base}/responses`, bearer, {
           model: conf.model, instructions: system, input, store: false, include: ['reasoning.encrypted_content'], max_output_tokens: 32000,
-          tools: tools.map((t) => ({ type: 'function', name: t.name, description: t.description, parameters: t.parameters, strict: false })), tool_choice: final ? 'none' : 'auto',
+          ...(tools.length ? { tools: tools.map((t) => ({ type: 'function', name: t.name, description: t.description, parameters: t.parameters, strict: false })), tool_choice: final ? 'none' : 'auto' } : {}),
         }, opt(signal));
         const out = Array.isArray(j.output) ? j.output : [];
         input.push(...out);
@@ -114,8 +133,7 @@ function create(conf) {
         if (results) contents.push({ role: 'user', parts: [...results.map((r) => ({ functionResponse: { ...(r.id ? { id: r.id } : {}), name: r.name, response: { result: r.text } } })), ...(final ? [{ text: LAST }] : [])] });
         const j = await call('POST', `${base}/models/${encodeURIComponent(conf.model.replace(/^models\//, ''))}:generateContent`, google, {
           systemInstruction: { parts: [{ text: system }] }, contents, store: false, generationConfig: { maxOutputTokens: 32000 },
-          tools: [{ functionDeclarations: tools.map((t) => ({ name: t.name, description: t.description, ...(Object.keys(t.parameters.properties).length ? { parameters: t.parameters } : {}) })) }],
-          toolConfig: { functionCallingConfig: { mode: final ? 'NONE' : 'AUTO' } },
+          ...(tools.length ? { tools: [{ functionDeclarations: tools.map((t) => ({ name: t.name, description: t.description, ...(Object.keys(t.parameters.properties).length ? { parameters: t.parameters } : {}) })) }], toolConfig: { functionCallingConfig: { mode: final ? 'NONE' : 'AUTO' } } } : {}),
         }, opt(signal));
         const c = (j.candidates || [])[0], parts = (c && c.content && c.content.parts) || [], u = j.usageMetadata || {};
         if (!c && j.promptFeedback && j.promptFeedback.blockReason) throw refused();
@@ -134,7 +152,7 @@ function create(conf) {
         if (results) messages.push({ role: 'user', content: [...results.map((r) => ({ type: 'tool_result', tool_use_id: r.id, content: r.text, ...(r.bad ? { is_error: true } : {}) })), ...(final ? [{ type: 'text', text: LAST }] : [])] });
         const j = await call('POST', `${base}/messages`, claude, {
           model: conf.model, max_tokens: 16000, system, messages, cache_control: { type: 'ephemeral' },
-          tools: tools.map((t) => ({ name: t.name, description: t.description, input_schema: t.parameters })), tool_choice: { type: final ? 'none' : 'auto' },
+          ...(tools.length ? { tools: tools.map((t) => ({ name: t.name, description: t.description, input_schema: t.parameters })), tool_choice: { type: final ? 'none' : 'auto' } } : {}),
         }, opt(signal));
         const content = Array.isArray(j.content) ? j.content : [], u = j.usage || {};
         if (j.stop_reason === 'refusal') throw refused();
@@ -149,12 +167,17 @@ function create(conf) {
     },
 
     // Ollama 는 정한 길이(num_ctx)를 넘은 앞부분을 말없이 버리므로, 길이를 늘 함께 보낸다
-    ollama({ system, tools, history, user }) {
+    ollama({ system, tools, history, user, quick }) {
       const messages = [{ role: 'system', content: system }, ...turns(history, (role, content) => ({ role, content })), { role: 'user', content: user }];
-      return async ({ results, final, signal }) => {
+      return async ({ results, final, signal, on }) => {
         for (const r of results || []) messages.push({ role: 'tool', tool_name: r.name, content: r.text });
         if (final) messages.push({ role: 'user', content: LAST });
-        const j = await call('POST', `${base}/api/chat`, bearer, { model: conf.model, messages, stream: false, options: { num_ctx: conf.ctx }, ...(conf.think ? { think: conf.think === 'off' ? false : conf.think } : {}), ...(final ? {} : { tools: tools.map((t) => ({ type: 'function', function: t })) }) }, opt(signal));
+        let doing = '';
+        const line = (l) => { if (!on) return; const w = /"thinking":"[^"]/.test(l) ? 'think' : /"content":"[^"]/.test(l) ? 'write' : doing; if (w !== doing) { doing = w; on(w); } };
+        const think = quick ? 'off' : conf.think;
+        const j = await call('POST', `${base}/api/chat`, bearer, {
+          model: conf.model, messages, stream: true, options: { num_ctx: conf.ctx, temperature: COOL }, ...(think ? { think: think === 'off' ? false : think } : {}), ...(final || !tools.length ? {} : { tools: tools.map((t) => ({ type: 'function', function: t })) }),
+        }, { ...opt(signal), line, read: gather });
         const m = j.message || {};
         messages.push({ ...m, role: 'assistant', content: m.content || '' });
         return { text: m.content || '', cut: j.done_reason === 'length', calls: (m.tool_calls || []).map((x) => ({ id: x.id, name: x.function && x.function.name, ...argsOf(x.function && x.function.arguments) })), use: { in: num(j.prompt_eval_count), out: num(j.eval_count) } };
@@ -166,7 +189,7 @@ function create(conf) {
       return async ({ results, final, signal }) => {
         for (const r of results || []) messages.push({ role: 'tool', tool_call_id: r.id, content: r.text });
         if (final) messages.push({ role: 'user', content: LAST });
-        const j = await call('POST', `${base}/chat/completions`, bearer, { model: conf.model, messages, stream: false, ...(final ? {} : { tools: tools.map((t) => ({ type: 'function', function: t })) }) }, opt(signal));
+        const j = await call('POST', `${base}/chat/completions`, bearer, { model: conf.model, messages, stream: false, temperature: COOL, ...(final || !tools.length ? {} : { tools: tools.map((t) => ({ type: 'function', function: t })) }) }, opt(signal));
         const c = (j.choices || [])[0] || {}, m = c.message || {}, u = j.usage || {}, cut = c.finish_reason === 'length';
         messages.push({ ...m, role: 'assistant', content: m.content || '' });
         return { text: m.content || '', cut, calls: cut ? [] : (m.tool_calls || []).map((x) => ({ id: x.id, name: x.function && x.function.name, ...argsOf(x.function && x.function.arguments) })), use: { in: num(u.prompt_tokens), out: num(u.completion_tokens) } };
