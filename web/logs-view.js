@@ -35,7 +35,7 @@
 
   const period = () => {
     const to = FIXED ? FIXED.to : Date.now();
-    return { from: FIXED ? FIXED.from : to - (RANGE || 900000), to };
+    return { from: FIXED ? FIXED.from : to - (RANGE || LIVE_SPAN), to };
   };
 
   async function load(reset) {
@@ -131,18 +131,21 @@
     if (!el || !d) return;
     const count = { error: 0, warn: 0, info: 0, debug: 0 };
     d.hist.forEach((h) => { count[h.lv] = (count[h.lv] || 0) + h.n; });
-    const span = FIXED ? '선택한 기간' : RANGE ? '선택한 기간' : '최근 15분';
+    const span = periodText();
     const filtered = st.q || st.lv || st.src;
     const lead = el.querySelector('.lgLead');
+    let tone = '';
     if (!d.total && !filtered) {
       lead.innerHTML = cur.kind === 'app'
         ? `<b>${span} 동안 들어온 로그가 없습니다.</b> 애플리케이션이 화면(콘솔)에 찍는 줄은 Java · Node.js · Python 모두 저절로 들어옵니다. <b>파일에만 남기는 로그</b>는 그 서버에 설치한 서버 에이전트가 읽게 하세요 — <span class="mono">watching.conf</span> 에 <span class="mono">"logs": ["/app/logs/*.log"]</span> 를 넣으면 서버의 "로그" 메뉴에 나옵니다.`
         : `<b>${span} 동안 들어온 로그가 없습니다.</b> 이 서버에서 어떤 파일을 읽을지 정해 주세요 — 에이전트 폴더의 <span class="mono">watching.conf</span> 에 <span class="mono">"logs": ["/var/log/nginx/error.log", "/app/logs/*.log"]</span> 를 넣고 에이전트를 다시 시작하면, 그때부터 새로 붙는 줄이 들어옵니다.`;
     } else {
+      tone = count.error ? ' critical' : count.warn ? ' warning' : '';
       lead.innerHTML = `${count.error ? '<span class="st critical">✕ 에러 있음</span>' : count.warn ? '<span class="st warning">! 경고 있음</span>' : '<span class="st ok">✓ 에러 없음</span>'} ` +
         `${span} 동안 ${filtered ? '조건에 맞는 ' : ''}로그 <b>${d.total.toLocaleString()}줄</b> — 에러 <b>${count.error.toLocaleString()}</b> · 경고 <b>${count.warn.toLocaleString()}</b>.` +
         (d.dropped ? ` <span class="note">너무 많이 쏟아져 ${d.dropped.toLocaleString()}줄은 저장하지 않았습니다 (10초에 3,000줄까지).</span>` : '');
     }
+    for (const k of ['critical', 'warning']) lead.classList.toggle(k, tone.trim() === k);
     el.querySelector('.lgLv').innerHTML = [['', '전체'], ['error', '에러만'], ['warn+', '경고 이상']].map(([v, t]) => `<button class="chip" data-lv="${v}" aria-pressed="${st.lv === v}">${t}</button>`).join('');
     const pause = el.querySelector('.lgPause');
     pause.style.display = RANGE || FIXED ? 'none' : '';

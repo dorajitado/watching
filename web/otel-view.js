@@ -12,7 +12,7 @@
     const el = $('rtOtel'), name = cur.name;
     if (!el || !showing('app-runtime')) return;
     const same = still(() => cur.page);
-    const to = FIXED ? FIXED.to : Date.now(), from = FIXED ? FIXED.from : to - (RANGE || 1800000);
+    const to = FIXED ? FIXED.to : Date.now(), from = FIXED ? FIXED.from : to - (RANGE || LIVE_SPAN);
     const res = await fetch(`/api/app/${encodeURIComponent(name)}/otel-metrics?from=${from}&to=${to}`).catch(() => null);
     const d = res && res.ok ? await res.json() : null;
     if (!d || !same()) return;

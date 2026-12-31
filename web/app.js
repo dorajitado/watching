@@ -38,7 +38,9 @@ const HIST = {
   cIo: (r) => (r.iow == null ? null : r.iow / 1048576), cIoUtil: (r) => r.ioUtil,
   cRx: (r) => r.rx / 1024, cRx2: (r) => r.rx / 1024, cTx: (r) => r.tx / 1024, cTx2: (r) => r.tx / 1024,
 };
-const rangeQuery = () => { if (FIXED) return `from=${FIXED.from}&to=${FIXED.to}`; const to = Date.now(); return `from=${to - (RANGE || 600000)}&to=${to}`; };
+// 기간을 고르지 않았을 때(실시간) 목록 · 통계 · 그래프가 함께 쓰는 기간. 화면마다 다르면 숫자를 서로 견줄 수 없다
+const LIVE_SPAN = WINDOW;
+const rangeQuery = () => { if (FIXED) return `from=${FIXED.from}&to=${FIXED.to}`; const to = Date.now(); return `from=${to - (RANGE || LIVE_SPAN)}&to=${to}`; };
 // 구간을 짧게: 오늘이면 시각만, 하루 안이면 날짜는 한 번만
 const fmtSpan = (a, b) => { const d = (t) => `${new Date(t).getMonth() + 1}/${new Date(t).getDate()} `, h = (t) => (b - a < 600000 ? fmtTime(t) : fmtTime(t).slice(0, 5)), one = d(a) === d(b); return `${one && new Date().toDateString() === new Date(a).toDateString() ? '' : d(a)}${h(a)} ~ ${one ? '' : d(b)}${h(b)}`; };
 // 시각은 언제나 초까지 보여 주고, 오늘 일이 아니면 날짜를 앞에 붙인다
@@ -60,6 +62,9 @@ const MENUS = {
   mw: [['dash', '한눈에 보기'], ['rules', '알림 기준'], ['conf', '연결 설정'], ['file', '템플릿']],
   web: [['dash', '한눈에 보기'], ['visits', '방문'], ['paths', '이동 경로'], ['pages', '페이지'], ['ajax', '서버 호출'], ['errors', '화면 에러'], ['releases', '배포 버전'], ['settings', '설정']],
 };
+// 가끔 쓰는 탭: "더 보기" 안에 넣고, 무엇을 하는 곳인지 함께 적는다 (주소는 그대로)
+const MORE_TABS = { app: ['runtime', 'prof', 'rel', 'control'] };
+const MORE_SAY = { runtime: '메모리 · 스레드 · DB 연결의 상태', prof: 'CPU 를 많이 쓰는 함수', rel: '배포 앞뒤의 속도와 에러', control: '한꺼번에 처리할 수 정하기' };
 // 메뉴마다 "여기서 무엇을 보는가" 한 줄
 const MENU_HINT = {
   app: {
@@ -71,6 +76,8 @@ const MENU_HINT = {
     map: '호출 관계도 (서버맵) — 이 애플리케이션이 호출하는 DB와 외부 서비스, 그 사이의 속도입니다.',
     logs: '로그 — 애플리케이션이 찍은 줄을 찾아봅니다. 요청을 처리하다 찍은 줄은 그 요청으로 바로 넘어갈 수 있습니다.',
     runtime: '런타임 · 진단 — 애플리케이션 프로세스 자체의 건강 상태입니다. 메모리, GC, 이벤트 루프(또는 스레드), DB 커넥션 풀을 보고, 느릴 때 안을 떠 봅니다.',
+    prof: '프로파일 — 어떤 함수가 CPU 를 많이 쓰는지 봅니다. 아래 "CPU 를 많이 쓴 함수" 표의 맨 윗줄부터 보면 됩니다.',
+    rel: '배포 비교 — 배포한 버전마다 속도와 에러가 앞 버전보다 나아졌는지 나빠졌는지 견줍니다.',
   },
   server: {
     dash: '지금 상태 → 추이 → 자세한 정보 순서로 읽습니다. 위쪽 숫자가 정상이면 아래는 보지 않아도 됩니다.',
@@ -219,12 +226,21 @@ function niceCeil(v) {
   for (const m of [1, 2, 5, 10]) if (v <= m * p) return m * p;
   return 10 * p;
 }
-const LV = { ok: ['✓', '정상'], warning: ['!', '주의'], serious: ['!', '경고'], critical: ['✕', '심각'], off: ['✕', '연결 안 됨'], idle: ['–', '대기'] };
+// 등급의 기호와 이름은 여기 한 곳에서만 정한다 (알림 메일과 같다)
+const LV = { ok: ['✓', '정상'], warning: ['!', '주의'], serious: ['▲', '경고'], critical: ['✕', '심각'], off: ['✕', '연결 안 됨'], idle: ['–', '대기'], unknown: ['?', '알 수 없음'] };
+const CALM = new Set(['ok', 'idle', 'unknown']); // 확인하러 갈 문제가 아닌 상태
+// 알림 기준의 90% 를 넘었지만 아직 알릴 정도는 아닌 값. 등급은 "정상"으로 두고 값 옆에 글자로만 알린다
+const NEAR = 0.9;
+const nearText = (g, k, v, name) => { const lim = rule(g, k, name); return ruleOn(g, k, name) && v < lim && v >= lim * NEAR ? `기준에 가까움 · ${lim}%부터 알림` : ''; };
+const diskMeter = (d, name, more) => {
+  const pct = d.total ? (d.used / d.total) * 100 : 0, lim = rule('server', 'disk', name), near = nearText('server', 'disk', pct, name);
+  return `<div class="meter"><span>${esc(d.name)}${more && d.fs ? ` <span class="note">${esc(d.fs)}</span>` : ''}</span><div class="track"><div class="fill" style="width:${Math.min(100, pct)}%"></div>${lim > 0 && lim <= 100 ? `<i class="limln" style="left:${lim}%" title="알림 기준 ${lim}%"></i>` : ''}</div><span class="t">${fmtBytes(d.used)} / ${fmtBytes(d.total)} (${pct.toFixed(0)}%)</span>${near ? `<span class="near">! ${near}</span>` : ''}</div>`;
+};
 const kpiTiles = (tiles) =>
   tiles
     // "29.2 Mbps" · "4ms" 처럼 단위가 붙어 온 값은 숫자만 크게, 단위는 작게 (타일마다 크기가 달라 보이지 않게)
-    .map(([t, v, u, s, lv]) => { const m = /^(-?[\d.,]+) ?([A-Za-z%]+)$/.exec(v); return m ? [t, m[1], m[2] + (u || ''), s, lv] : [t, v, u, s, lv]; })
-    .map(([t, v, u, s, lv]) => `<div class="panel kpi${lv && lv !== 'ok' ? ' lv-' + lv : ''}"><h2>${esc(t)}${lv ? `<span class="st ${lv}">${LV[lv][0]} ${LV[lv][1]}</span>` : ''}</h2><div class="v${String(v).length > 8 ? ' long' : ''}">${esc(v)}<small>${esc(u)}</small></div><div class="s" title="${esc(s)}">${esc(s)}</div></div>`)
+    .map(([t, v, u, s, lv, near]) => { const m = /^(-?[\d.,]+) ?([A-Za-z%]+)$/.exec(v); return m ? [t, m[1], m[2] + (u || ''), s, lv, near] : [t, v, u, s, lv, near]; })
+    .map(([t, v, u, s, lv, near]) => `<div class="panel kpi${lv && lv !== 'ok' ? ' lv-' + lv : ''}"><h2>${esc(t)}${lv ? `<span class="st ${lv}">${LV[lv][0]} ${LV[lv][1]}</span>` : ''}</h2><div class="v${String(v).length > 8 ? ' long' : ''}">${esc(v)}<small>${esc(u)}</small></div>${near ? `<div class="near">! ${esc(near)}</div>` : ''}<div class="s" title="${esc(s)}">${esc(s).replace(/알림 기준 [^·]+/, '<span class="limtx">$&</span>')}</div></div>`)
     .join('');
 const over = (v, limit, lv = 'warning') => (v >= limit ? lv : 'ok');
 const alive = (t) => !!t && (t.kind === 'web' || t.kind === 'job' ? true : t.kind === 'mw' ? !!((D.mws[t.name] || EMPTY.mw).last || {}).ok : t.kind === 'url' ? ((D.urls[t.name] || EMPTY.url).checks.at(-1) || {}).ok === true : Date.now() - t.last < Math.max(15, RULES && RULES.silent ? RULES.silent.value : 0) * 1000); // 알림과 같은 기준으로 "끊김"을 말한다
@@ -254,7 +270,7 @@ function fit(cv) {
   const g = cv.getContext('2d');
   g.setTransform(d, 0, 0, d, 0, 0);
   g.clearRect(0, 0, r.width / z, r.height / z);
-  g.font = '11px system-ui, "Segoe UI", sans-serif';
+  g.font = '12px system-ui, "Segoe UI", sans-serif';
   return { g, w: r.width / z, h: r.height / z };
 }
 
@@ -321,7 +337,7 @@ function lineChart(id, getData, opt) {
       g.save();
       g.setLineDash([4, 4]); g.strokeStyle = C.warn; g.lineWidth = 1;
       g.beginPath(); g.moveTo(box.L, Math.round(Y(lim)) + 0.5); g.lineTo(w - box.R, Math.round(Y(lim)) + 0.5); g.stroke();
-      g.setLineDash([]); g.fillStyle = C.ink2; g.font = '11px system-ui'; g.textAlign = 'right'; g.textBaseline = 'bottom';
+      g.setLineDash([]); g.fillStyle = C.ink2; g.font = '12px system-ui'; g.textAlign = 'right'; g.textBaseline = 'bottom';
       g.fillText(opt.limitName || '알림 기준', w - box.R - 2, Y(lim) - 2);
       g.restore();
     }
@@ -332,7 +348,7 @@ function lineChart(id, getData, opt) {
       g.save();
       g.setLineDash([3, 3]); g.strokeStyle = C.ink2; g.lineWidth = 1;
       g.beginPath(); g.moveTo(mx, box.T); g.lineTo(mx, h - box.B); g.stroke();
-      g.setLineDash([]); g.fillStyle = C.ink2; g.font = '11px system-ui'; g.textBaseline = 'top'; g.textAlign = mx > w - 90 ? 'right' : 'left';
+      g.setLineDash([]); g.fillStyle = C.ink2; g.font = '12px system-ui'; g.textBaseline = 'top'; g.textAlign = mx > w - 90 ? 'right' : 'left';
       g.fillText('배포 ' + m.label, mx + (mx > w - 90 ? -4 : 4), box.T);
       g.restore();
     }
@@ -570,7 +586,7 @@ let PAST = { key: '' };
 const past = () => (RANGE && cur.kind === 'app' && PAST.key === `app:${cur.name}` ? PAST : null);
 const histRows = (kind) => (RANGE && cur.kind === kind && H.key === `${kind}:${cur.name}` ? H.rows : null);
 const agg = (rows, f) => { const v = rows.map(f).filter((x) => x != null && isFinite(x)); return v.length ? { avg: v.reduce((a, b) => a + b, 0) / v.length, max: Math.max(...v), min: Math.min(...v) } : null; };
-const periodText = () => (FIXED ? fmtSpan(FIXED.from, FIXED.to) : `최근 ${RANGE >= 86400000 ? RANGE / 86400000 + '일' : RANGE / 3600000 + '시간'}`);
+const periodText = () => (FIXED ? fmtSpan(FIXED.from, FIXED.to) : !RANGE ? `최근 ${LIVE_SPAN / 60000}분` : `최근 ${RANGE >= 86400000 ? RANGE / 86400000 + '일' : RANGE / 3600000 + '시간'}`);
 async function loadPast() {
   if (!RANGE || cur.kind !== 'app') return;
   const key = `app:${cur.name}`, same = still();
@@ -635,7 +651,7 @@ function renderAppKpis() {
     const tps = s.secs ? s.reqs / s.secs : 0, errRate = s.reqs ? (s.errs / s.reqs) * 100 : 0;
     $('aKpis').innerHTML = !s.reqs ? noRecord() : kpiTiles([
       ['처리한 요청', s.reqs >= 10000 ? (s.reqs / 10000).toFixed(1) + '만' : Math.round(s.reqs), '건', `${p} · 초당 평균 ${tps.toFixed(1)}건`],
-      ['평균 응답시간', s.avg >= 1000 ? (s.avg / 1000).toFixed(2) : s.avg.toFixed(0), s.avg >= 1000 ? 's' : 'ms', `${p} · ${ruleText('app', 'slow', 'ms')}`, over(s.avg, rule('app', 'slow'))],
+      ['평균 응답시간', s.avg >= 1000 ? (s.avg / 1000).toFixed(2) : s.avg.toFixed(0), s.avg >= 1000 ? 's' : 'ms', `${p} · ${ruleText('app', 'slow', 'ms')}`, over(s.avg, rule('app', 'slow'), 'serious')],
       ['에러율', errRate.toFixed(1), '%', `${Math.round(s.reqs)}건 중 ${Math.round(s.errs)}건 실패 · ${ruleText('app', 'errRate', '%')}`, s.reqs >= 20 ? over(errRate, rule('app', 'errRate'), 'critical') : 'ok'],
       ['사용자 만족도 (Apdex)', s.apdex == null ? '–' : s.apdex.toFixed(2), '', s.apdex == null ? `요청 한 건씩의 기록은 ${keepTx()}까지만 남습니다` : `1.00이 만점 · ${apdexT() / 1000}초 안에 응답한 비율`],
       ['보는 기간', p, '', '지금 값이 아니라 고른 기간의 값입니다'],
@@ -648,10 +664,10 @@ function renderAppKpis() {
   $('aKpis').innerHTML = kpiTiles([
     ['초당 처리량 (TPS)', m.tps.toFixed(1), '건/초', ((y) => (y ? `최근 5초 평균 · ${GHOST.what} 이때 ${y.tps.toFixed(1)}` : '최근 5초 평균 · 많을수록 바쁨'))(ghostNow())],
     // 최근 5초에 요청이 없었으면 최근 1분 평균을, 그것도 없으면 – 를 보인다 (0ms 로 보이면 아주 빠른 줄 안다)
-    ((v, span) => ['평균 응답시간', !v ? '–' : v >= 1000 ? (v / 1000).toFixed(2) : v.toFixed(0), !v ? '' : v >= 1000 ? 's' : 'ms', v || m.count1 ? `${span} · ${ruleText('app', 'slow', 'ms')}` : '최근 1분 동안 요청 없음', over(v, rule('app', 'slow'))])(m.tps ? m.avg : m.avg1, m.tps ? '최근 5초' : '최근 1분'),
+    ((v, span) => ['평균 응답시간', !v ? '–' : v >= 1000 ? (v / 1000).toFixed(2) : v.toFixed(0), !v ? '' : v >= 1000 ? 's' : 'ms', v || m.count1 ? `${span} · ${ruleText('app', 'slow', 'ms')}` : '최근 1분 동안 요청 없음', over(v, rule('app', 'slow'), 'serious')])(m.tps ? m.avg : m.avg1, m.tps ? '최근 5초' : '최근 1분'),
     ['에러율', m.count1 ? m.errRate.toFixed(1) : '–', m.count1 ? '%' : '', m.count1 ? `최근 1분 ${m.count1}건 중 ${m.errs}건 실패 · ${ruleText('app', 'errRate', '%')}` : '최근 1분 동안 요청 없음', enoughErrs(m) ? over(m.errRate, rule('app', 'errRate'), 'critical') : 'ok'],
     ['사용자 만족도 (Apdex)', m.apdex == null ? '–' : m.apdex.toFixed(2), '', `1.00이 만점 · ${apdexT() / 1000}초 안에 응답한 비율`],
-    ['지금 처리 중인 요청', m.active, '건', `액티브 트랜잭션 · ${ruleText('app', 'active', '건')}`, over(m.active, rule('app', 'active'))],
+    ['지금 처리 중인 요청', m.active, '건', `액티브 트랜잭션 · ${ruleText('app', 'active', '건')}`, over(m.active, rule('app', 'active'), 'serious')],
     ...((u) => (u == null ? [] : [['지금 쓰는 사람', u.toLocaleString('ko-KR'), '명', '최근 5분에 요청을 보낸 접속 IP 의 수']]))((A().stats.at(-1) || {}).users),
   ]);
   // 느린 트랜잭션 (최근 1분, 느린 순)
@@ -929,7 +945,7 @@ function drawList(id, keepScroll) {
   const slice = st.remote ? st.rows : [...st.rows].sort(SORTS[st.sort][1]).slice(from, from + PER);
   const scale = Math.max(1, st.remote ? st.max : Math.max(...st.rows.map((p) => p[2])));
   box.innerHTML =
-    `<div class="listbar"><span class="note">정렬</span>${Object.entries(SORTS).map(([k, [label]]) => `<button class="chip" type="button" data-sort="${k}" aria-pressed="${st.sort === k}">${label}</button>`).join('')}${st.remote ? `<select data-more-sort aria-label="다른 정렬"><option value="">다른 정렬…</option>${Object.entries(MORE_SORTS).map(([k, n]) => `<option value="${k}"${st.sort === k ? ' selected' : ''}>${n}</option>`).join('')}</select><details class="colpick"><summary class="chip">열 고르기</summary><div>${Object.entries(XCOL).map(([k, [n]]) => `<label class="check"><input type="checkbox" data-xcol="${k}"${xcols.includes(k) ? ' checked' : ''}> ${n}</label>`).join('')}</div></details><button class="chip" type="button" data-txcsv title="조건에 맞는 요청을 5,000건까지 표 파일로 받습니다">CSV 로 받기</button>` : ''}${partLegend.replace(' style="margin:0 0 6px"', '')}` +
+    `<div class="listbar"><span class="note">정렬</span>${Object.entries(SORTS).map(([k, [label]]) => `<button class="chip" type="button" data-sort="${k}" aria-pressed="${st.sort === k}">${label}</button>`).join('')}${st.remote ? `<select class="inp slim" data-more-sort aria-label="다른 정렬"><option value="">다른 정렬…</option>${Object.entries(MORE_SORTS).map(([k, n]) => `<option value="${k}"${st.sort === k ? ' selected' : ''}>${n}</option>`).join('')}</select><details class="colpick"><summary class="chip">열 고르기</summary><div>${Object.entries(XCOL).map(([k, [n]]) => `<label class="check"><input type="checkbox" data-xcol="${k}"${xcols.includes(k) ? ' checked' : ''}> ${n}</label>`).join('')}</div></details><button class="chip" type="button" data-txcsv title="조건에 맞는 요청을 5,000건까지 표 파일로 받습니다">CSV 로 받기</button>` : ''}${partLegend.replace(' style="margin:0 0 6px"', '')}` +
     `<span class="pager"><span class="pg">${from + 1}–${from + slice.length}번째 / 조건에 맞는 ${total.toLocaleString()}건</span><button class="chip" type="button" data-pg="-1" ${st.page ? '' : 'disabled'}>‹ 이전</button><span class="pg">${st.page + 1} / ${pages.toLocaleString()}쪽</span><button class="chip" type="button" data-pg="1" ${st.page < pages - 1 ? '' : 'disabled'}>다음 ›</button></span></div>` +
     `<div class="listbox">${txTable(slice, scale, true, st.remote ? xcols : [])}</div>`;
   box.querySelector('.listbox').scrollTop = top;
@@ -1067,7 +1083,7 @@ async function loadTx(id) {
   why += v.html;
   box.innerHTML =
     `<div class="txhead"><div class="txtop"><b class="mono">${esc(x.service)}</b><button class="chip" type="button" data-slim aria-expanded="true">요약 접기</button></div>` +
-    `<div style="margin:4px 0 8px"><span class="big">${fmtMs(x.elapsed)}</span> <span class="note">걸렸습니다 · ${fmtTime(x.start)} 시작</span> ${x.error ? '' : '<span class="st ok">✓ 성공</span>'}</div>` +
+    `<div style="margin:4px 0 8px"><span class="big">${fmtMs(x.elapsed)}</span> <span class="note">걸렸습니다 · ${fmtTime(x.start)} 시작</span> ${x.error ? '<span class="st critical slimonly">✕ 실패</span>' : '<span class="st ok">✓ 성공</span>'} <span class="slimonly">· 가장 오래 걸린 곳 <b>${esc(big[0])}</b> ${pct(big[1])}%</span></div>` +
     `<div id="txWhy">${why}</div>` +
     `<div class="stack big" style="margin-top:10px">${parts.filter((p) => p[1] > 0).map(([n, v, c]) => `<i style="flex:${v};background:${c}" title="${n} ${fmtMs(v)}"></i>`).join('')}</div>` +
     `<div class="parts">${parts.map(([n, v, c]) => `<i class="sw" style="background:${c}"></i><span>${n}${n === PART[0][0] ? ` <span class="note">${x.sqlCount || 0}번 실행</span>` : ''}</span><span class="n">${fmtMs(v)}</span><span class="n note">${pct(v)}%</span>`).join('')}</div>${both ? '<div class="note" style="margin-top:4px">여러 개를 동시에 불러 합이 걸린 시간보다 깁니다</div>' : ''}` +
@@ -1107,7 +1123,7 @@ async function loadTrace(x, box, flow) {
   if (!el) return;
   el.innerHTML =
     '<div class="txhead" style="margin-top:10px">' +
-    `<h2 class="rh">멀티 트랜잭션 <span class="note">서비스 ${apps.length}곳 · 요청 ${rows.length}건을 거쳤습니다</span><button class="chip" type="button" data-multi>차트 · 테이블 · 트리로 자세히 →</button></h2>` +
+    `<h2 class="rh">거쳐 간 서비스 <span class="note">서비스 ${apps.length}곳 · 요청 ${rows.length}건을 거쳤습니다</span><button class="chip" type="button" data-multi>차트 · 테이블 · 트리로 자세히 →</button></h2>` +
     `<div style="margin:2px 0 8px">${firstFail ? `<span class="st critical">✕</span> 실패가 시작된 곳은 <b>${esc(firstFail.app)}</b> 입니다. ` : ''}시간을 가장 많이 쓴 곳은 <b>${esc(worst.app)}</b> (자기 시간 ${fmtMs(worst.own)}) 입니다.</div>` +
     '<div class="tmhost"></div></div>';
   el.querySelector('[data-multi]').addEventListener('click', () => window.txView.show('multi'));
@@ -1183,8 +1199,8 @@ async function runSearch(reset = true) {
   const cond = [$('fService').value ? `기능 ${$('fService').value}` : '', Number($('fMin').value) > 0 ? `${fmtMs(Number($('fMin').value))} 이상 걸린 요청` : '', Number($('fMax').value) > 0 ? `${fmtMs(Number($('fMax').value))} 안에 끝난 요청` : '', $('fIp').value.trim() ? `접속 IP ${$('fIp').value.trim()}` : '', $('fInst').value ? `서버 ${$('fInst').value}` : '', $('fStk').checked ? '액티브 스택이 있는 것' : '', $('fErr').checked ? '실패한 요청만' : '', $('fStatus').value ? `응답 코드 ${$('fStatus').value}` : '', $('fMulti').checked ? '여러 서비스를 거친 요청' : '', $('fText').value.trim() ? `주소에 "${$('fText').value.trim()}" 이 든 요청` : ''].filter(Boolean).join(' · ') || '모든 요청';
   $('txCount').textContent = '';
   $('txVerdict').innerHTML = d.total
-    ? `<span class="note">${esc(cond)} →</span> <b>${d.total.toLocaleString()}건</b>을 찾았습니다. 가장 오래 걸린 요청은 <b>${fmtMs(d.max)}</b>${d.fails ? `이고, 그중 <b>${d.fails.toLocaleString()}건</b>이 실패했습니다` : '이고, 실패한 요청은 없습니다'}. <span class="note">줄을 누르면 호출 트리(API → 함수 → SQL)가 열립니다.</span>`
-    : `<span class="note">${esc(cond)} → 찾은 요청이 없습니다</span>`;
+    ? `<span class="note">${esc(periodText())} 동안 · ${esc(cond)} →</span> <b>${d.total.toLocaleString()}건</b>을 찾았습니다. 가장 오래 걸린 요청은 <b>${fmtMs(d.max)}</b>${d.fails ? `이고, 그중 <b>${d.fails.toLocaleString()}건</b>이 실패했습니다` : '이고, 실패한 요청은 없습니다'}. <span class="note">줄을 누르면 호출 트리(API → 함수 → SQL)가 열립니다.</span>`
+    : `<span class="note">${esc(periodText())} 동안 · ${esc(cond)} → 찾은 요청이 없습니다</span>`;
   Object.assign(st, { rows: d.rows, total: d.total, max: d.max, remote: () => runSearch(false), emptyText: '조건에 맞는 요청이 없습니다. 조건을 낮추거나 위쪽 "기간"을 넓혀 보세요.' });
   drawList('txResult', false);
 }
@@ -1215,8 +1231,8 @@ async function loadStats() {
   if (showing('app-stats')) { if (window.renderStats) window.renderStats(d, name); return; } // 통계 화면은 stats-view.js 가 그린다
   const es = d.errors.reduce((a, e) => a + e.count, 0);
   $('errVerdict').innerHTML = d.errors.length
-    ? `선택한 기간에 요청 ${d.total}건 중 <b>${es}건</b>이 실패했고, 에러 종류는 <b>${d.errors.length}가지</b>입니다. 가장 많은 것은 <b>${esc(d.errors[0].message)}</b> (${d.errors[0].count}건)입니다.`
-    : `<span class="st ok">✓</span> 선택한 기간에 실패한 요청이 없습니다 (요청 ${d.total}건).`;
+    ? `${esc(periodText())} 동안 요청 ${d.total}건 중 <b>${es}건</b>이 실패했고, 에러 종류는 <b>${d.errors.length}가지</b>입니다. 가장 많은 것은 <b>${esc(d.errors[0].message)}</b> (${d.errors[0].count}건)입니다.`
+    : `<span class="st ok">✓</span> ${esc(periodText())} 동안 실패한 요청이 없습니다 (요청 ${d.total}건).`;
   const rk = (no, title, bar, sub, big, unit, body, mono = true) =>
     `<details class="rk"><summary><span class="no">${no}</span><div><div class="t${mono ? ' mono' : ''}">${title}</div>${bar}<div class="s">${sub}</div></div><div class="v"><b>${big}</b><span>${unit}</span></div><span class="arrow">›</span></summary><div class="body">${body}</div></details>`;
   const fact = (k, v) => `<div><span>${k}</span><b>${v}</b></div>`;
@@ -1246,7 +1262,7 @@ async function loadErrTrend() {
   const total = (t) => [...(at.get(t) || new Map()).values()].reduce((a, b) => a + b, 0), max = Math.max(1, ...slots.map(total)), peak = slots.reduce((a, t) => (total(t) > total(a) ? t : a), slots[0]);
   const span = d.step >= 86400000 ? d.step / 86400000 + '일' : d.step >= 3600000 ? d.step / 3600000 + '시간' : d.step >= 60000 ? d.step / 60000 + '분' : d.step / 1000 + '초', lab = (t) => fmtPoint(t, d.to - d.from);
   const name = (k) => ERRT.title[k] || k.split('|')[1] || k, col = (i) => `var(${ERR_C[i]})`;
-  $('errHistN').textContent = `${RANGE ? periodText() : '최근 10분'} · 막대 하나 = ${span} 동안 실패한 요청 수 · 누르면 그때만 봅니다`;
+  $('errHistN').textContent = `${periodText()} · 막대 하나 = ${span} 동안 실패한 요청 수 · 누르면 그때만 봅니다`;
   $('errHist').innerHTML = by.size
     ? `<div class="hist ek">${slots.map((t) => { const c = at.get(t), n = total(t); return `<button type="button" class="${n ? '' : 'z'}" data-eslot="${t}" title="${esc(lab(t))} 부터 ${span} · 실패 ${n}건${c ? [...c].sort((a, b) => b[1] - a[1]).slice(0, 5).map(([k, v]) => `\n${v}건 ${esc(name(k))}`).join('') : ''}" style="height:${n ? Math.max(6, (n / max) * 100) : 2}%">${c ? top.map((k, i) => (c.get(k) ? `<i style="flex:${c.get(k)};background:${col(i)}"></i>` : '')).join('') + (rest.some((k) => c.get(k)) ? `<i style="flex:${rest.reduce((a, k) => a + (c.get(k) || 0), 0)};background:${col(4)}"></i>` : '') : ''}</button>`; }).join('')}</div>` +
       `<div class="legend" style="justify-content:space-between"><span>${lab(first)}</span><span>가장 많이 난 때: ${lab(peak)} (${span} 동안 ${total(peak)}건)</span><span>${RANGE && FIXED ? lab(d.to) : '지금'}</span></div>` +
@@ -1294,9 +1310,9 @@ $('errTypes').addEventListener('click', (e) => {
 function renderErrList() {
   if (!showing('app-err')) return;
   if (RANGE) return; // 지난 기간은 loadErrTrend 가 채운다
-  $('errListN').textContent = '최근 10분';
-  const all = A().tx.filter((p) => p[3]);
-  listView('errList', all, '최근 10분 동안 실패한 요청이 없습니다', 'recent');
+  $('errListN').textContent = periodText();
+  const since = Date.now() - LIVE_SPAN, all = A().tx.filter((p) => p[3] && p[1] >= since);
+  listView('errList', all, `${periodText()} 동안 실패한 요청이 없습니다`, 'recent');
 }
 
 // 호출 관계도 (서버맵): 부른 쪽 → 이 애플리케이션 → 부른 상대. 숫자는 상자 안에 적는다 (선 위에 적으면 여럿일 때 글자가 겹친다)
@@ -1354,8 +1370,8 @@ function renderServer() {
     $('sKpis').innerHTML = pastTiles('server') || (sv
       ? kpiTiles([
           ['CPU 사용률', sv.cpu.toFixed(0), '%', `${sv.cpuCount || sv.cores.length}코어 · ${ruleText('server', 'cpu', '%')}`, over(sv.cpu, rule('server', 'cpu'))],
-          ['메모리 사용률', ((sv.memUsed / sv.memTotal) * 100).toFixed(0), '%', `${fmtBytes(sv.memUsed)} / ${fmtBytes(sv.memTotal)} · ${ruleText('server', 'mem', '%')}`, over((sv.memUsed / sv.memTotal) * 100, rule('server', 'mem'))],
-          ['디스크 사용률', sv.disks.length ? diskMax(sv).toFixed(0) : '–', '%', sv.disks.length ? `가장 많이 찬 디스크 · ${ruleText('server', 'disk', '%')}` : '', sv.disks.length ? over(diskMax(sv), rule('server', 'disk'), 'critical') : undefined],
+          ['메모리 사용률', ((sv.memUsed / sv.memTotal) * 100).toFixed(0), '%', `${fmtBytes(sv.memUsed)} / ${fmtBytes(sv.memTotal)} · ${ruleText('server', 'mem', '%')}`, over((sv.memUsed / sv.memTotal) * 100, rule('server', 'mem')), nearText('server', 'mem', (sv.memUsed / sv.memTotal) * 100)],
+          ['디스크 사용률', sv.disks.length ? diskMax(sv).toFixed(0) : '–', '%', sv.disks.length ? `가장 많이 찬 디스크 · ${ruleText('server', 'disk', '%')}` : '', sv.disks.length ? over(diskMax(sv), rule('server', 'disk'), 'critical') : undefined, nearText('server', 'disk', diskMax(sv))],
           ['네트워크 수신', fmtBytes(sv.netRx), '/s', ''],
           ['네트워크 송신', fmtBytes(sv.netTx), '/s', ''],
           ...(gpuUtil(sv) != null
@@ -1381,7 +1397,7 @@ function renderServer() {
   if (showing('server-disk')) {
     window.serverMore.nics(sv);
     $('meters').innerHTML = sv && sv.disks.length
-      ? sv.disks.map((d) => `<div class="meter"><span>${esc(d.name)}${d.fs ? ` <span class="note">${esc(d.fs)}</span>` : ''}</span><div class="track"><div class="fill" style="width:${Math.min(100, (d.used / d.total) * 100)}%"></div></div><span class="t">${fmtBytes(d.used)} / ${fmtBytes(d.total)} (${((d.used / d.total) * 100).toFixed(0)}%)</span></div>`).join('')
+      ? sv.disks.map((d) => diskMeter(d, cur.name, true)).join('')
       : '<div class="empty">디스크 정보 없음</div>';
     // 파일 개수 한도(inode): 80% 를 넘은 것만 따로 알린다
     const ino = sv ? sv.disks.filter((d) => d.inodes) : [];
@@ -1647,7 +1663,7 @@ function renderGameLists() {
 // ====================================================================
 // 공통: 이벤트, 대상 추가
 // ====================================================================
-const LEVEL = { ok: ['✓', '해소'], warning: ['▲', '주의'], serious: ['▲', '경고'], critical: ['✕', '심각'] };
+const LEVEL = { ok: ['✓', '해소'], warning: LV.warning, serious: LV.serious, critical: LV.critical };
 // 알림 기록. 화면에는 최근 300건이 실시간으로 오고, 그보다 옛날 것 · 거른 것 · 찾은 것은 수집 서버에서 가져온다.
 const EV = { level: 'all', q: '', rows: null, more: true, busy: false }; // rows = 수집 서버에서 가져온 목록 (null 이면 실시간 목록 그대로)
 const fmtWhen = (t) => { const d = new Date(t); return (new Date().toDateString() === d.toDateString() ? '' : `${d.getMonth() + 1}/${d.getDate()} `) + fmtTime(t); };
@@ -1764,7 +1780,7 @@ function renderServerExtra(sv) {
         .join('')}</tbody></table>`
     : '<div class="empty">프로세스 정보 수집 중…</div>';
   $('sDisks').innerHTML = sv && sv.disks.length
-    ? sv.disks.map((d) => `<div class="meter"><span>${esc(d.name)}</span><div class="track"><div class="fill" style="width:${Math.min(100, (d.used / d.total) * 100)}%"></div></div><span class="t">${fmtBytes(d.used)} / ${fmtBytes(d.total)}</span></div>`).join('')
+    ? sv.disks.map((d) => diskMeter(d, cur.name)).join('')
     : '<div class="empty">디스크 정보 없음</div>';
   $('sEvents').innerHTML = eventLines(targetEvents('server', cur.name, 7));
 }
@@ -1777,7 +1793,33 @@ const badge = (h) => `<span class="st ${h.level === 'off' ? 'critical' : h.level
 function health(t) {
   const prev = RULE_CTX;
   RULE_CTX = t.name;
-  try { return healthRaw(t); } finally { RULE_CTX = prev; }
+  try { return withAlerts(t, healthRaw(t)); } finally { RULE_CTX = prev; }
+}
+// ---- 지금 켜진 알림: 수집 서버가 판정한 것을 그대로 쓴다. 화면이 따로 판정하면 알림은 울리는데 "정상"이라고 말하게 된다 ----
+const FIRING = { list: [], at: 0, by: new Map() };
+const firingKnown = () => FIRING.at > 0 && Date.now() - FIRING.at < 20000;
+const WORSE = { warning: 1, serious: 2, critical: 3, off: 4 };
+const worstOf = (list) => list.reduce((a, l) => ((WORSE[l] || 0) > (WORSE[a] || 0) ? l : a), 'ok');
+// 알림의 이름표 → 원인을 보러 갈 메뉴
+const FIRE_PAGE = [[/^watch:/, 'watch'], [/^disk:/, 'disk'], [/^(cpu|mem|gpu|gpuMem):/, 'proc'], [/^anom:server:/, 'proc'], [/^err:/, 'err'], [/^(slow:|anom:app:)/, 'tx'], [/^blocked:/, 'control'], [/^log:/, 'logs'], [/^web:jsErr:/, 'errors'], [/^web:load:/, 'pages'], [/^web:ajaxFail:/, 'ajax'], [/^db:.*:(conn|lock)$/, 'sessions'], [/^fps:/, 'spike']];
+const firePage = (f) => { const p = (FIRE_PAGE.find(([re]) => re.test(f.key)) || [])[1]; return p && f.target && (MENUS[f.target.kind] || []).some(([id]) => id === p) ? p : 'dash'; };
+const fireText = (f) => (f.detail ? `${f.title} — ${f.detail}` : f.title);
+function withAlerts(t, raw) {
+  if (!firingKnown()) return raw.level === 'ok' ? { level: 'unknown', reasons: ['알림 상태를 확인하지 못했습니다'], page: 'dash' } : raw;
+  const on = [...(FIRING.by.get(`${t.kind}:${t.name}`) || [])].sort((a, b) => (WORSE[b.level] || 0) - (WORSE[a.level] || 0));
+  if (raw.level === 'off') return { ...raw, reasons: [...raw.reasons, ...on.filter((f) => !f.key.startsWith('alive:')).map(fireText)] };
+  if (on.length) return { level: worstOf([raw.level, ...on.map((f) => f.level)]), reasons: [...on.map(fireText), ...(raw.own || [])], page: firePage(on[0]) };
+  // 이 종류들의 기준은 모두 수집 서버가 본다: 켜진 알림이 없으면 문제가 아니다 (알림보다 먼저 · 늦게 바뀌지 않게)
+  return ['server', 'app', 'web', 'game'].includes(t.kind) && !CALM.has(raw.level) ? { level: 'ok', reasons: [], page: 'dash' } : raw;
+}
+let firingNo = 0, firingSoon = 0;
+async function loadFiring() {
+  const no = ++firingNo, r = await fetch('/api/firing').then((x) => (x.ok ? x.json() : null)).catch(() => null);
+  if (!r || no !== firingNo) return;
+  FIRING.list = r.firing || []; FIRING.at = Date.now(); FIRING.by = new Map();
+  for (const f of FIRING.list) if (f.target) { const k = `${f.target.kind}:${f.target.name}`; if (!FIRING.by.has(k)) FIRING.by.set(k, []); FIRING.by.get(k).push(f); }
+  renderSide(); renderHead(); renderHome();
+  document.dispatchEvent(new CustomEvent('firing'));
 }
 // "몇 초 이어지면" 기준: 그만큼 이어졌을 때만 문제로 본다 (알림과 같은 때에 바뀌게).
 // 화면을 막 연 때는 언제부터 그랬는지 모르므로 이어진 것으로 본다
@@ -1805,7 +1847,7 @@ function healthRaw(t) {
     let fails = 0;
     while (fails < all.length && !all[all.length - 1 - fails].ok) fails++;
     if (!c.ok) add(fails >= Math.min(need, all.length) ? 'critical' : 'warning', c.status && c.status < 400 ? `응답은 오지만 ${c.error}` : `응답하지 않음 (${c.error || '실패'})`);
-    else if (c.slow) add('warning', `응답이 느림 (${c.ms}ms, 기준 ${u.slowMs || 0}ms)`);
+    else if (c.slow) add('serious', `응답이 느림 (${c.ms}ms, 기준 ${u.slowMs || 0}ms)`);
     if (u.certUntil && u.certUntil - Date.now() < 14 * 86400000) add(u.certUntil - Date.now() < 3 * 86400000 ? 'critical' : 'warning', u.certUntil < Date.now() ? '인증서가 만료됨' : `인증서가 ${Math.floor((u.certUntil - Date.now()) / 86400000)}일 뒤 만료`);
     return out;
   }
@@ -1814,8 +1856,8 @@ function healthRaw(t) {
     if (!s || (!s.pv && !s.ajax && !s.err)) return { level: 'idle', reasons: [s && s.users ? '최근 1분 동안 움직임 없음' : '지금 방문자 없음'], page: 'dash' };
     const fr = s.ajax ? (s.ajaxFail / s.ajax) * 100 : 0;
     const last = (k, on) => lasting(`web:${t.name}:${k}`, on, ruleFor('web', k));
-    if (last('jsErr', s.err >= rule('web', 'jsErr'))) add('warning', `화면 에러 ${s.err}건 (최근 1분, 기준 ${rule('web', 'jsErr')}건)`, 'errors');
-    if (last('ajaxFail', s.ajax >= 10 && fr >= rule('web', 'ajaxFail'))) add('warning', `서버 호출 ${s.ajax}건 중 ${s.ajaxFail}건 실패 (기준 ${rule('web', 'ajaxFail')}%)`, 'ajax');
+    if (last('jsErr', s.err >= rule('web', 'jsErr'))) add('serious', `화면 에러 ${s.err}건 (최근 1분, 기준 ${rule('web', 'jsErr')}건)`, 'errors');
+    if (last('ajaxFail', s.ajax >= 10 && fr >= rule('web', 'ajaxFail'))) add('serious', `서버 호출 ${s.ajax}건 중 ${s.ajaxFail}건 실패 (기준 ${rule('web', 'ajaxFail')}%)`, 'ajax');
     if (last('load', (s.loads == null ? s.load > 0 : s.loads >= 3) && s.load >= rule('web', 'load'))) add('warning', `페이지 로딩이 느림 (평균 ${fmtMs(s.load)}, 기준 ${fmtMs(rule('web', 'load'))})`, 'pages');
     return out;
   }
@@ -1830,7 +1872,7 @@ function healthRaw(t) {
     const s = (D.nets[t.name] || EMPTY.net).last;
     if (!s) return out;
     if (s.down) { add('critical', '장비가 응답하지 않습니다'); return out; }
-    if (s.dropped && s.dropped.length) add('critical', `켜져 있던 포트가 내려갔습니다 (${s.dropped.slice(0, 3).join(', ')})`);
+    if (s.dropped && s.dropped.length) add('serious', `켜져 있던 포트가 내려갔습니다 (${s.dropped.slice(0, 3).join(', ')})`);
     return out;
   }
   if (t.kind === 'db' && alive(t)) {
@@ -1838,9 +1880,9 @@ function healthRaw(t) {
     if (!s) return out;
     if (s.down) { add('critical', 'DB 에 접속하지 못합니다'); return out; }
     const pct = s.m.maxConn ? (s.m.conn / s.m.maxConn) * 100 : 0;
-    if (pct >= 90) add('critical', `접속 수가 한도에 가깝습니다 (${s.m.conn} / ${s.m.maxConn})`, 'sessions');
-    if (s.waiting) add('warning', `${s.waiting}개 세션이 락을 기다리는 중`, 'sessions');
-    if (s.longest >= 30000) add('warning', `${fmtMs(s.longest)} 째 도는 쿼리가 있습니다`, 'sessions');
+    if (pct >= 90) add('serious', `접속 수가 한도에 가깝습니다 (${s.m.conn} / ${s.m.maxConn})`, 'sessions');
+    if (s.waiting) add('serious', `${s.waiting}개 세션이 락을 기다리는 중`, 'sessions');
+    if (s.longest >= 30000) { const say = `${fmtMs(s.longest)} 째 도는 쿼리가 있습니다`; add('warning', say, 'sessions'); out.own = [say]; } // 수집 서버의 알림에는 없는 것
     return out;
   }
   if (!alive(t)) {
@@ -1877,8 +1919,8 @@ function healthRaw(t) {
     const m = appSummary(D.apps[t.name] || EMPTY.app);
     const last = (k, on) => lasting(`app:${t.name}:${k}`, on, ruleFor('app', k));
     if (last('errRate', enoughErrs(m) && m.errRate >= rule('app', 'errRate'))) add('critical', `요청 ${m.count1}건 중 ${m.errs}건 실패 (에러율 ${m.errRate.toFixed(0)}%, 기준 ${rule('app', 'errRate')}%)`, 'err');
-    if (last('slow', m.avg >= rule('app', 'slow'))) add('warning', `응답이 느림 (평균 ${fmtMs(m.avg)}, 기준 ${fmtMs(rule('app', 'slow'))})`, 'tx');
-    if (last('active', m.active >= rule('app', 'active'))) add('warning', `처리가 밀림 (처리 중 ${m.active}건, 기준 ${rule('app', 'active')}건)`);
+    if (last('slow', m.avg >= rule('app', 'slow'))) add('serious', `응답이 느림 (평균 ${fmtMs(m.avg)}, 기준 ${fmtMs(rule('app', 'slow'))})`, 'tx');
+    if (last('active', m.active >= rule('app', 'active'))) add('serious', `처리가 밀림 (처리 중 ${m.active}건, 기준 ${rule('app', 'active')}건)`);
   } else if (t.kind === 'game') {
     const s = (D.games[t.name] || EMPTY.game).series.at(-1);
     if (s && s.fps < rule('game', 'fps')) add('warning', `화면이 끊김 (FPS ${s.fps.toFixed(0)}, 기준 ${rule('game', 'fps')})`, 'spike');
@@ -1961,7 +2003,7 @@ function cardData(t, h, asList) {
   if (t.kind === 'server') {
     const sv = D.servers[t.name] || EMPTY.server;
     const s = sv.samples.at(-1);
-    if (s) nums = [['CPU', `${s.cpu.toFixed(0)}%`], ['메모리', `${((s.memUsed / s.memTotal) * 100).toFixed(0)}%`], gpuUtil(s) != null && !asList ? ['GPU', `${gpuUtil(s).toFixed(0)}%`] : ['디스크', s.disks.length ? `${diskMax(s).toFixed(0)}%` : '–']];
+    if (s) nums = [['CPU', `${s.cpu.toFixed(0)}%`], ['메모리', `${((s.memUsed / s.memTotal) * 100).toFixed(0)}%`, nearText('server', 'mem', (s.memUsed / s.memTotal) * 100, t.name)], gpuUtil(s) != null && !asList ? ['GPU', `${gpuUtil(s).toFixed(0)}%`] : ['디스크', s.disks.length ? `${diskMax(s).toFixed(0)}%` : '–', nearText('server', 'disk', diskMax(s), t.name)]];
     line = sv.samples.filter((x) => x.t >= since).map((x) => x.cpu); what = 'CPU 사용률';
     const on = appsOn(t).map((a) => a.name);
     sub = [t.os, on.length ? `실행 중인 애플리케이션: ${on.join(', ')}` : ''].filter(Boolean).join(' · ');
@@ -2010,8 +2052,8 @@ function cardData(t, h, asList) {
 function targetCard(t, h) {
   const { nums, line, what, sub } = cardData(t, h);
   const why = h.reasons.length ? `<div class="cw c-${h.level === 'off' ? 'critical' : h.level}" title="${esc(h.reasons.join(' · '))}">${esc(h.reasons.join(' · '))}</div>` : `<div class="cw" title="${esc(sub)}">${esc(sub) || '&nbsp;'}</div>`;
-  return `<div class="card ${h.level === 'off' ? 'critical' : h.level}" data-go="${t.kind}/${esc(t.name)}" role="button" tabindex="0"><div class="ct"><b title="${esc(t.name)}">${esc(nameOf(t))}</b>${badge(h)}</div>${why}${
-    nums.length ? `<div class="cn">${nums.map(([k, v]) => `<div><span>${esc(k)}</span><b>${esc(v)}</b></div>`).join('')}</div><div>${spark(line)}<div class="note">${esc(what)} · 최근 5분</div></div>` : `<div class="note" style="white-space:normal">${h.level === 'off' ? `${t.last ? `마지막으로 받은 시각 ${fmtLast(t.last)}<br>` : ''}꺼져 있거나 에이전트가 멈췄습니다. 누르면 확인할 것을 알려 드립니다.` : '표시할 수치가 아직 없습니다'}</div>`
+  return `<div class="card ${h.level === 'off' ? 'critical' : h.level}" data-go="${t.kind}/${esc(t.name)}" role="button" tabindex="0"><div class="ckind">${KIND[t.kind]}</div><div class="ct"><b title="${esc(t.name)}">${esc(nameOf(t))}</b>${badge(h)}</div>${why}${
+    nums.length ? `<div class="cn">${nums.map(([k, v]) => `<div><span>${esc(k)}</span><b>${esc(v)}</b></div>`).join('')}</div>${nums.filter((n) => n[2]).map(([k, , near]) => `<div class="near">! ${esc(k)} ${esc(near)}</div>`).join('')}<div>${spark(line)}<div class="note">${esc(what)} · 최근 5분</div></div>` : `<div class="note" style="white-space:normal">${h.level === 'off' ? `${t.last ? `마지막으로 받은 시각 ${fmtLast(t.last)}<br>` : ''}꺼져 있거나 에이전트가 멈췄습니다. 누르면 확인할 것을 알려 드립니다.` : '표시할 수치가 아직 없습니다'}</div>`
   }</div>`;
 }
 
@@ -2026,7 +2068,7 @@ const homeList = (list) => {
   return `<div class="panel mstack" style="padding:4px 12px"><table class="hlist${mix ? ' mix' : ''}"><thead><tr><th class="fit">상태</th><th>이름</th>${mix ? `<th colspan="${head.nums.length}" style="width:39%">주요 값 <span class="note">제품마다 다릅니다</span></th>` : head.nums.map(([k]) => `<th class="num" style="width:13%">${esc(k)}</th>`).join('')}<th style="width:20%">${mix ? '흐름' : esc(head.what)} <span class="note">5분</span></th></tr></thead><tbody>${rows
     .map(([t, h, d]) => {
       const cls = h.level === 'off' ? 'critical' : h.level, why = h.reasons.join(' · ');
-      return `<tr class="click" data-go="${t.kind}/${esc(t.name)}" tabindex="0"><td class="fit">${badge(h)}</td><td class="nmc" title="${esc(why || d.sub)}"><b>${esc(nameOf(t))}</b>${why ? `<span class="note c-${cls}">${esc(why)}</span>` : ''}</td>${head.nums.map((n, i) => `<td class="num"${d.nums.length ? '' : ' data-none'}><i class="nl">${esc((d.nums[i] || n)[0])}</i>${esc((d.nums[i] || [])[1] || '–')}</td>`).join('')}<td class="ln">${d.line.length > 1 ? spark(d.line) + (mix ? `<span class="note">${esc(d.what)}</span>` : '') : ''}</td></tr>`;
+      return `<tr class="click" data-go="${t.kind}/${esc(t.name)}" tabindex="0"><td class="fit">${badge(h)}</td><td class="nmc" title="${esc(why || d.sub)}"><b>${esc(nameOf(t))}</b>${why ? `<span class="note c-${cls}">${esc(why)}</span>` : ''}</td>${head.nums.map((n, i) => `<td class="num"${d.nums.length ? '' : ' data-none'}><i class="nl">${esc((d.nums[i] || n)[0])}</i>${esc((d.nums[i] || [])[1] || '–')}${(d.nums[i] || [])[2] ? `<span class="near" title="${esc(d.nums[i][2])}">! 기준에 가까움</span>` : ''}</td>`).join('')}<td class="ln">${d.line.length > 1 ? spark(d.line) + (mix ? `<span class="note">${esc(d.what)}</span>` : '') : ''}</td></tr>`;
     })
     .join('')}</tbody></table></div>`;
 };
@@ -2045,14 +2087,19 @@ function renderHome() {
   const ev5 = D.events.filter((e) => e.level !== 'ok' && e.t >= now - WINDOW);
   // ① 지금 문제가 있는가
   const hs = all.map((t) => [t, health(t)]);
-  const bad = hs.filter(([, h]) => h.level !== 'ok' && h.level !== 'idle');
-  const worst = bad.some(([, h]) => h.level === 'critical' || h.level === 'off') ? 'critical' : bad.length ? 'warning' : 'ok';
+  const bad = hs.filter(([, h]) => !CALM.has(h.level)).sort((a, b) => WORSE[b[1].level] - WORSE[a[1].level]);
+  const worst = ((w) => (w === 'off' ? 'critical' : w))(worstOf(bad.map(([, h]) => h.level)));
+  // 대상이 없는 알림(백업 실패 · 수집 서버 과부하 …)은 대상 칸에 나올 자리가 없으므로 맨 위에 따로 적는다
+  const own = FIRING.list.filter((f) => !f.target);
+  $('hOwn').innerHTML = firingKnown() ? own.map((f) => `<div class="ownfire"><span class="st ${esc(f.level)}">${(LV[f.level] || LV.warning).join(' ')}</span><span><b>수집 서버 · ${esc(f.title)}</b> <span class="note">${esc(f.detail || '')}</span></span><button class="btn" type="button" data-go="events/">알림 기록 보기</button></div>`).join('') : '';
   $('hHero').innerHTML = !all.length
     ? `<div class="hero idle"><div class="mark">＋</div><div><b class="t">아직 지켜보는 대상이 없습니다</b><p>서버·애플리케이션·URL을 추가하면 여기에 상태가 나타납니다.</p><div class="todo"><div data-go="add/">대상 추가하러 가기<span class="go">열기 →</span></div></div></div></div>`
+    : !bad.length && !firingKnown()
+      ? `<div class="hero idle"><div class="mark">?</div><div><b class="t">알림 상태를 확인하지 못했습니다</b><p>수집 서버에서 켜진 알림의 목록을 받지 못했습니다. 저절로 다시 시도합니다. 그동안은 정상이라고 볼 수 없습니다.</p></div></div>`
     : !bad.length
-      ? `<div class="hero ok"><div class="mark">✓</div><div><b class="t">모든 대상이 정상입니다</b><p>${all.length}개 대상을 지켜보고 있고, 알림 기준을 넘은 항목이 없습니다. · ${fmtTime(now)} 기준</p></div></div>`
-      : `<div class="hero ${worst}"><div class="mark">${worst === 'critical' ? '✕' : '!'}</div><div><b class="t">확인이 필요한 대상이 ${bad.length}개 있습니다</b><p>전체 ${all.length}개 중 ${all.length - bad.length}개는 정상입니다. 아래 줄을 누르면 해당 화면으로 이동합니다.</p><div class="todo">${bad
-          .map(([t, h]) => `<div data-go="${t.kind}/${esc(t.name)}">${badge(h)}<b>${esc(nameOf(t))}</b><span class="note">${KIND[t.kind]}</span><span>${esc(h.reasons.join(' · '))}</span><span class="go">보러 가기 →</span></div>`)
+      ? `<div class="hero ok"><div class="mark">✓</div><div><b class="t">모든 대상이 정상입니다</b><p>${all.length}개 대상을 지켜보고 있고, 대상에 켜져 있는 알림이 없습니다. · ${fmtTime(now)} 기준</p></div></div>`
+      : `<div class="hero ${worst}"><div class="mark">${LV[worst][0]}</div><div><b class="t">확인이 필요한 대상이 ${bad.length}개 있습니다</b><p>전체 ${all.length}개 중 ${((n) => `${all.length - bad.length - n}개는 정상${n ? `이고, ${n}개는 알림 상태를 확인하지 못했습니다` : '입니다'}`)(hs.filter(([, h]) => h.level === 'unknown').length)}. 아래 줄을 누르면 해당 화면으로 이동합니다.</p><div class="todo">${bad
+          .map(([t, h]) => `<div data-go="${t.kind}/${esc(t.name)}" role="button" tabindex="0">${badge(h)}<b>${esc(nameOf(t))}</b><span class="note">${KIND[t.kind]}</span><span>${esc(h.reasons.join(' · '))}</span><span class="go">보러 가기 →</span></div>`)
           .join('')}</div></div></div>`;
   // ② 대상별 카드
   const view = HOME.view || (all.length > 12 ? 'list' : 'card');
@@ -2060,10 +2107,11 @@ function renderHome() {
   const bar = all.length < 4 ? '' : `<span class="quick" role="group" aria-label="보여 줄 대상"><button class="chip" type="button" data-hf="all" aria-pressed="${!HOME.bad}">전체 ${all.length}</button><button class="chip" type="button" data-hf="bad" aria-pressed="${HOME.bad}" ${bad.length ? '' : 'disabled'}>문제 있는 것만 ${bad.length}</button></span><span class="quick" role="group" aria-label="보는 방식"><span class="note">보기</span><button class="chip" type="button" data-hv="card" aria-pressed="${view === 'card'}">카드</button><button class="chip" type="button" data-hv="list" aria-pressed="${view === 'list'}">목록</button></span>`;
   if ($('hBar').dataset.html !== bar) { $('hBar').dataset.html = bar; $('hBar').innerHTML = bar; }
   const pick = HOME.bad ? bad : hs;
-  $('hCards').innerHTML = KIND_ORDER
+  // 카드는 종류마다 줄을 바꾸지 않고 이어 놓는다 (오른쪽이 비지 않게). 목록은 종류마다 보여 주는 값이 달라 나눈다
+  $('hCards').innerHTML = view === 'card' ? (pick.length ? `<div class="cards">${KIND_ORDER.flatMap((k) => pick.filter(([t]) => t.kind === k)).map(([t, h]) => targetCard(t, h)).join('')}</div>` : '') : KIND_ORDER
     .map((k) => {
       const list = pick.filter(([t]) => t.kind === k);
-      return list.length ? `<div class="sect">${KIND[k]} <span class="note">${list.length}개 · 누르면 자세히 봅니다</span></div>${view === 'list' ? homeList(list) : `<div class="cards">${list.map(([t, h]) => targetCard(t, h)).join('')}</div>`}` : '';
+      return list.length ? `<div class="sect">${KIND[k]} <span class="note">${list.length}개 · 누르면 자세히 봅니다</span></div>${homeList(list)}` : '';
     })
     .join('');
   $('hInfo').innerHTML = [
@@ -2117,7 +2165,7 @@ function renderHome() {
         })
         .join('')}</tbody></table>`
     : '<div class="empty">등록된 URL 없음 · "대상 추가"에서 넣을 수 있습니다</div>';
-  $('hEvents').innerHTML = eventLines([...D.events].slice(-10).reverse(), true);
+  $('hEvents').innerHTML = eventLines([...D.events].slice(-4).reverse(), true);
 }
 $('titleState').addEventListener('mousedown', (e) => {
   const b = e.target.closest('button[data-go]');
@@ -2208,7 +2256,8 @@ const RULE_ROWS = [
   ['url', 'fail', '연속 실패 횟수가 기준 이상', '회', false],
   ['', 'silent', '에이전트가 기준 시간 넘게 데이터를 보내지 않음', '초', false],
 ];
-const RULE_GROUP = { server: '서버', app: '애플리케이션', web: '브라우저', game: '게임', url: 'URL', '': '서버 · 애플리케이션' };
+const RULE_GROUP = { server: '서버', app: '애플리케이션', '': '데이터가 끊겼을 때 (서버 · 애플리케이션)', web: '브라우저', game: '게임', url: 'URL' };
+const RULE_OPEN = new Map(); // 사용자가 펴거나 접은 종류
 const WH_LEVELS = [['critical', '심각'], ['serious', '경고'], ['warning', '주의'], ['ok', '해소']];
 let ruleScope = ''; // '' = 전체 기준, 'server:이름' / 'app:이름' = 그 대상만의 기준
 function renderRuleRows() {
@@ -2220,13 +2269,20 @@ function renderRuleRows() {
   const rows = RULE_ROWS.filter(([g]) => !ruleScope || g === sk);
   $('ruleScopeNote').textContent = ruleScope ? '"따로 정함"을 켠 항목만 이 대상에 다르게 적용되고, 나머지는 전체 기준을 따릅니다.' : '따로 정하지 않은 모든 대상에 적용됩니다.';
   $('ruleHead').innerHTML = `<tr>${ruleScope ? '<th class="fit">따로 정함</th>' : ''}<th class="fit">알림</th><th>조건</th><th>기준값</th><th title="조건이 이 시간 동안 계속될 때만 알립니다. 0 = 넘는 즉시">지속 시간</th></tr>`;
-  $('ruleRows').innerHTML = rows.map(([g, k, label, unit, hasFor]) => {
+  const row = ([g, k, label, unit, hasFor], hide) => {
     const base = g ? R[g][k] : R[k];
     const mine = own[k];
     const r = mine || base;
     const id = `${g}.${k}`;
     const dis = ruleScope && !mine ? 'disabled' : '';
-    return `<tr>${ruleScope ? `<td class="fit own"><label><input type="checkbox" data-own="${id}" ${mine ? 'checked' : ''} aria-label="${esc(label)} 이 대상만 따로 정함"> <span class="mlab">따로 정함</span></label></td>` : ''}<td class="fit"><input type="checkbox" data-rule="${id}" ${r.on ? 'checked' : ''} ${dis} aria-label="${esc(label)} 알림 사용"></td><td class="cond">${ruleScope ? '' : `<span class="note">${RULE_GROUP[g]}</span> · `}${esc(label)}</td><td><span class="mlab">기준</span> <input class="inp" type="number" min="0" data-value="${id}" value="${r.value}" ${dis} aria-label="${esc(label)} 기준값"> <span class="note">${unit}</span></td><td>${hasFor ? `<span class="mlab">지속</span> <input class="inp" type="number" min="0" max="3600" step="1" style="width:84px" data-for="${id}" value="${r.for || 0}" ${dis} aria-label="${esc(label)} 지속 시간"> <span class="note">초${(r.for || 0) === 0 ? ' (즉시)' : ''}</span>` : '<span class="note">–</span>'}</td></tr>`;
+    return `<tr data-rgr="${g}"${hide ? ' hidden' : ''}>${ruleScope ? `<td class="fit own"><label><input type="checkbox" data-own="${id}" ${mine ? 'checked' : ''} aria-label="${esc(label)} 이 대상만 따로 정함"> <span class="mlab">따로 정함</span></label></td>` : ''}<td class="fit"><input type="checkbox" data-rule="${id}" ${r.on ? 'checked' : ''} ${dis} aria-label="${esc(label)} 알림 사용"></td><td class="cond">${esc(label)}</td><td><span class="mlab">기준</span> <input class="inp" type="number" min="0" data-value="${id}" value="${r.value}" ${dis} aria-label="${esc(label)} 기준값"> <span class="note">${unit}</span></td><td>${hasFor ? `<span class="mlab">지속</span> <input class="inp" type="number" min="0" max="3600" step="1" style="width:84px" data-for="${id}" value="${r.for || 0}" ${dis} aria-label="${esc(label)} 지속 시간"> <span class="note">초${(r.for || 0) === 0 ? ' (즉시)' : ''}</span>` : '<span class="note">–</span>'}</td></tr>`;
+  };
+  if (ruleScope) { $('ruleRows').innerHTML = rows.map((r) => row(r)).join(''); return; }
+  // 종류별로 묶는다. 연결된 대상이 없는 종류는 접어 둔다 (값은 화면에 남아 있어 저장할 때 그대로 간다)
+  const have = new Set([...D.targets.values()].map((t) => t.kind));
+  $('ruleRows').innerHTML = Object.keys(RULE_GROUP).map((g) => {
+    const list = rows.filter((r) => r[0] === g), none = g && !have.has(g), open = RULE_OPEN.has(g) ? RULE_OPEN.get(g) : !none;
+    return `<tr class="rgh"><td colspan="4"><button type="button" data-rg="${g}" aria-expanded="${open}"><span class="tw" aria-hidden="true">${open ? '▼' : '▶'}</span>${RULE_GROUP[g]} <span class="note">${list.length}개${none ? ' · 연결된 대상 없음' : ''}</span></button></td></tr>${list.map((r) => row(r, !open)).join('')}`;
   }).join('');
 }
 // 화면에 적힌 값을 RULES 에 옮긴다 (대상을 바꾸거나 저장하기 직전에)
@@ -2264,13 +2320,27 @@ function renderRuleScope() {
 }
 const sendState = (w) => (w ? `마지막 전송 ${fmtTime(w.t)} · ${w.ok ? `<span class="st ok">✓ 성공</span>${w.refused ? ` <span class="st warning">! 거부된 주소: ${esc(w.refused)}</span>` : ''}` : `<span class="st critical">✕ 실패 (${esc(w.error || 'HTTP ' + w.status)})</span>${w.retrying ? ' · 잠시 뒤 다시 보냅니다' : w.tries > 1 ? ` · ${w.tries}번 시도` : ''}`}${w.ok && w.tries > 1 ? ` · ${w.tries}번째에 성공` : ''}` : '');
 // 고치고 아직 저장하지 않은 것이 있으면, 자동으로 다시 불러와 덮어쓰지 않는다
+$('ruleRows').addEventListener('click', (e) => {
+  const b = e.target.closest('[data-rg]');
+  if (!b) return;
+  const open = b.getAttribute('aria-expanded') !== 'true', g = b.dataset.rg;
+  RULE_OPEN.set(g, open);
+  b.setAttribute('aria-expanded', open); b.querySelector('.tw').textContent = open ? '▼' : '▶';
+  for (const r of $('ruleRows').querySelectorAll(`[data-rgr="${g}"]`)) r.hidden = !open; // 고치던 값이 남게 다시 그리지 않는다
+});
+$('alNav').addEventListener('click', (e) => { const b = e.target.closest('[data-at]'); if (b) $(b.dataset.at).scrollIntoView({ block: 'start', behavior: 'smooth' }); });
 let alertDirty = false, alertVer = '';
-const NOT_SAVED = '<span class="st warning">! 아직 저장하지 않았습니다</span> <button class="chip" type="button" id="ruleUndo">고친 것 되돌리기</button>';
+// 저장하지 않은 것이 있으면 저장 단추가 화면 아래에 늘 보인다
+function setDirty(on) {
+  alertDirty = on;
+  $('ruleBar').classList.toggle('on', on);
+  if (on && !$('ruleUndo')) $('ruleMsg').innerHTML = NOT_SAVED;
+}
+const NOT_SAVED = '<span class="st warning">! 저장하지 않은 변경이 있습니다</span> <button class="chip" type="button" id="ruleUndo">고친 것 되돌리기</button>';
 $('ruleMsg').addEventListener('click', (e) => { if (e.target.id === 'ruleUndo') loadAlertSettings(); });
 document.addEventListener('input', (e) => {
   if (!showing('alerts') || !(e.target.closest('#ruleRows, #whLevels, #nRoutes, #whMore') || /^(whUrl|nRepeat|m(Host|Port|Secure|User|Pass|From|To))$/.test(e.target.id))) return;
-  if (!alertDirty) $('ruleMsg').innerHTML = NOT_SAVED;
-  alertDirty = true;
+  setDirty(true);
 });
 addEventListener('beforeunload', (e) => { if (alertDirty) e.preventDefault(); });
 async function loadAlertSettings() {
@@ -2278,7 +2348,7 @@ async function loadAlertSettings() {
   const d = await fetch('/api/settings').then((r) => r.json()).catch(() => null);
   if (!d) { $('ruleRows').innerHTML = '<tr><td colspan="5" class="empty">설정을 읽을 수 없습니다</td></tr>'; return; }
   const R = (RULES = d.rules);
-  alertDirty = false; alertVer = d.ver || '';
+  setDirty(false); alertVer = d.ver || '';
   WATCHES = d.watches || [];
   renderRuleScope();
   renderRuleRows();
@@ -2311,13 +2381,13 @@ function renderHooks() {
       <button class="btn" type="button" data-hk="test">시험</button><button class="btn" type="button" data-hk="del" aria-label="이 웹훅 지우기">✕</button><span class="msg" data-hk="msg"></span></div>`).join('');
 }
 const readHooks = () => { for (const row of document.querySelectorAll('#whMore [data-hook]')) { const h = HOOKS[Number(row.dataset.hook)], g = (k) => row.querySelector(`[data-hk=${k}]`); if (h) Object.assign(h, { name: g('name').value.trim(), url: g('url').value.trim(), target: g('target').value, levels: [...row.querySelectorAll('[data-hk=lv]')].filter((c) => c.checked).map((c) => c.value) }); } return HOOKS; };
-$('whMoreAdd').addEventListener('click', () => { readHooks(); if (HOOKS.length >= 10) return tell('웹훅은 10곳까지 더할 수 있습니다.'); HOOKS.push({ name: '', url: '', target: '', levels: ['critical', 'serious', 'warning', 'ok'] }); alertDirty = true; $('ruleMsg').innerHTML = NOT_SAVED; renderHooks(); });
+$('whMoreAdd').addEventListener('click', () => { readHooks(); if (HOOKS.length >= 10) return tell('웹훅은 10곳까지 더할 수 있습니다.'); HOOKS.push({ name: '', url: '', target: '', levels: ['critical', 'serious', 'warning', 'ok'] }); setDirty(true); renderHooks(); });
 $('whMore').addEventListener('click', async (e) => {
   const b = e.target.closest('button[data-hk]'), row = b && b.closest('[data-hook]');
   if (!b) return;
   readHooks();
   const i = Number(row.dataset.hook);
-  if (b.dataset.hk === 'del') { HOOKS.splice(i, 1); alertDirty = true; $('ruleMsg').innerHTML = NOT_SAVED; return renderHooks(); }
+  if (b.dataset.hk === 'del') { HOOKS.splice(i, 1); setDirty(true); return renderHooks(); }
   const m = row.querySelector('[data-hk=msg]'); m.textContent = '보내는 중…';
   const r = await postJson('/api/webhook-test', { url: HOOKS[i].url });
   m.innerHTML = r.ok ? '<span class="st ok">✓ 전송 성공</span>' : `<span class="st critical">✕ ${esc(r.error || 'HTTP ' + r.status)}</span>`;
@@ -2350,7 +2420,7 @@ function renderRoutes() {
 }
 const readRoutes = () => { for (const row of document.querySelectorAll('#nRoutes [data-route]')) { const r = ROUTES[Number(row.dataset.route)]; if (!r) continue; r.target = row.querySelector('[data-rt=target]').value; r.to = row.querySelector('[data-rt=to]').value.trim(); r.only = row.querySelector('[data-rt=only]').checked; } };
 $('nRouteAdd').addEventListener('click', () => { readRoutes(); const o = routeTargets(); if (!o.length) return tell('먼저 모니터링 대상을 하나 이상 추가해 주세요.'); if (ROUTES.length >= 30) return tell('받는 사람은 30줄까지 정할 수 있습니다.'); ROUTES.push({ target: o[0][0], to: '', only: false }); renderRoutes(); const ins = $('nRoutes').querySelectorAll('[data-rt=to]'); ins[ins.length - 1].focus(); });
-$('nRoutes').addEventListener('click', (e) => { const b = e.target.closest('[data-rt=del]'); if (!b) return; readRoutes(); ROUTES.splice(Number(b.closest('[data-route]').dataset.route), 1); alertDirty = true; $('ruleMsg').innerHTML = NOT_SAVED; renderRoutes(); });
+$('nRoutes').addEventListener('click', (e) => { const b = e.target.closest('[data-rt=del]'); if (!b) return; readRoutes(); ROUTES.splice(Number(b.closest('[data-route]').dataset.route), 1); setDirty(true); renderRoutes(); });
 const mailForm = () => ({ host: $('mHost').value.trim(), port: Number($('mPort').value) || 587, secure: $('mSecure').value, user: $('mUser').value.trim(), pass: $('mPass').value, from: $('mFrom').value.trim(), to: $('mTo').value.trim() });
 $('ruleScope').addEventListener('change', () => { readRuleRows(); ruleScope = $('ruleScope').value; renderRuleRows(); });
 $('ruleRows').addEventListener('change', (e) => { if (e.target.dataset.own) { readRuleRows(); renderRuleRows(); } });
@@ -2361,6 +2431,7 @@ $('ruleSave').addEventListener('click', async () => {
   const r = await postJson('/api/settings', { rules, ver: alertVer });
   if (r.ok) await loadAlertSettings();
   else if (r.stale && (await askConfirm('그 사이에 다른 사람이 알림 설정을 바꿨습니다.\n새로 불러오면 지금 화면에서 고친 것은 사라집니다.', { title: '설정이 바뀌었습니다', ok: '새로 불러오기' }))) return loadAlertSettings();
+  if (r.ok) { $('ruleBar').classList.add('on'); setTimeout(() => { if (!alertDirty) $('ruleBar').classList.remove('on'); }, 3000); } // 저장됐다는 말이 보이게 잠깐 더 둔다
   $('ruleMsg').innerHTML = r.ok ? `<span class="st ok">✓ 저장했습니다 (${fmtTime(Date.now())})</span>` : `<span class="st critical">✕ ${esc(r.error || '저장 실패')}</span>`;
   if (r.ok) { renderSide(); renderHead(); }
 });
@@ -2379,7 +2450,7 @@ $('mailTest').addEventListener('click', async () => {
 // 대상 목록과 화면 전환
 // ====================================================================
 // 가끔 쓰는 것은 왼쪽 목록에 늘어놓지 않고 "관리" 하나로 묶어, 누르면 위쪽 탭으로 나뉜다
-const ADMIN_MENU = [['alerts', '알림 설정'], ['users', '사용자'], ['api', 'API 연동'], ['agents', '에이전트'], ['system', '수집 서버'], ['usage', '사용량'], ['audit', '감사 기록'], ['roadmap', '개발 항목']];
+const ADMIN_MENU = [['alerts', '알림 설정'], ['users', '사용자'], ['api', 'API 연동'], ['agents', '에이전트'], ['system', '수집 서버'], ['usage', '사용량'], ['audit', '감사 기록']]; // 만든 기능 목록(#/roadmap)은 쓰는 사람의 메뉴가 아니어서 주소로만 연다
 const inAdmin = () => ADMIN_MENU.some(([k]) => k === cur.kind);
 // 이 계정이 쓸 수 있는 메뉴인가: 감사 기록과 수집 서버는 관리자만, 전체를 합친 화면은 일부 대상만 보는 계정에 보이지 않는다
 const canOpen = (k) => (isAdmin() || !['audit', 'system'].includes(k)) && !(ME && ME.scope && ME.scope.length && ['report', 'usage', 'audit', 'system', 'api'].includes(k));
@@ -2435,17 +2506,17 @@ function renderSide() {
   const projs = typeof PROJECTS === 'function' ? PROJECTS() : [];
   // 프로젝트가 둘 이상일 때만 목록 맨 위에 고르는 칸이 나온다
   const projPick = projs.length > 1 ? `<label class="note" style="display:block;padding:2px 8px 8px">프로젝트<select class="inp" id="projSel" style="width:100%;margin-top:3px"><option value="">전체</option>${projs.map((p) => `<option value="${esc(p.id)}" ${window.PROJECT === p.id ? 'selected' : ''}>${esc(p.name)}</option>`).join('')}</select></label>` : '';
-  const recent = D.events.filter((e) => e.level !== 'ok' && e.t >= now - WINDOW).length;
+  const lit = firingKnown() ? FIRING.list : [], litTop = worstOf(lit.map((f) => f.level)); // 지금 켜진 알림 수
   let nav = projPick;
   for (const [k, label] of [['home', '전체 현황'], ['boards', '내 대시보드'], ['explore', '지표 탐색'], ['report', '보고서'], ['events', '알림 기록']]) {
-    if (canOpen(k)) nav += sideRow(k, k, label, cur.kind === k, k === 'events' && recent ? `<span class="tag cnt" title="최근 5분 동안 난 알림">${recent}건</span>` : '');
+    if (canOpen(k)) nav += sideRow(k, k, label, cur.kind === k, k === 'events' && lit.length ? `<span class="tag cnt lv-${litTop}" title="지금 켜져 있는 알림 ${lit.length}건 · 가장 높은 등급은 ${(LV[litTop] || LV.warning)[1]}">${lit.length}건</span>` : '');
   }
   nav += '<div class="sep"></div>' + groupPick;
   // 대상이 많을 때만 찾는 칸이 나온다. 이름 · 별칭 · 묶음 · 운영체제로 찾는다
   $('sideFind').hidden = items.length < 9 && !sideQ;
   const q = sideQ.trim().toLowerCase();
   const hs = new Map(items.map((t) => [t, health(t)]));
-  const isBad = (t) => !['ok', 'idle'].includes(hs.get(t).level);
+  const isBad = (t) => !CALM.has(hs.get(t).level);
   const troubles = items.filter(isBad).length;
   if (!TREE_ID) document.title = (troubles ? `(${troubles}) ` : '') + 'Watching · 실시간 모니터링'; // 다른 탭을 보고 있어도 문제가 몇 개인지 보인다
   let html = '', shownN = 0;
@@ -2515,7 +2586,7 @@ function offHelp(t) {
 }
 const PAGE_TITLE = { agents: '에이전트', api: 'API 연동', boards: '내 대시보드', explore: '지표 탐색', report: '보고서', usage: '사용량', audit: '감사 기록', system: '수집 서버 관리', home: '전체 현황', users: '사용자', roadmap: '개발 항목', alerts: '알림 설정', events: '알림 기록', add: '대상 추가', none: '대상 없음' };
 const PAGE_DESC = {
-  events: '알림 기준을 넘은 문제가 언제 생겨서 언제 풀렸고 얼마나 이어졌는지 남습니다. 줄을 누르면 그때의 화면으로 갈 수 있습니다.',
+  events: '알림 기준을 넘은 문제가 언제 생겨서 언제 풀렸고 얼마나 이어졌는지 남습니다. 줄을 누르면 자세한 내용과 그때의 화면으로 가는 단추가 나옵니다.',
   alerts: '어느 수치를 넘으면 문제로 볼지 정합니다. 여기서 정한 기준이 화면의 정상 · 주의 · 문제 표시에도 그대로 쓰입니다.',
   add: '지켜볼 대상을 추가합니다. 고르면 준비할 것과 추가하는 방법이 나옵니다.',
   roadmap: '상용 제품이 제공하는 기능과 지금 만들어진 기능을 나란히 놓고 봅니다.',
@@ -2537,7 +2608,10 @@ function renderHead() {
   if (t && ME && ME.role === 'admin' && STORE[t.kind]) link += ' <button class="btn" type="button" data-tmenu aria-haspopup="menu" aria-expanded="false" title="이름 · 묶음 · 메모 바꾸기, 알림 잠시 끄기, 대상 지우기">더 보기 ▾</button>';
   if ($('titleState').dataset.html !== link) { $('titleState').dataset.html = link; $('titleState').innerHTML = link; }
   const menu = admin ? adminMenu() : MENUS[cur.kind] || [];
-  const tabs = menu.map(([id, label]) => `<button data-${admin ? 'go' : 'page'}="${id}" aria-current="${(admin ? cur.kind : cur.page) === id}">${label}</button>`).join('');
+  // 가끔 쓰는 탭은 "더 보기"로 묶는다. 그 탭을 보고 있으면 단추에 그 이름이 나온다
+  const few = admin ? [] : MORE_TABS[cur.kind] || [], inFew = menu.find(([id]) => few.includes(id) && id === cur.page);
+  const tabs = menu.filter(([id]) => !few.includes(id)).map(([id, label]) => `<button data-${admin ? 'go' : 'page'}="${id}" aria-current="${(admin ? cur.kind : cur.page) === id}">${label}</button>`).join('')
+    + (few.length ? `<button type="button" data-more aria-haspopup="menu" aria-expanded="false" aria-current="${!!inFew}">${inFew ? inFew[1] : '더 보기'} ▾</button>` : '');
   if ($('menu').dataset.html !== tabs) {
     const focus = $('menu').contains(document.activeElement);
     $('menu').dataset.html = tabs;
@@ -2609,6 +2683,15 @@ document.querySelectorAll('h2[data-help]').forEach((h2) => {
   b.addEventListener('mouseleave', hide); b.addEventListener('blur', hide);
 });
 $('menu').addEventListener('mousedown', (e) => {
+  const more = e.target.closest('[data-more]');
+  if (more) {
+    e.preventDefault();
+    const on = $('moreMenu').hidden;
+    $('moreMenu').innerHTML = (MENUS[cur.kind] || []).filter(([id]) => (MORE_TABS[cur.kind] || []).includes(id)).map(([id, label]) => `<button type="button" role="menuitem" data-page="${id}"${id === cur.page ? ' aria-current="true"' : ''}>${label}<small>${MORE_SAY[id] || ''}</small></button>`).join('');
+    popMenu($('moreMenu'), more, on);
+    if (on) $('moreMenu').querySelector('button').focus();
+    return;
+  }
   const b = e.target.closest('button');
   if (b && b.dataset.go) go(b.dataset.go, '');
   else if (b) go(cur.kind, cur.name, b.dataset.page);
@@ -2678,6 +2761,7 @@ function setPeriod(p, zoom) {
   document.querySelectorAll('button[data-range]').forEach((x) => x.setAttribute('aria-pressed', x === known));
   $('rangeCustom').setAttribute('aria-pressed', !known);
   $('rangeCustom').textContent = FIXED ? fmtSpan(FIXED.from, FIXED.to) : known ? '직접 지정' : `최근 ${fmtDur(RANGE / 1000)}`;
+  $('rangeNow').textContent = `${known ? (RANGE || LIVE === WINDOW ? '최근 ' : '') + known.textContent : $('rangeCustom').textContent} ▾`;
 }
 $('zoomBack').addEventListener('click', () => {
   const z = zoomFrom;
@@ -2733,9 +2817,14 @@ function showRangePop(on) {
   $('rangeMsg').textContent = '';
   $('rFrom').focus();
 }
+// 좁은 화면: 기간 단추들은 "최근 5분 ▾" 하나로 접혀 있고, 누르면 펼쳐진다
+const openRanges = (on) => { $('rangeList').classList.toggle('open', on); $('rangeNow').setAttribute('aria-expanded', on); };
+$('rangeNow').addEventListener('click', () => openRanges(!$('rangeList').classList.contains('open')));
+document.addEventListener('click', (e) => { if (!e.target.closest('#rangeNow') && $('rangeList').classList.contains('open')) openRanges(false); });
+document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && $('rangeList').classList.contains('open')) { openRanges(false); $('rangeNow').focus(); } });
 $('rangeCustom').addEventListener('click', () => showRangePop($('rangePop').hidden));
 $('rangeClose').addEventListener('click', () => showRangePop(false));
-document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && !$('rangePop').hidden) { showRangePop(false); $('rangeCustom').focus(); } });
+document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && !$('rangePop').hidden) { showRangePop(false); ($('rangeCustom').offsetWidth ? $('rangeCustom') : $('rangeNow')).focus(); } });
 // ---- 대상의 "더 보기" 메뉴 ----
 const closeTMenu = () => { if ($('tMenu').hidden) return; $('tMenu').hidden = true; const b = document.querySelector('[data-tmenu]'); if (b) b.setAttribute('aria-expanded', 'false'); };
 document.addEventListener('click', (e) => {
@@ -2917,7 +3006,34 @@ async function loadUsers() {
     .map((u) => `<tr><td><b>${esc(u.name)}</b>${u.name === ME.name ? ' <span class="note">(나)</span>' : ''}</td><td>${u.name === ME.name ? ROLE[u.role] : `<select class="inp" data-role="${esc(u.name)}" aria-label="${esc(u.name)} 계정의 권한">${['viewer', 'admin'].map((k) => `<option value="${k}" ${u.role === k ? 'selected' : ''}>${ROLE[k]}</option>`).join('')}</select>`}</td><td>${u.role === 'admin' ? '<span class="note">전체 (관리자)</span>' : `${u.scope && u.scope.length ? `<b>${u.scope.length}곳만</b> <span class="note" title="${esc(u.scope.join(', '))}">${esc(u.scope.slice(0, 3).map(scopeLabel).join(', '))}${u.scope.length > 3 ? ' …' : ''}</span>` : '전체'} <button class="chip" type="button" data-scope="${esc(u.name)}">바꾸기</button>`}</td><td>${new Date(u.created).toLocaleDateString('ko-KR')}</td><td class="note">${u.online ? '<span class="st ok">● 지금 접속 중</span>' : u.seen ? fmtStamp(u.seen) : '접속한 적 없음'}</td><td class="fit">${u.name === ME.name ? '' : `<button class="btn" type="button" data-deluser="${esc(u.name)}">삭제</button>`}</td></tr>`)
     .join('')}</tbody></table>`;
 }
-$('meName').addEventListener('click', () => go('users', ''));
+// ---- 단추 아래에 펼쳐지는 작은 메뉴 (계정 · 탭의 "더 보기") ----
+function popMenu(box, btn, on) {
+  box.hidden = !on;
+  btn.setAttribute('aria-expanded', on);
+  if (!on) return;
+  const r = btn.getBoundingClientRect(), z = zoomed();
+  box.style.top = r.bottom / z + 6 + 'px';
+  box.style.left = Math.max(8, Math.min(r.left / z, innerWidth / z - box.offsetWidth - 8)) + 'px';
+}
+const POPS = [['meMenu', () => $('meName')], ['moreMenu', () => document.querySelector('[data-more]')]];
+const shutPops = (back) => { for (const [id, btn] of POPS) if (!$(id).hidden) { const b = btn(); $(id).hidden = true; if (b) { b.setAttribute('aria-expanded', 'false'); if (back) b.focus(); } } };
+$('meName').addEventListener('click', () => { const on = $('meMenu').hidden; $('meMute').hidden = $('muteBtn').hidden; popMenu($('meMenu'), $('meName'), on); if (on) $('meMenu').querySelector('button').focus(); });
+$('meMenu').addEventListener('click', (e) => { if (e.target.closest('button')) shutPops(); });
+$('meGo').addEventListener('click', () => go('users', ''));
+$('meMute').addEventListener('click', () => $('muteBtn').click());
+$('moreMenu').addEventListener('click', (e) => { const b = e.target.closest('button[data-page]'); if (b) { shutPops(); go(cur.kind, cur.name, b.dataset.page); } });
+document.addEventListener('mousedown', (e) => { if (!e.target.closest('#meMenu, #meName, #moreMenu, [data-more]')) shutPops(); });
+addEventListener('resize', () => shutPops());
+document.addEventListener('keydown', (e) => {
+  const box = POPS.map(([id]) => $(id)).find((x) => !x.hidden);
+  if (!box) return;
+  if (e.key === 'Escape') { e.stopPropagation(); return shutPops(true); }
+  if (e.key === 'Tab') return shutPops();
+  if (e.key !== 'ArrowDown' && e.key !== 'ArrowUp') return;
+  e.preventDefault();
+  const list = [...box.querySelectorAll('button')].filter((b) => b.offsetWidth), i = list.indexOf(document.activeElement);
+  if (list.length) list[(i + (e.key === 'ArrowDown' ? 1 : -1) + list.length) % list.length].focus();
+}, true);
 $('logout').addEventListener('click', async () => { await postJson('/api/auth/logout', {}); toLogin(); });
 $('userAdd').addEventListener('click', async () => {
   const r = await postJson('/api/users', { name: $('uNewName').value.trim(), password: $('uNewPw').value, role: $('uNewRole').value });
@@ -3028,7 +3144,7 @@ function connect() {
   on('mw-conf', (d) => { const b = bucket('mw', d.agent); if (b.url && b.url !== d.url) b.spark = []; Object.assign(b, d); });
   on('db', (d) => { seen('db', d.agent, { engine: d.engine }); const b = bucket('db', d.agent); b.last = d; b.samples.push(d); if (b.samples.length > 120) b.samples.shift(); });
   on('target-gone', (t) => { D.targets.delete(`${t.kind}:${t.name}`); delete META[`${t.kind}:${t.name}`]; delete D[STORE[t.kind]][t.name]; if (isCur(t.kind, t.name)) go('home', ''); else renderSide(); });
-  on('event', (e) => { D.events.push(e); renderEvents(); if (window.watchingNotify) window.watchingNotify(e); });
+  on('event', (e) => { D.events.push(e); clearTimeout(firingSoon); firingSoon = setTimeout(loadFiring, 150); renderEvents(); if (window.watchingNotify) window.watchingNotify(e); });
 }
 
 setInterval(() => {
@@ -3038,6 +3154,7 @@ setInterval(() => {
 }, 500);
 // 상태 점과 "응답 없음" 표시는 2초마다 갱신
 setInterval(() => { renderSide(); renderHead(); renderHome(); }, 2000);
+if (!TREE_ID) { loadFiring(); setInterval(loadFiring, 5000); }
 setInterval(loadDashTop, 5000);
 setInterval(prune, 5000); // 애플리케이션이 하나도 없어도 오래된 값은 치운다
 window.addEventListener('resize', redraw);

@@ -47,7 +47,7 @@
   }
 
   const th = (k, label, cls = '', tip = '') => `<th class="${cls}" aria-sort="${sort[0] === k ? (sort[1] < 0 ? 'descending' : 'ascending') : 'none'}"${tip ? ` title="${esc(tip)}"` : ''}><button type="button" class="thb" data-psort="${k}">${label}${sort[0] === k ? (sort[1] < 0 ? ' ▼' : ' ▲') : ''}</button></th>`;
-  const bar = (v, max, text) => `<div class="mini" style="grid-template-columns:minmax(24px,1fr) 62px"><div class="track"><div class="fill" style="width:${Math.min(100, max ? (v / max) * 100 : 0)}%"></div></div><span>${text}</span></div>`;
+  const bar = (v, max, text) => `<div class="mini" style="grid-template-columns:minmax(24px,1fr) 62px"><div class="track"><div class="fill" style="width:${Math.min(100, max ? (v / max) * 100 : 0)}%${v > 0 ? ';min-width:2px' : ''}"></div></div><span>${text}</span></div>`;
 
   function detail(r) {
     const cores = data.cpuCount || 1, win = /win/i.test(data.os || ''), parent = data.rows.find((x) => x.pid === r.ppid && (!r.start || !x.start || x.start <= r.start + 1000));
@@ -134,7 +134,7 @@
       return;
     }
     const q = find.trim().toLowerCase(), list = data.rows.filter((r) => matches(r, q)), c = cols();
-    const top = group ? order(groups(list)) : order(list), max = { cpu: Math.max(1, ...top.map((r) => r.cpu)), mem: Math.max(1, ...top.map((r) => r.mem)) };
+    const top = group ? order(groups(list)) : order(list), max = { cpu: 100, mem: data.memTotal || Math.max(1, ...top.map((r) => r.mem)) }; // 막대의 끝은 서버 전체. 목록에서 가장 큰 값을 끝으로 하면 1% 도 꽉 차 보인다
     $('pvSay').innerHTML = verdict(data.rows);
     $('pvNote').textContent = data.past ? `그 1분의 평균 · 많이 쓴 ${data.rows.length}개만 남아 있습니다${data.n ? ` (그때 ${data.n}개 실행 중)` : ''}` : `${q ? `${list.length}개 찾음 · ` : ''}전체 ${data.rows.length}개 · ${fmtTime(data.t)} 기준, 10초마다 새로 읽음`;
     const head = group

@@ -109,7 +109,7 @@
           ${focus.length ? `<span class="note">지금 보는 곳: <b class="mono">${esc(f.name)}</b> (전체의 ${p1(pct(f.ms, root.ms))})</span><button class="btn" data-pfreset>전체로 돌아가기</button>` : ''}
         </div>
         <div style="overflow-x:auto">${flame(lang)}</div>
-        <div class="note" style="margin-top:8px">${FIXED ? `${fmtStamp(FIXED.from)} ~ ${fmtStamp(FIXED.to)}` : RANGE ? '위쪽 "기간"에서 고른 구간' : '최근 30분'} · ${v.n}번 뜬 것을 합쳤습니다 (마지막 ${fmtTime(v.last)}) · 전체의 ${MIN_PCT}% 가 안 되는 것은 그리지 않습니다</div>
+        <div class="note" style="margin-top:8px">${periodText()} · ${v.n}번 뜬 것을 합쳤습니다 (마지막 ${fmtTime(v.last)}) · 전체의 ${MIN_PCT}% 가 안 되는 것은 그리지 않습니다</div>
       </div>` +
       `<div class="panel" style="margin-top:10px"><h2>CPU 를 많이 쓴 함수 <span class="note">자기 시간 = 그 함수 안에서 직접 쓴 시간 · 부른 것까지 = 그 함수가 부른 함수의 시간을 더한 것</span></h2>
         <div style="overflow-x:auto"><table><thead><tr><th class="fit">#</th><th>함수</th><th class="fit">종류</th><th class="fit" style="text-align:right">자기 시간</th><th style="width:200px">비중</th><th class="fit" style="text-align:right">부른 것까지</th></tr></thead><tbody>
@@ -119,7 +119,7 @@
 
   async function load(force) {
     if (!showing('app-prof') || loading) return;
-    const to = FIXED ? FIXED.to : Date.now(), from = FIXED ? FIXED.from : to - (RANGE || 1800000);
+    const to = FIXED ? FIXED.to : Date.now(), from = FIXED ? FIXED.from : to - (RANGE || LIVE_SPAN);
     const k = `${cur.name}:${RANGE}:${FIXED ? FIXED.from + '-' + FIXED.to : ''}`;
     if (!force && k === key && Date.now() - lastAt < 30000) return;
     if (k !== key) { view = null; root = null; focus = []; render(); }

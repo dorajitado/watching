@@ -40,7 +40,7 @@
     const list = all();
     if (!q) {
       const byKey = new Map(list.filter((x) => x.k).map((x) => [x.k, x]));
-      const bad = list.filter((x) => x.k && !['ok', 'idle'].includes(health(D.targets.get(x.k)).level)).slice(0, 6);
+      const bad = list.filter((x) => x.k && !CALM.has(health(D.targets.get(x.k)).level)).slice(0, 6);
       const seen = recent.map((k) => byKey.get(k)).filter((x) => x && !bad.includes(x)).slice(0, 5);
       return [...bad.map((x) => ({ ...x, head: '지금 확인이 필요한 대상' })), ...seen.map((x) => ({ ...x, head: '최근에 본 대상' })), ...list.filter((x) => !x.k && !x.deep).map((x) => ({ ...x, head: x.sub === '할 일' ? '할 일' : '화면' }))].slice(0, 24);
     }

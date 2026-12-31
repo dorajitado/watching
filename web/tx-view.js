@@ -1,4 +1,4 @@
-// 요청 상세의 탭들: 레코드 요약 · 테이블 뷰 · 트리 뷰 · 멀티 트랜잭션 · 액티브 스택 · 메소드/SQL/HTTP Call 요약 · 트랜잭션 로그
+// 요청 상세의 탭들. 보이는 탭은 다섯 (한눈에 · 실행 순서 · 거쳐 간 서비스 · SQL · 호출 요약 · 로그 · 스택), 그 안에서 보는 방법을 바꾼다
 // "한눈에" 탭(요청 정보 · 호출 그림)은 request-view.js, "트리 뷰"는 flow-view.js 가 그린다.
 (() => {
   const ms = (v) => (v == null ? '–' : v >= 1000 ? `${(v / 1000).toFixed(2)}s` : v >= 10 ? `${Math.round(v)}ms` : v >= 0.05 ? `${Math.round(v * 10) / 10}ms` : v > 0 ? '<0.1ms' : '0ms');
@@ -166,53 +166,82 @@
   const count = (x, k) => x.steps.reduce((a, s) => a + ((k === 'mq' ? kk(s) !== s.t : kk(s) === k) ? s.n || 1 : 0), 0);
   const prods = (x) => [...new Set(x.steps.map(kk))].filter((k) => ['redis', 'mongodb', 'rabbitmq', 'kafka'].includes(k)).map((k) => KIND[k][0]);
   function tabs(x) {
-    const t = [['look', '한눈에', null], ['all', '레코드 요약', null]];
-    if (x.steps.length) t.push(['step', '테이블 뷰', x.steps.length + (x.moreSteps || 0)]);
-    if (x.steps.length || x.trace) t.push(['tree', '트리 뷰', null]);
-    if (x.trace) t.push(['multi', '멀티 트랜잭션', st.trace ? st.trace.length : null]);
-    if (!x.sampledOut) t.push(['stk', '액티브 스택', (x.stk || []).length]);
-    if (x.steps.length) t.push(['fn', '메소드 요약', st.flow ? st.flow.fns().filter((r) => !r.top).length : count(x, 'method')], ['sql', 'SQL 요약', count(x, 'sql')], ['api', 'HTTP Call 요약', count(x, 'api')], ...(prods(x).length ? [['mq', `${prods(x).join(' · ')} 요약`, count(x, 'mq')]] : []));
-    t.push(['log', '트랜잭션 로그', st.logs ? st.logs.length : null]);
+    const t = [['look', '한눈에', null, 'look']];
+    if (x.steps.length || x.trace) t.push(['tree', '트리', null, 'flow', '트리 뷰: 부른 관계대로 — API → 함수 → SQL → 외부 호출']);
+    if (x.steps.length) t.push(['step', '표', x.steps.length + (x.moreSteps || 0), 'flow', '테이블 뷰: 실행된 순서대로 한 줄씩']);
+    if (x.trace && (st.trace ? st.trace.length > 1 : last === 'multi')) t.push(['multi', '거쳐 간 서비스', st.trace ? st.trace.length : null, 'multi']);
+    if (x.steps.length) t.push(['sql', 'SQL', count(x, 'sql'), 'sum', 'SQL 요약'], ['fn', '함수', st.flow ? st.flow.fns().filter((r) => !r.top).length : count(x, 'method'), 'sum', '메소드 요약'], ['api', 'HTTP 호출', count(x, 'api'), 'sum', 'HTTP Call 요약'], ...(prods(x).length ? [['mq', prods(x).join(' · '), count(x, 'mq'), 'sum']] : []));
+    t.push(['log', '로그', st.logs ? st.logs.length : null, 'log', '트랜잭션 로그: 이 요청이 남긴 로그']);
+    if (!x.sampledOut) t.push(['stk', '스택', (x.stk || []).length, 'log', '액티브 스택: 처리하는 동안 멈춰 있던 코드 자리']);
     return t;
   }
-  const bar = (x) => tabs(x).map(([id, name, n]) => `<button type="button" role="tab" data-tab="${id}" aria-selected="${id === last}"${id === last ? '' : ' tabindex="-1"'} class="${n === 0 ? 'zero' : ''}">${name}${n == null ? '' : ` <span class="n">${cnt(n)}</span>`}</button>`).join('');
+  // 보이는 탭: [이름표, 이름, 풍선 도움말]. 탭 안의 화면이 여럿이면 탭 아래에 바꾸는 단추가 나온다
+  const MAIN = [['look', '한눈에', '요청 정보와 레코드 요약'], ['flow', '실행 순서', '트리 뷰 · 테이블 뷰'], ['multi', '거쳐 간 서비스', '멀티 트랜잭션'], ['sum', 'SQL · 호출 요약', 'SQL · 메소드 · HTTP Call 요약'], ['log', '로그 · 스택', '트랜잭션 로그 · 액티브 스택']];
+  const mainOf = (x, id) => (tabs(x).find((t) => t[0] === id) || [])[3] || 'look';
+  const seen = {}; // 탭마다 마지막으로 보던 화면
+  function bar(x) {
+    const list = tabs(x), now = mainOf(x, last);
+    return MAIN.filter(([m]) => list.some((t) => t[3] === m)).map(([m, name, tip]) => {
+      const n = m === 'multi' ? list.find((t) => t[3] === m)[2] : null, on = m === now;
+      return `<button type="button" role="tab" data-main="${m}" title="${tip}" aria-selected="${on}"${on ? '' : ' tabindex="-1"'}>${name}${n == null ? '' : ` <span class="n">${cnt(n)}</span>`}</button>`;
+    }).join('');
+  }
+  function subbar(x) {
+    const now = mainOf(x, last), list = tabs(x).filter((t) => t[3] === now);
+    return list.length < 2 ? '' : `<span class="seg" role="group" aria-label="보는 방법">${list.map(([id, name, n, , tip]) => `<button type="button" data-tab="${id}" aria-pressed="${id === last}"${tip ? ` title="${tip}"` : ''} class="${n === 0 ? 'zero' : ''}">${name}${n == null ? '' : ` <span class="n">${cnt(n)}</span>`}</button>`).join('')}</span>`;
+  }
 
   // 요청 상세의 뼈대. look · tree: 바로 그려 두는 "한눈에" · "트리 뷰" 탭의 내용
   function shell(x, look, tree = '') {
     st.x = x; st.logs = null; st.trace = null; st.flow = null; st.made = new Set(['look', 'tree']);
     if (!tabs(x).some(([id]) => id === last)) last = 'look';
-    return `<div class="txtabs" role="tablist" aria-label="요청 상세">${bar(x)}</div>` + ['look', 'all', 'step', 'tree', 'multi', 'stk', 'fn', 'sql', 'api', 'log'].map((id) => `<div class="txpane" role="tabpanel" data-pane="${id}"${id === last ? '' : ' hidden'}>${id === 'look' ? look : id === 'tree' ? tree : ''}</div>`).join('');
+    return `<div class="txtabs" role="tablist" aria-label="요청 상세">${bar(x)}</div><div class="txsub quick gtbar">${subbar(x)}</div>` + ['look', 'all', 'step', 'tree', 'multi', 'stk', 'fn', 'sql', 'api', 'mq', 'log'].map((id) => `<div class="txpane" role="tabpanel" data-pane="${id}"${id === last || (id === 'all' && last === 'look') ? '' : ' hidden'}>${id === 'look' ? look : id === 'tree' ? tree : ''}</div>`).join('');
   }
   const pane = (id) => st.box.querySelector(`[data-pane="${id}"]`);
   function show(id) {
+    if (id === 'all') id = 'look'; // 레코드 요약은 "한눈에"의 아래쪽에 있다
+    const moved = mainOf(st.x, last) !== mainOf(st.x, id);
     last = id;
+    seen[mainOf(st.x, id)] = id;
     if (!TREE_ID) memo('wTxTab', id);
-    st.box.querySelectorAll('[data-tab]').forEach((b) => { const on = b.dataset.tab === id; b.setAttribute('aria-selected', on); b.tabIndex = on ? 0 : -1; if (on) b.scrollIntoView({ block: 'nearest', inline: 'nearest' }); });
-    st.box.querySelectorAll('.txpane').forEach((p) => { p.hidden = p.dataset.pane !== id; });
-    if (!st.made.has(id)) { st.made.add(id); PANE[id](pane(id), st.x); }
+    retab();
+    st.box.querySelectorAll('.txpane').forEach((p) => { p.hidden = p.dataset.pane !== id && !(id === 'look' && p.dataset.pane === 'all'); });
+    for (const k of id === 'look' ? ['look', 'all'] : [id]) if (!st.made.has(k)) { st.made.add(k); PANE[k](pane(k), st.x); }
+    if (moved && st.slim) st.slim();
   }
-  const retab = () => { const b = st.box && st.box.querySelector('.txtabs'); if (b) b.innerHTML = bar(st.x); };
+  function retab() {
+    const b = st.box && st.box.querySelector('.txtabs');
+    if (!b) return;
+    const s = st.box.querySelector('.txsub'), at = document.activeElement, main = b.contains(at), tab = s.contains(at) && at.dataset.tab;
+    b.innerHTML = bar(st.x); s.innerHTML = subbar(st.x); s.hidden = !s.firstChild;
+    const f = main ? b.querySelector('[aria-selected="true"]') : tab ? s.querySelector(`[data-tab="${tab}"]`) : null;
+    if (f) f.focus();
+  }
+  const open1 = (m) => { const l = tabs(st.x).filter((t) => t[3] === m).map((t) => t[0]); show(l.includes(seen[m]) ? seen[m] : l[0]); };
   function wire(box, x, flow) {
     st.box = box; st.flow = flow;
     retab();
     const b = box.querySelector('.txtabs'), high = () => box.style.setProperty('--tabh', `${b.offsetHeight - 13}px`); // 트리의 버튼 줄이 탭 바로 아래에 붙게 한다
     high(); new ResizeObserver(high).observe(b);
-    b.addEventListener('click', (e) => { const t = e.target.closest('[data-tab]'); if (t) show(t.dataset.tab); });
+    b.addEventListener('click', (e) => { const t = e.target.closest('[data-main]'); if (t) open1(t.dataset.main); });
+    box.querySelector('.txsub').addEventListener('click', (e) => { const t = e.target.closest('[data-tab]'); if (t) show(t.dataset.tab); });
     b.addEventListener('keydown', (e) => {
       if (e.key !== 'ArrowRight' && e.key !== 'ArrowLeft') return;
-      const l = [...b.querySelectorAll('[data-tab]')], i = l.indexOf(document.activeElement), n = l[(i + (e.key === 'ArrowRight' ? 1 : -1) + l.length) % l.length];
+      const l = [...b.querySelectorAll('[data-main]')], i = l.indexOf(document.activeElement), n = l[(i + (e.key === 'ArrowRight' ? 1 : -1) + l.length) % l.length];
       if (i < 0 || !n) return;
-      show(n.dataset.tab); n.focus();
+      open1(n.dataset.main);
     });
     const head = box.querySelector('.txhead'), slim = box.querySelector('[data-slim]');
     if (slim) {
+      // "한눈에"가 아닌 탭에서는 요약을 한 줄로 접어, 고른 내용이 바로 보이게 한다 (단추로 다시 펼 수 있다)
       const set = (on) => { head.classList.toggle('slim', on); slim.setAttribute('aria-expanded', !on); slim.textContent = on ? '요약 펼치기' : '요약 접기'; };
-      set(memo('wTxSlim') === '1');
-      slim.addEventListener('click', () => { const on = !head.classList.contains('slim'); memo('wTxSlim', on ? '1' : '0'); set(on); });
+      st.slim = () => set(mainOf(x, last) !== 'look' || memo('wTxSlim') === '1');
+      st.slim();
+      slim.addEventListener('click', () => { const on = !head.classList.contains('slim'); if (mainOf(x, last) === 'look') memo('wTxSlim', on ? '1' : '0'); set(on); });
     }
     box.onclick = (e) => { const s = e.target.closest('[data-stat]'); if (s) window.statsFor(s.dataset.app || x.agent, s.dataset.stat, s.dataset.q); };
     box.querySelectorAll('[data-totab]').forEach((t) => t.addEventListener('click', () => show(t.dataset.totab)));
-    if (last !== 'look') show(last);
+    show(last);
     loadLogs(x);
   }
   const empty = (title, why) => `<div class="empty">${title}${why ? `<br><span class="note">${why}</span>` : ''}</div>`;
@@ -407,7 +436,7 @@
       el.querySelectorAll('[data-show]').forEach((b) => { b.hidden = b.dataset.show !== cut.view; });
       el.querySelectorAll('[data-on]').forEach((b) => { b.hidden = !b.dataset.on.split(' ').includes(cut.view); });
       el.querySelectorAll('[data-cut]').forEach((b) => b.setAttribute('aria-pressed', cut[b.dataset.cut]));
-      if (cut.view === 'map' && !eye) { eye = window.requestView.mount(el.querySelector('.tmhost'), rows, x.id, color, loadTx); if (!cut.leaf) eye.leaf(false); }
+      if (cut.view === 'map' && !eye) { eye = window.requestView.mount(el.querySelector('.tmhost'), rows, x.id, color, loadTx); cut.z = 1; /* 앞 요청의 배율을 이어 쓰지 않는다 */ if (!cut.leaf) eye.leaf(false); }
       if (cut.view === 'tree') chart();
       if (cut.view === 'table') table();
     };
@@ -546,7 +575,7 @@
         ['애플리케이션', mono(x.agent || '')], host && ['서버 이름', mono(host) + stat('inst', x.inst)], pid && ['프로세스 번호 (PID)', mono(pid)], x.th && ['스레드', mono(x.th)], x.rel && ['배포 버전', mono(x.rel)],
       ]],
     ];
-    el.innerHTML = `<div class="quick gtbar"><span class="note">이 요청에 대해 가진 값을 모두 적었습니다</span><span class="fright"><button class="chip" type="button" data-ctxt>모두 복사</button><button class="chip" type="button" data-json title="구간 · 스택까지 담긴 원본 자료입니다">JSON 받기</button></span></div>` +
+    el.innerHTML = `<div class="quick gtbar" style="margin-top:14px"><b>모든 값</b><span class="note" title="레코드 요약">이 요청에 대해 가진 값을 모두 적었습니다</span><span class="fright"><button class="chip" type="button" data-ctxt>모두 복사</button><button class="chip" type="button" data-json title="구간 · 스택까지 담긴 원본 자료입니다">JSON 받기</button></span></div>` +
       `<div class="allg">${T.map(([t, r]) => `<section><h2 class="rh">${t}</h2><dl class="rq">${r.filter(Boolean).map(([k, v]) => `<dt>${k}</dt><dd>${v}</dd>`).join('')}</dl></section>`).join('')}</div>`;
     el.onclick = (e) => { const b = e.target.closest('button'); if (!b) return; if (b.dataset.go) loadTx(b.dataset.go); else if (b.dataset.ctxt !== undefined) copy(b, [...el.querySelectorAll('section')].map((v) => `[${v.querySelector('h2').textContent}]\n` + [...v.querySelectorAll('dt')].map((d) => { const dd = d.nextElementSibling.cloneNode(true); dd.querySelectorAll('button').forEach((n) => n.remove()); return `${d.textContent}: ${dd.textContent.trim()}`; }).join('\n')).join('\n\n')); else if (b.dataset.json !== undefined) save(fileOf(x, 'json'), JSON.stringify(x, null, 2), 'application/json'); };
   }
@@ -556,6 +585,7 @@
   function gotTrace(x, rows) {
     if (st.x !== x) return;
     st.trace = rows;
+    if (last === 'multi' && rows.length < 2) show('look');
     retab();
     for (const id of ['multi', 'api', 'log']) if (st.made.has(id) || id === last) { st.made.delete(id); if (id === last) show(id); }
   }
@@ -569,5 +599,5 @@
     if (last === 'fn') show('fn');
   }
 
-  window.txView = { joined, shell, wire, show, facts, gotTrace, timeline, group, fill, chain, mine, stackHtml, stateOf, txt, sqlFile, ms };
+  window.txView = { joined, shell, tabs, wire, show, facts, gotTrace, timeline, group, fill, chain, mine, stackHtml, stateOf, txt, sqlFile, ms };
 })();

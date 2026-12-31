@@ -323,7 +323,7 @@
     if (S.found) {
       const a = S.kind === 'app' ? D.apps[S.found] : null, quiet = a && !a.tx.length;
       const db = S.kind === 'db' ? health(D.targets.get(`db:${S.found}`)) : null;
-      if (db && db.level === 'critical') return set(`<div class="no"><b>✕ 프로그램은 연결됐지만 DB 에 접속하지 못했습니다</b><div>${esc(downText('db', S.found) || db.reasons.join(' · '))}</div></div>`);
+      if (db && ((D.dbs[S.found] || {}).last || {}).down) return set(`<div class="no"><b>✕ 프로그램은 연결됐지만 DB 에 접속하지 못했습니다</b><div>${esc(downText('db', S.found) || db.reasons.join(' · '))}</div></div>`);
       return set(`<div class="yes"><b>✓ 연결됐습니다 — ${esc(S.found)}</b><div>${quiet ? '아직 들어온 요청이 없습니다. 애플리케이션을 한 번 열어 보면 요청이 나타납니다.' : '데이터가 들어오고 있습니다.'}</div><button class="btn primary" type="button" data-see>${esc(S.found)} 보러 가기</button></div>`);
     }
     if (S.rejected) return set(`<div class="no"><b>✕ 방금 ${esc(S.rejected.from)} 에서 온 데이터를 거부했습니다</b><div>${S.rejected.key ? '프로젝트 키가 맞지 않습니다.' : '프로젝트 키가 없습니다.'} 명령을 이 화면에서 다시 복사해 실행하세요.</div></div>`);

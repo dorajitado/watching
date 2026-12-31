@@ -88,10 +88,14 @@ test('SQL 받기: 값을 채운 것과 ? 로 둔 것을 따로 받을 수 있고
   assert.doesNotMatch(bare, /Brien/);
 });
 
-test('탭: 와탭과 같은 이름으로 네 가지 보기가 앞에 오고, 거치지 않은 요청에는 멀티 트랜잭션이 없다', () => {
-  const names = (x) => [...V.shell(x, '', '').matchAll(/data-tab="(\w+)"[^>]*>([^<]+)/g)].map((m) => m[2].trim());
+test('탭: 보이는 탭은 다섯 이하이고, 나머지 보기는 탭 안의 단추로 모두 남는다. 거치지 않은 요청에는 "거쳐 간 서비스"가 없다', () => {
+  const main = (x) => [...V.shell(x, '', '').matchAll(/data-main="\w+"[^>]*>([^<]+)/g)].map((m) => m[1].trim());
+  const subs = (x) => { const o = {}; for (const [, name, , m] of V.tabs(x)) (o[m] = o[m] || []).push(name); return o; };
   const steps = [step('method', 'a', 0, 9), step('sql', 'q', 1, 2, { p: 0 })];
-  assert.deepEqual(names(tx({ steps, trace: 't'.repeat(32) })), ['한눈에', '레코드 요약', '테이블 뷰', '트리 뷰', '멀티 트랜잭션', '액티브 스택', '메소드 요약', 'SQL 요약', 'HTTP Call 요약', '트랜잭션 로그']);
-  assert.ok(!names(tx({ steps })).includes('멀티 트랜잭션'));
-  assert.deepEqual(names(tx({ sampledOut: true })), ['한눈에', '레코드 요약', '트랜잭션 로그']);
+  const all = tx({ steps, trace: 't'.repeat(32) });
+  assert.deepEqual(main(all), ['한눈에', '실행 순서', 'SQL · 호출 요약', '로그 · 스택'], '몇 곳을 거쳤는지 알기 전에는 "거쳐 간 서비스"를 보이지 않는다');
+  assert.deepEqual(plain(subs(all)), { look: ['한눈에'], flow: ['트리', '표'], sum: ['SQL', '함수', 'HTTP 호출'], log: ['로그', '스택'] });
+  assert.ok(!main(tx({ steps })).includes('거쳐 간 서비스'));
+  assert.deepEqual(main(tx({ sampledOut: true })), ['한눈에', '로그 · 스택']);
+  assert.deepEqual(plain(subs(tx({ sampledOut: true }))), { look: ['한눈에'], log: ['로그'] });
 });

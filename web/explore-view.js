@@ -49,7 +49,7 @@
   const idOf = (s) => `${s.kind}:${s.name}:${s.metric}`;
   const label = (s) => `${s.name} · ${def(s)[0]}`;
   const num = (v, u) => (v == null || !isFinite(v) ? '–' : u === 'ms' ? fmtMs(v) : `${Math.abs(v) >= 100 ? v.toFixed(0) : Math.abs(v) >= 10 ? v.toFixed(1) : v.toFixed(2)}${u === '%' ? '%' : ' ' + u}`);
-  const period = () => { const to = FIXED ? FIXED.to : Date.now(); return { from: FIXED ? FIXED.from : to - (RANGE || 1800000), to }; };
+  const period = () => { const to = FIXED ? FIXED.to : Date.now(); return { from: FIXED ? FIXED.from : to - (RANGE || LIVE_SPAN), to }; };
   let span = period(), data = new Map(), groups = [], draws = [], loadedKey = '', hover = null;
 
   const stats = (pts) => {
@@ -134,7 +134,7 @@
           <span style="flex:1"></span>
           ${list.length ? '<button class="btn" data-ex="csv" title="지금 보이는 수치를 표 파일로 받습니다">CSV 로 받기</button><button class="btn" data-ex="clear">모두 빼기</button>' : ''}
         </div>
-        <div class="note" style="margin-top:8px">${FIXED ? fmtSpan(p.from, p.to) : RANGE ? '위쪽 "기간"에서 고른 구간' : '최근 30분'} · 기간을 바꾸려면 위쪽 "기간"을 누르세요</div>
+        <div class="note" style="margin-top:8px">${periodText()} · 기간을 바꾸려면 위쪽 "기간"을 누르세요</div>
       </div>` +
       (list.length
         ? groups.map((grp, gi) => `<div class="panel" style="margin-top:10px"><h2>${grp.items.length === 1 ? esc(label(grp.items[0])) : `${grp.items.length}개 지표`} <span class="note">단위 ${esc(grp.unit)}</span></h2>
