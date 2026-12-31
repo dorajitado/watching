@@ -187,7 +187,7 @@ module.exports = function createAdminRoutes(S) {
       if (url.pathname === '/api/webhook-test') {
         const target = String(body.url || '').trim();
         if (!/^https?:\/\//i.test(target)) return sendJson(res, 400, { error: 'http:// 또는 https:// 로 시작하는 주소를 넣으세요' });
-        return sendJson(res, 200, await sendWebhook(target, '[Watching · 시험] 알림 전송 시험입니다.'));
+        return sendJson(res, 200, await sendWebhook(target, '[Watching · 시험] 알림 전송 시험입니다.', { level: 'ok', test: true, title: '알림 전송 시험입니다', detail: '이 채널로 알림이 옵니다.', t: Date.now(), link: DASH_URL + '/#/alerts' }));
       }
       if (url.pathname === '/api/urls' && req.method === 'POST') {
         const name = String(body.name || '').trim().slice(0, 40);
