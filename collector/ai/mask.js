@@ -25,8 +25,12 @@ function maskText(v) {
 }
 
 // SQL 에 바로 적힌 값: 'kim' · 991 → ?
-const sqlShape = (s) => String(s == null ? '' : s)
-  .replace(/'(?:[^']|'')*(?:'|$)/g, '?')
+// 글자를 적는 법이 DB 마다 다르다: Oracle 의 q'[it's]', PostgreSQL 의 $$..$$, MySQL 의 'it\'s'. 앞에서부터 차례로 읽어야 짝이 어긋나지 않는다.
+const TEXT = /\bN?Q'(?:\[[\s\S]*?(?:\]'|$)|\{[\s\S]*?(?:\}'|$)|\([\s\S]*?(?:\)'|$)|<[\s\S]*?(?:>'|$)|([^\s[{(<])[\s\S]*?(?:\1'|$))|(\$(?:[A-Za-z_]\w*)?\$)[\s\S]*?(?:\2|$)|(?:\bN)?'(?:[^']|'')*(?:'|$)/gi;
+// 따옴표 앞의 \ 는 MySQL 에서는 글자이고 Oracle · SQL Server 에서는 글자의 끝일 수 있다. 어느 쪽인지 모르므로 첫 글자 값부터 뒤를 모두 뺀다
+const cutEscape = (s) => (/\\['"]/.test(s) ? `${s.slice(0, s.search(/['"]|\$\w*\$/))}? …` : s);
+const sqlShape = (s) => cutEscape(String(s == null ? '' : s))
+  .replace(TEXT, '?')
   .replace(/([=<>(,]\s*)"[^"]*(?:"|$)/g, '$1?')
   .replace(/(?<![\w$?.])-?\d+(?:\.\d+)?\b/g, '?');
 

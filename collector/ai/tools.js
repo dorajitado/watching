@@ -21,7 +21,7 @@ const DEFS = [
   tool('find_requests', '조건에 맞는 요청을 찾는다. 결과의 요청 번호를 request_detail 에 넣으면 단계별 시간을 볼 수 있다.', { ...APP, ...RANGE, service: str('기능 이름. app_stats 에 나온 그대로'), min_ms: { type: 'number', description: '이 시간(밀리초)보다 오래 걸린 것만' }, only_error: { type: 'boolean', description: '실패한 것만' }, status: str('응답 코드. 500 또는 5xx'), text: str('주소 · 기능 · 에러에서 찾을 말'), sort: str('slow 느린 순, recent 최근 순', { enum: ['slow', 'recent'] }) }, ['name']),
   tool('request_detail', '요청 하나가 어느 단계(함수 · SQL · 외부 호출)에서 시간을 썼는지와 그 요청이 남긴 로그.', { id: str('요청 번호. find_requests 에 나온 것') }, ['id']),
   tool('logs', '로그의 줄을 찾는다. 최근 것부터 준다. query 는 띄어 쓴 낱말이 모두 든 줄을 찾고, 낱말 앞에 - 를 붙이면 그 말이 없는 줄, status>=500 처럼 항목으로도 찾는다.', { kind: str('대상 종류', { enum: ['app', 'server', 'mw'] }), name: str('대상 이름'), ...RANGE, query: str('찾을 말'), level: str('warn 은 경고와 에러', { enum: ['error', 'warn'] }) }, ['kind', 'name']),
-  tool('database', '데이터베이스의 상태: 접속 수, 락 대기, 느린 쿼리 순위, 기다린 이유, 그 기간에서 가장 심했던 때의 세션(누가 누구를 막았는지).', { name: str('데이터베이스 이름'), ...RANGE, at: str('이 시각의 세션을 본다. 비우면 가장 심했던 때') }, ['name']),
+  tool('database', '데이터베이스의 상태: 접속 수, 락 대기, 느린 쿼리 순위, 기다린 이유, 거의 찬 저장 공간, 그 기간에서 가장 심했던 때의 세션(누가 누구를 막았는지).', { name: str('데이터베이스 이름'), ...RANGE, at: str('이 시각의 세션을 본다. 비우면 가장 심했던 때') }, ['name']),
   tool('server_processes', '서버에서 CPU 와 메모리를 많이 쓴 프로그램.', { name: str('서버 이름'), at: str('이 시각의 것. 비우면 지금') }, ['name']),
   tool('releases', '애플리케이션의 배포 기록과, 마지막 배포 앞뒤의 속도 · 에러 비교, 배포 무렵에만 남은 로그.', { ...APP }, ['name']),
   tool('runtime', '애플리케이션 프로세스의 상태: 메모리, GC, 이벤트 루프 지연, 스레드, DB 커넥션 풀이 가득 찼는지.', { ...APP, ...RANGE }, ['name']),
@@ -56,6 +56,9 @@ const UNIT = {
   url: { ms: '응답시간(ms)', mx: '가장 긴 응답(ms)', up: '성공률(%)' },
   net: { inBps: '받은 양(bps)', outBps: '보낸 양(bps)', up: '켜진 포트', down: '응답 없음', errs: '포트 에러' },
 };
+// 그 DB 에만 있는 지표 (Oracle · SQL Server). 화면의 이름은 web/views/db/db-engines.js 에 있다. 여기에 없는 것은 받은 이름 그대로 준다
+const DB_MORE = { execs: '초당 SQL 실행', hardParse: '초당 하드 파싱', redo: '리두 발생량(바이트/초)', readBytes: '디스크 읽기(바이트/초)', sga: 'SGA 메모리(바이트)', pga: 'PGA 메모리(바이트)', ple: '페이지가 메모리에 머무는 시간(초)', compiles: '초당 컴파일', reads: '초당 페이지 읽기', writes: '초당 페이지 쓰기', log: '로그 쓰기(바이트/초)', mem: '쓰는 메모리(바이트)', grants: '메모리를 기다리는 쿼리' };
+const dbUnits = (rows) => ({ ...UNIT.db, ...Object.fromEntries(Object.keys(rows[0] || {}).filter((k) => k.startsWith('x_')).map((k) => [k, DB_MORE[k.slice(2)] || k.slice(2)])) });
 // 시간순 값을 요약하고 24칸으로 줄인다. 잠깐 튄 값이 사라지지 않게 가장 큰 값과 시각은 줄이기 전의 것으로 적는다
 function series(rows, names, at) {
   const keys = Object.keys(names).filter((k) => rows.some((r) => Number.isFinite(Number(r[k])) && r[k] != null));
@@ -144,7 +147,7 @@ async function run(name, a, ctx) {
     const kind = text('kind', 20); if (!def.parameters.properties.kind.enum.includes(kind)) throw new Miss('지표를 볼 수 없는 종류입니다');
     const n = target(kind, text('name'));
     const ref = see(kind, n, 'dash', '추이'), say = `${n} 지표`;
-    if (kind === 'db') return give(say, ref, { 기간, ...series((await get(`/api/db/${enc(n)}?${span}`)).rows, UNIT.db, at) });
+    if (kind === 'db') { const { rows } = await get(`/api/db/${enc(n)}?${span}`); return give(say, ref, { 기간, ...series(rows, dbUnits(rows), at) }); }
     if (kind === 'net') { const v = await get(`/api/net/${enc(n)}?${span}`); return give(say, ref, { 기간, ...series(v.rows, UNIT.net, at), 장비: series(v.health, { cpu: 'CPU(%)', mem: '메모리(%)', temp: '온도' }, at).요약 }); }
     if (kind === 'job') { const v = await get(`/api/job/${enc(n)}?${span}`); return give(say, ref, { 기간, 상태: v.state, 실행_기록: v.history.slice(0, 40).map((h) => drop({ 시각: at(h.t), 걸린_ms: h.ms, 결과: h.ok ? '성공' : '실패', 종료_코드: h.code, 메모: clip(h.note, 200) })) }); }
     if (kind === 'mw') {
@@ -197,9 +200,12 @@ async function run(name, a, ctx) {
   if (name === 'database') {
     const n = target('db', text('name')), t = when('at'), d = await get(`/api/db/${enc(n)}?${span}`), s = await get(`/api/db/${enc(n)}/snap?${t ? `at=${t}` : span}`);
     const rank = (x) => (s.sessions.some((y) => (y.blockedBy || []).includes(x.id)) ? 0 : (x.blockedBy || []).length ? 1 : 2);
-    const m = (d.last && d.last.m) || {};
+    const m = (d.last && d.last.m) || {}, blind = !!d.last && !d.last.down && !d.last.sessions.length && d.last.limits.includes('process');
+    const full = ((d.stats && d.stats.spaces) || []).filter((x) => x.max > 0 && x.used / x.max >= 0.8).sort((x, y) => y.used / y.max - x.used / x.max);
     return give(`${n} 데이터베이스`, see('db', n, 'sessions', '세션 · 락', { at: s.t || undefined }), {
-      기간, 제품: d.info && `${d.info.engine} ${d.info.version}`, 지금: drop({ 접속: m.conn, 접속_한도: m.maxConn, 초당_쿼리: r2(m.qps), 캐시_적중률: r2(m.hit) }), 기간_요약: series(d.rows, UNIT.db, at).요약,
+      기간, 제품: d.info && `${d.info.engine} ${d.info.version}`, 지금: drop({ 접속: m.conn, 접속_한도: m.maxConn, 초당_쿼리: r2(m.qps), 캐시_적중률: r2(m.hit) }), 기간_요약: series(d.rows, dbUnits(d.rows), at).요약,
+      권한_부족: blind ? '모니터링 계정의 권한이 모자라 다른 세션과 락을 볼 수 없습니다. 세션과 락이 0 으로 보여도 없다는 뜻이 아닙니다' : '',
+      거의_찬_저장_공간: full.slice(0, 8).map((x) => ({ 이름: x.name, 종류: { data: '데이터', log: '로그', temp: '임시', undo: 'UNDO' }[x.kind], 사용률: r2((x.used / x.max) * 100) })),
       느린_쿼리: d.slow.slice(0, 8).map((q) => drop({ SQL: clip(sqlShape(q.shape || q.sample), 500), 횟수: q.n, 평균_ms: r2(q.avg), 최대_ms: r2(q.max), 락을_기다린_횟수: q.locked })),
       최근_10분에_기다린_이유: d.waits.list.slice(0, 8).map((w) => ({ 이유: w.wait, 평균_세션_수: r2(w.n / (d.waits.ticks || 1)) })),
       설정_변경: d.paramLog.filter((p) => p.t >= to - 7 * 86400000 && p.t <= to).slice(0, 10).map((p) => ({ 시각: at(p.t), 이름: p.param, 전: clip(p.old, 80), 후: clip(p.new, 80) })),
