@@ -9,7 +9,7 @@
   const mb = (v) => (v == null ? '–' : (v / MB >= 1024 ? (v / MB / 1024).toFixed(2) + ' GB' : Math.round(v / MB) + ' MB'));
   const isJava = () => !!(R && ((R.info && R.info.lang === 'java') || (R.last && R.last.rt && R.last.rt.lang === 'java')));
   const isPy = () => !!(R && ((R.info && R.info.lang === 'python') || (R.last && R.last.rt && R.last.rt.lang === 'python')));
-  const own = () => (R ? { from: R.from, to: R.to, past: R.past } : { from: Date.now() - 600000, to: Date.now(), past: false });
+  const own = () => (R ? { from: R.from, to: R.to, past: R.past } : { from: Date.now() - LIVE_SPAN, to: Date.now(), past: false });
   const series = (f) => () => (R && R.name === cur.name ? R.rows.map((r) => ({ t: r.t, v: f(r) })) : []);
   const n1 = (v) => String(Math.round(v));
 
@@ -22,7 +22,7 @@
     if (!showing('app-runtime')) return;
     const name = cur.name, same = still(() => cur.page);
     const to = FIXED ? FIXED.to : Date.now();
-    const from = FIXED ? FIXED.from : to - (RANGE || 600000);
+    const from = FIXED ? FIXED.from : to - (RANGE || LIVE_SPAN);
     const res = await fetch(`/api/app/${encodeURIComponent(name)}/runtime?from=${from}&to=${to}&inst=${encodeURIComponent(INST)}`).catch(() => null);
     const d = res && res.ok ? await res.json() : null;
     if (!d || !same() || d.inst !== INST) return;

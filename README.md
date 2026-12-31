@@ -20,7 +20,7 @@ node start.js
 - [설치 및 서버 모니터링 안내 (PDF)](docs/watching-guide.pdf)
 - 대상별 붙이는 방법: 대시보드의 "＋ 대상 추가"
 - 웹서버 · 메시지 큐 · 캐시 · 컨테이너(미들웨어)와 템플릿 만드는 법: [안내](docs/watching-guide.pdf)의 8장
-- 만든 기능과 남은 기능: 대시보드의 "개발 항목"
+- 만든 기능과 남은 기능: 대시보드 주소 뒤에 `#/roadmap` 을 붙여 엽니다 (개발용 목록이라 메뉴에는 없습니다)
 - OpenTelemetry 에이전트: `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT=<수집 서버>/v1/traces`, `OTEL_EXPORTER_OTLP_PROTOCOL=http/json`, `OTEL_EXPORTER_OTLP_HEADERS=x-watching-key=<프로젝트 키>`
 
 ## 폴더
@@ -67,7 +67,8 @@ npm run test:quick  # 서버를 띄우지 않는 단위 테스트만 (1초)
 | `mw-templates.test.js` | 지표 글자 읽기와 계산, 기본 템플릿 전부를 제품별 가짜 페이지로 |
 | `alert-calm.test.js` | 기준 근처에서 오르내리는 값이 알림을 되풀이하지 않는지, 울리는 중에 지운 조건과 감시 |
 | `mw-alerts.test.js` | 미들웨어 알림: 지속 시간, 사라진 것, 줄어든 것 (시계를 흉내 냄) |
-| `tx-view.test.js`, `flow-view.test.js`, `request-view.test.js` | 요청 상세 화면: 테이블 · 트리 · 멀티 트랜잭션 · SQL 에 값 채우기 |
+| `tx-view.test.js`, `flow-view.test.js`, `request-view.test.js` | 요청 상세 화면: 표 · 트리 · 거쳐 간 서비스 · 탭 묶음 · SQL 에 값 채우기 |
+| `alert-state-view.test.js` | 화면의 상태 판정: 켜진 알림이 있으면 정상으로 보이지 않는다 · 요청 상세의 탭은 다섯 이하 |
 | `mq.test.js`, `python-messaging.test.js`, `java-messaging.test.js` | Redis · MongoDB · RabbitMQ · Kafka · Celery 추적. 아래 준비를 한 경우만 |
 | `procs.test.js`, `env-mask.test.js` | 프로세스 하나하나의 정보와 지난 시각 / 명령 · 환경 변수의 비밀 가리기 |
 | `incidents.test.js`, `logs.test.js`, `restore.test.js` | 언제 났고 언제 풀렸나 / 로그 항목으로 찾기 / 백업으로 되살리기 |
@@ -136,14 +137,13 @@ OkHttp · Apache HttpClient · Tomcat · Flask · FastAPI 로 확인하는 테�
 
 | 탭 | 내용 |
 |---|---|
-| 한눈에 | 어디서 시간을 썼나, 가장 오래 걸린 곳, 실패한 까닭 |
-| 레코드 요약 | 이 요청에 대해 가진 값을 모두 (트랜잭션 · 스텝 · 자원 · 클라이언트 · 에이전트) |
-| 테이블 뷰 | 실행된 순서대로 한 줄씩: 시작 · 갭 · 경과 · CPU, SQL 전체와 넣은 값 |
-| 트리 뷰 | 부른 관계대로: API → 함수 → SQL → 외부 호출 → 그 서비스의 함수 |
-| 멀티 트랜잭션 | 거친 서비스를 차트 · 테이블 · 트리로. 메시지 큐로 보낸 일도 받은 쪽까지 이어짐 |
-| 액티브 스택 | 처리하는 동안 멈춰 있던 코드 자리 |
-| 메소드 · SQL · HTTP Call 요약 | 같은 것끼리 합친 횟수와 시간 |
-| 트랜잭션 로그 | 이 요청이 남긴 로그 |
+| 한눈에 | 어디서 시간을 썼나, 가장 오래 걸린 곳, 실패한 까닭. 아래쪽에 이 요청에 대해 가진 값 모두(레코드 요약) |
+| 실행 순서 | **트리**: 부른 관계대로 (API → 함수 → SQL → 외부 호출 → 그 서비스의 함수) / **표**: 실행된 순서대로 한 줄씩 (시작 · 갭 · 경과 · CPU, SQL 전체와 넣은 값) |
+| 거쳐 간 서비스 | 멀티 트랜잭션. 요청이 둘 이상 이어졌을 때만 나오며 차트 · 테이블 · 트리로 봅니다. 메시지 큐로 보낸 일도 받은 쪽까지 이어짐 |
+| SQL · 호출 요약 | SQL · 함수 · HTTP 호출을 같은 것끼리 합친 횟수와 시간 |
+| 로그 · 스택 | 이 요청이 남긴 로그 / 처리하는 동안 멈춰 있던 코드 자리(액티브 스택) |
+
+"한눈에"가 아닌 탭에서는 위쪽 요약이 한 줄로 접힙니다.
 
 ### SQL · 스택 · 캐시와 메시지 큐 · 진단
 

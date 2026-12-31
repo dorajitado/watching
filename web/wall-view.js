@@ -1,7 +1,7 @@
 // 상황판(#/wall): 벽 모니터 · TV 에 띄워 두는 화면. 스크롤 없이 모든 대상을 한 화면에 넣고, 문제가 있는 것을 앞에 크게 색으로 보여 준다.
 // 그리고 맨 위의 "화면" 단추: 밝기 · 글자 크기 · 상황판 · 전체 화면.
 (() => {
-  const RANK = { off: 0, critical: 0, serious: 1, warning: 2, ok: 3, idle: 4 };
+  const RANK = { off: 0, critical: 0, serious: 1, warning: 2, unknown: 3, ok: 3, idle: 4 };
   const box = $('wallBox'), on = () => showing('wall');
   let lock = null, moved = 0;
 
@@ -28,14 +28,14 @@
     const all = [...D.targets.values()].filter((t) => (!window.PROJECT || (t.project || 'default') === window.PROJECT) && (!GROUP || metaOf(t).group === GROUP));
     const hs = all.map((t) => [t, health(t)]).sort((a, b) => RANK[a[1].level] - RANK[b[1].level] || KIND_ORDER.indexOf(a[0].kind) - KIND_ORDER.indexOf(b[0].kind) || nameOf(a[0]).localeCompare(nameOf(b[0])));
     const count = (...l) => hs.filter(([, h]) => l.includes(h.level)).length;
-    const crit = count('off', 'critical'), warn = count('serious', 'warning'), ok = count('ok'), idle = count('idle');
-    const say = !all.length ? ['idle', '지켜보는 대상이 없습니다'] : crit ? ['critical', `심각 ${crit}${warn ? ` · 주의 ${warn}` : ''}`] : warn ? ['warning', `주의 ${warn}`] : ['ok', '모두 정상'];
+    const own = FIRING.list.filter((f) => !f.target).length, crit = count('off', 'critical'), ser = count('serious'), warn = count('warning'), ok = count('ok'), idle = count('idle');
+    const say = !all.length ? ['idle', '지켜보는 대상이 없습니다'] : crit || ser || warn ? [crit ? 'critical' : ser ? 'serious' : 'warning', [crit && `심각 ${crit}`, ser && `경고 ${ser}`, warn && `주의 ${warn}`].filter(Boolean).join(' · ')] : !firingKnown() ? ['idle', '알림 상태를 확인하지 못함'] : own ? [worstOf(FIRING.list.map((f) => f.level)), `수집 서버 알림 ${own}`] : ['ok', '모두 정상'];
     const last = D.events.filter((e) => !GROUP || (e.target && metaOf(e.target).group === GROUP)).slice(-3).reverse();
     const time = new Date(now).toLocaleTimeString('ko-KR', { hour: '2-digit', minute: '2-digit', hour12: false }), day = new Date(now).toLocaleDateString('ko-KR', { month: 'long', day: 'numeric', weekday: 'short' });
     if (!box.firstElementChild) box.innerHTML = '<div class="wtop"><div id="wSay"></div><div id="wCnt"></div><div class="wbtn"><button class="btn" type="button" data-wall="full">전체 화면</button><button class="btn" type="button" data-wall="close">상황판 닫기</button></div><div id="wClock"></div></div><div id="wCut" role="alert" hidden></div><div id="wGrid"></div><div id="wLast"></div>';
     $('wSay').className = 'w-' + say[0];
     $('wSay').textContent = say[1];
-    $('wCnt').textContent = `${GROUP ? GROUP + ' · ' : ''}전체 ${all.length} · 정상 ${ok}${idle ? ` · 대기 ${idle}` : ''}`;
+    $('wCnt').textContent = `${GROUP ? GROUP + ' · ' : ''}전체 ${all.length} · 정상 ${ok}${idle ? ` · 대기 ${idle}` : ''}${own ? ` · 수집 서버 알림 ${own}` : ''}`;
     $('wClock').innerHTML = `<b>${time}</b><span>${day}</span>`;
     // 값이 멈춘 화면을 정상으로 믿는 것이 상황판에서 가장 위험하다: 끊기면 크게 알린다
     $('wCut').hidden = live;
@@ -119,7 +119,7 @@
   });
 
   // ---------- "화면" 단추 ----------
-  const pop = $('lookPop'), btn = $('lookBtn');
+  const pop = $('lookPop'), btn = $('meName'); // "화면 설정"은 계정 메뉴 안에 있고, 열리는 자리는 계정 단추 아래다
   const seg = (name, now, list) => `<div class="seg" role="group">${list.map(([v, l]) => `<button type="button" data-${name}="${v}" aria-pressed="${String(v) === String(now)}">${l}</button>`).join('')}</div>`;
   function drawPop() {
     const l = window.look.get();
@@ -128,14 +128,13 @@
   }
   function show(v) {
     pop.hidden = !v;
-    btn.setAttribute('aria-expanded', v);
     if (!v) return;
     drawPop();
     const r = btn.getBoundingClientRect(), z = window.look.zoom;
     pop.style.top = r.bottom / z + 8 + 'px';
     pop.style.left = Math.max(8, Math.min(r.left / z, innerWidth / z - pop.offsetWidth - 8)) + 'px';
   }
-  btn.addEventListener('click', () => show(pop.hidden));
+  $('lookBtn').addEventListener('click', () => show(true));
   pop.addEventListener('click', (e) => {
     const b = e.target.closest('button');
     if (!b) return;
