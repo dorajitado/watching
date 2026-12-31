@@ -5,11 +5,13 @@
 // 프로젝트 키 · 비밀번호는 여기에 들어오지 않는다: 빈칸 표시로 명령을 만들고, 키가 든 명령은 화면에서 복사하게 한다.
 const fs = require('node:fs'), path = require('node:path');
 const AddGuide = require('../../web/views/admin/add-guide.js');
-const { MENUS, MORE_SAY, MENU_HINT, ADMIN_MENU, PAGE_DESC, PAGES, ALSO, ADMIN_ALSO } = require('../../web/menu.js');
+const { AGENT_UPDATE, ADMIN_SAY, MENUS, MORE_SAY, MENU_HINT, ADMIN_MENU, PAGE_DESC, PAGES, ALSO, ADMIN_ALSO } = require('../../web/menu.js');
 
 const { KINDS, DB, SAMPLES, MW_WORDS, JOB_HOW, JOB_NOTE, jobCode } = AddGuide;
 const ROOT = path.join(__dirname, '..', '..');
 const KEY = '<프로젝트 키>', PW = '<비밀번호>', ADDR = '<수집 서버 주소>';
+// 답에 그대로 옮겨 적어도 말이 되게, 표시가 아니라 문장으로 적는다
+const COPY = '이 명령은 "대상 추가" 화면에서 복사합니다.', HIDDEN = '이 명령은 관리자에게만 보입니다.';
 const clip = (s, n) => (s.length > n ? s.slice(0, n) + '…' : s);
 
 // ---------- HTML → 글 ----------
@@ -34,13 +36,13 @@ function pick(text, list) {
 
 // ---------- 대상 추가 안내 ----------
 // 화면의 안내를 그대로 만들되, 그리는 방법만 글로 바꿔 단계마다 나눠 담는다
-function read(kind, { sample, db, os, place, project }) {
+function read(kind, { sample, db, os, place, project, admin }) {
   const steps = [], more = [];
   let intro = '';
   const ui = {
-    seg: (key, now, l) => ` (고르기: ${l.map((x) => x[1]).join(' · ')}) `,
+    seg: (key, now, l) => ` ${l.map((x) => x[1]).join(' · ')} 가운데 고릅니다. `,
     code: (id) => `\u0001${id}\u0002`,
-    field: (label, key, v, attr, note) => ` [${label}${note ? ': ' + note : ''}] `,
+    field: (label, key, v, attr, note) => (key === 'addr' ? '' : ` "${label}" 칸을 채웁니다${note ? ` (${note})` : ''}. `), // 수집 서버 주소는 화면이 채워 준다
     step: (n, title, body, note = '') => { steps.push([title, note, body]); return ''; },
     more: (title, body) => { more.push([title, body]); return ''; },
     head: (title, note) => { intro = note || ''; return ''; },
@@ -51,7 +53,7 @@ function read(kind, { sample, db, os, place, project }) {
   const rest = plain(G.VIEWS[kind]()), codes = G.CODES[kind] ? G.CODES[kind]() : {};
   // 주소의 비밀번호 자리는 글자가 바뀌어 들어가므로(%3C…) 그것도 본다
   const secret = (c) => c.includes(KEY) || c.includes(encodeURIComponent(PW));
-  const fill = (h) => plain(h).replace(/\u0001(\w+)\u0002/g, (_, id) => (codes[id] == null ? '' : secret(codes[id]) ? ' {명령은 화면에서 복사} ' : `\n${codes[id]}\n`)).replace(/(\{명령은 화면에서 복사\})(?:\s*\1)+/g, '$1').replace(/ +/g, ' ').trim();
+  const fill = (h) => plain(h).replace(/\u0001(\w+)\u0002/g, (_, id) => (codes[id] == null ? '' : secret(codes[id]) ? ` ${admin ? COPY : HIDDEN} ` : `\n${codes[id]}\n`)).replace(/((?:이 명령은|명령은)[^.]*\.)(?:\s*\1)+/g, '$1').replace(/ +/g, ' ').trim();
   const rows = (h) => [...h.matchAll(/<tr><td>([\s\S]*?)<\/td><td>([\s\S]*?)<\/td><\/tr>/g)].map((m) => ({ 증상: fill(m[1]), 할_일: fill(m[2]) }));
   const fix = more.filter(([t]) => /안 될 때/.test(t)).flatMap(([, h]) => rows(h));
   return {
@@ -64,15 +66,16 @@ function read(kind, { sample, db, os, place, project }) {
 // what: 질문이나 이름 · list: 미들웨어 템플릿 · project: { port, external, platform }
 function add(what, { list, os, place, project, admin }) {
   const hit = pick(what, list), out = {};
-  const who = admin ? '' : '대상 추가는 관리자만 할 수 있습니다. 이 사람은 보기 전용이라 명령이 보이지 않으니 관리자에게 부탁하게 안내하세요';
+  const who = admin ? '' : '대상 추가는 관리자만 할 수 있습니다. 이 사람은 보기 전용이라 명령이 보이지 않습니다. 순서만 짧게 알려 주고 관리자에게 부탁하라고 하세요. 단추를 누르거나 명령을 복사하라고 하지 마세요';
   if (!hit) {
-    return { ref: { kind: 'add', name: '', label: '대상 추가', go: '대상 추가 화면 열기' }, say: '추가할 수 있는 대상', data: {
+    return { ref: { kind: 'add', name: '', label: '대상 추가', go: admin ? '대상 추가 화면 열기' : undefined }, say: '추가할 수 있는 대상', data: {
       안내: '무엇을 추가할지 분명하지 않습니다. 아래에서 고를 수 있는 것을 짧게 보여 주고 어떤 것인지 물어보세요', 권한: who,
       여는_곳: '왼쪽 아래 "＋ 대상 추가"', 추가할_수_있는_것: KINDS.map(([, n, d, how]) => `${n}: ${d} (${how})`), 데이터베이스_종류: Object.values(DB).map((d) => d.name).join(' · '), 미들웨어: list.map((t) => t.name).join(' · '),
     } };
   }
   const where = `왼쪽 아래 "＋ 대상 추가" > ${hit.tpl ? hit.name : KINDS.find((k) => k[0] === hit.kind)[1]}`;
-  const KEYED = '"화면에서 복사"라고 적힌 명령에는 프로젝트 키가 들어 있어 여기에 없습니다. 만들어 내지 말고, 답 아래의 "대상 추가 화면 열기" 단추를 눌러 복사하라고 알려 주세요';
+  const KEYED = admin ? '복사하라고 적힌 명령에는 프로젝트 키가 들어 있어 여기에 없습니다. 만들어 내지 말고, 답 아래의 "대상 추가 화면 열기" 단추를 눌러 복사하라고 알려 주세요' : '';
+  const go = admin ? '대상 추가 화면 열기' : undefined;
   if (hit.tpl) {
     const t = list.find((x) => x.id === hit.tpl), step = [];
     const g = t.guide;
@@ -81,12 +84,12 @@ function add(what, { list, os, place, project, admin }) {
       if (t.prep) step.push(`준비: ${t.prep.text}`);
       step.push(`주소 입력: 이름과 주소를 넣습니다. 예: ${AddGuide.mwAddr(t)}. ${AddGuide.mwNote(t)}`, '확인: "연결 확인"을 누르면 값이 읽히는지 보여 줍니다. 읽히면 "추가"가 켜집니다. 안 되면 그 이유가 그 자리에 나옵니다');
     }
-    return { ref: { kind: 'add', name: '', add: { tpl: t.id }, label: `대상 추가 · ${t.name}`, go: '대상 추가 화면 열기' }, say: `${t.name} 추가 방법`, data: {
+    return { ref: { kind: 'add', name: '', add: { tpl: t.id }, label: `대상 추가 · ${t.name}`, go }, say: `${t.name} 추가 방법`, data: {
       대상: t.name, 볼_수_있는_것: t.desc, 권한: who, 여는_곳: where, ...out, 단계: step.map((s, i) => `${i + 1}. ${s}`), ...(t.prep ? { 준비할_때_넣는_설정: t.prep.code } : {}), 제한: t.limit,
       로그도_보려면: t.logs ? '추가한 뒤 그 대상의 "연결 설정" 메뉴에서 로그 파일을 고릅니다. 그 서버에 서버 에이전트가 있어야 합니다' : '',
     } };
   }
-  const o = { sample: hit.sample, db: hit.db, os: os === 'windows' ? 'win' : 'unix', place: { same: 'here', docker: 'docker' }[place] || 'other', project };
+  const o = { sample: hit.sample, db: hit.db, os: os === 'windows' ? 'win' : 'unix', place: { same: 'here', docker: 'docker' }[place] || 'other', project, admin };
   const r = read(hit.kind, o), kindName = KINDS.find((k) => k[0] === hit.kind)[1];
   if (hit.kind === 'app') {
     out.언어별_다시_켜는_명령 = Object.fromEntries(Object.entries(SAMPLES).filter(([k]) => !hit.sample || k === hit.sample).map(([k, v]) => [v[0], { 리눅스: read('app', { ...o, sample: k, os: 'unix' }).codes.run, 윈도우: read('app', { ...o, sample: k, os: 'win' }).codes.run }]));
@@ -98,18 +101,20 @@ function add(what, { list, os, place, project, admin }) {
     r.단계 = r.단계.map((s) => s.replace(`\n${DB.pg.sql(PW)}\n`, ' DB 마다 다릅니다. 계정_만드는_SQL 을 보세요 ').replace(DB.pg.sql(PW), 'DB 마다 다릅니다. 계정_만드는_SQL 을 보세요'));
   }
   if (hit.kind === 'job') out.추가한_뒤_작업에_붙일_명령 = Object.fromEntries(JOB_HOW.map(([k, n]) => [n, `${jobCode(k, '<추가하면 화면에 나오는 주소>', {})}\n(${JOB_NOTE[k]})`]));
-  const text = JSON.stringify(r.단계) + r.내용;
-  return { ref: { kind: 'add', name: '', add: { kind: hit.kind, db: hit.db, sample: hit.sample }, label: `대상 추가 · ${hit.name}`, go: '대상 추가 화면 열기' }, say: `${hit.name} 추가 방법`, data: {
-    대상: hit.name === kindName ? kindName : `${kindName} (${hit.name})`, 권한: who, 여는_곳: where, 소개: r.소개, 단계: r.단계, 내용: r.내용, ...out, 주의: r.주의, 키가_든_명령: text.includes('화면에서 복사') ? KEYED : '', 잘_안_될_때: r.잘_안_될_때, 더: r.더,
+  const text = r.단계.join('\n') + r.내용;
+  return { ref: { kind: 'add', name: '', add: { kind: hit.kind, db: hit.db, sample: hit.sample }, label: `대상 추가 · ${hit.name}`, go }, say: `${hit.name} 추가 방법`, data: {
+    대상: hit.name === kindName ? kindName : `${kindName} (${hit.name})`, 권한: who, 여는_곳: where, 소개: r.소개, 단계: r.단계, 내용: r.내용, ...out, 주의: r.주의, 비밀번호_자리: hit.kind === 'db' ? `SQL 의 ${PW} 자리에는 정한 비밀번호를 넣습니다.${admin ? ' 화면의 SQL 에는 이미 채워져 있습니다' : ''}` : '', 키가_든_명령: text.includes(COPY) ? KEYED : '', 잘_안_될_때: r.잘_안_될_때, 더: r.더,
   } };
 }
 
 // ---------- 그 밖의 사용법 ----------
 // 문서를 제목마다 나눈다. 배포한 곳에 문서가 없으면 화면 설명만으로 답한다
+// 키 자리가 빈 명령은 그대로 실행할 수 없으므로 어디에서 복사하는지로 바꾼다
+const noKey = (s) => s.replace(/\\\n\s*/g, ' ').split('\n').map((l) => (/<(?:키|프로젝트 키)>/.test(l) ? COPY : l)).join('\n');
 let DOCS = null;
 function docs() {
   if (DOCS) return DOCS;
-  const out = [], put = (from, title, body) => { if (body.length > 20 && !/의 구성$|^(폴더|문서|목차)$|아직 확인되지 않은/.test(title)) out.push({ title, body: clip(body, 1600), from }); };
+  const out = [], put = (from, title, body) => { if (body.length > 20 && !/의 구성$|^(폴더|문서|목차)$|아직 확인되지 않은/.test(title)) out.push({ title, body: clip(noKey(body), 1600), from }); };
   const file = (f) => { try { return fs.readFileSync(path.join(ROOT, f), 'utf8'); } catch { return ''; } };
   const h = file('docs/guide.html').replace(/^[\s\S]*?<body[^>]*>/, '').split(/(?=<h[23]\b)/);
   let top = '';
@@ -126,7 +131,7 @@ function docs() {
 const KIND_KO = { app: '애플리케이션', server: '서버', game: '게임', url: 'URL', job: '정기 작업', db: '데이터베이스', net: '네트워크 장비', mw: '미들웨어', web: '브라우저' };
 const PLACES = [
   ...PAGES.map(([id, n, also]) => ({ page: id, title: n, where: `왼쪽 메뉴 > ${n}`, body: PAGE_DESC[id] || '', also })),
-  ...ADMIN_MENU.map(([id, n]) => ({ page: id, title: n, where: `왼쪽 아래 관리 > ${n}`, body: PAGE_DESC[id] || '', also: ADMIN_ALSO[id] || '' })),
+  ...ADMIN_MENU.map(([id, n]) => ({ page: id, title: n, where: `왼쪽 아래 관리 > ${n}`, body: [PAGE_DESC[id] || ADMIN_SAY[id] || '', id === 'agents' ? `바꾸는 방법: ${Object.entries(AGENT_UPDATE).map(([k, x]) => `${{ server: '서버', node: 'Node.js 애플리케이션', java: 'Java 애플리케이션', python: 'Python 애플리케이션', db: 'DB', net: '네트워크 장비' }[k]}: ${x}`).join(' / ')} 등록 명령은 "대상 추가" 화면에 있습니다.` : ''].filter(Boolean).join(' '), also: ADMIN_ALSO[id] || '' })),
   ...Object.entries(MENUS).flatMap(([k, l]) => l.map(([id, n]) => ({ title: `${KIND_KO[k]} ${n}`, where: `왼쪽 목록에서 ${KIND_KO[k]} 하나를 고른 뒤 > ${n}`, body: (MENU_HINT[k] || {})[id] || MORE_SAY[id] || '', also: ALSO[id] || '' }))),
 ];
 
@@ -145,11 +150,19 @@ function find(q, list, n) {
 function howTo(q, open) {
   const places = PLACES.filter((p) => !p.page || open(p.page)), at = find(q, places, 4), doc = find(q, docs(), 3), first = at.find((p) => p.page && p.page !== 'roadmap');
   return { ref: first ? { kind: first.page, name: '', label: first.title, go: `${first.title} 화면 열기` } : { kind: 'home', name: '', label: '전체 현황' }, say: `사용법 "${clip(q, 40)}"`, data: {
-    화면: at.map((p) => `${p.where}${p.body ? `: ${p.body}` : ''}`), 설명서: doc.map((d) => ({ 제목: d.title, 내용: d.body })),
+    여는_곳: at.length ? at[0].where : '', 화면: at.map((p) => `${p.where}${p.body ? `: ${p.body}` : ''}`), 설명서: doc.map((d) => ({ 제목: d.title, 내용: d.body })),
     안내: at.length || doc.length ? '여기에 적힌 것으로만 답하고, 없는 단추나 설정을 지어내지 마세요. 모자라면 모른다고 하고 가장 가까운 화면을 알려 주세요' : '맞는 설명을 찾지 못했습니다. 아래의 화면과 설명서 제목 가운데 가까운 것을 알려 주고, 확실하지 않다고 말하세요',
     ...(at.length || doc.length ? {} : { 화면_이름: places.filter((p) => p.page).map((p) => p.where).join(' · '), 설명서_제목: docs().map((d) => d.title).join(' · ') }),
   } };
 }
+
+// 사용법 답 다듬기: 명령 칸에는 실행할 것만 남긴다. "화면에서 복사합니다" 같은 안내가 명령 칸에 들어가면 그대로 복사되므로 밖으로 꺼낸다
+const TELL = /(?:화면에서|단추).{0,12}복사|관리자에게만 보입니다|칸을 채웁니다|가운데 고릅니다/;
+const unmix = (text) => text.replace(/^([ \t]*)```([^\n`]*)\n([\s\S]*?)\n?[ \t]*```[ \t]*$/gm, (all, pad, lang, body) => {
+  const L = body.split('\n'), out = L.filter((l) => TELL.test(l)), keep = L.filter((l) => !TELL.test(l));
+  if (!out.length) return all;
+  return [...out.map((l) => pad + l.trim().replace(/^(?:#|--|\/\/)\s*/, '')), ...(keep.some((l) => l.trim()) ? [`${pad}\`\`\`${lang}`, ...keep, `${pad}\`\`\``] : [])].join('\n');
+}).replace(/(`+)([^`\n]+)\1/g, (all, q, x) => (TELL.test(x) ? x.trim() : all));
 
 // ---------- 어떤 질문인가 ----------
 // 로컬 모델은 어느 조회를 쓸지 고르는 힘이 약해, 사용법 질문인지 여기서 먼저 가려 필요한 안내를 챙겨 준다
@@ -193,4 +206,4 @@ function connections(S, me, can, project, at) {
   } };
 }
 
-module.exports = { add, howTo, intent, connections, KEY };
+module.exports = { unmix, add, howTo, intent, connections, KEY };

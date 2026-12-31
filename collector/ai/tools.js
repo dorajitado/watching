@@ -130,7 +130,7 @@ async function run(name, a, ctx) {
     const x = name === 'add_guide' ? guide.add(text('what', 500), { list: S.mwmon.catalog(false).list, os: text('os', 20), place: text('place', 20), project, admin })
       : name === 'how_to' ? guide.howTo(text('question', 500), (k) => (admin || !['audit', 'system', 'ai'].includes(k)) && !(S.scoped(me) && ['report', 'usage', 'audit', 'system', 'api'].includes(k)))
       : guide.connections(S, me, (k, n) => S.can(me, k, n), project, at);
-    return give(x.say, x.ref, x.data);
+    return give(x.say, x.ref, { 답하는_법: name === 'connections' ? '' : '"결론" · "근거" · "해결 방법" 제목을 쓰지 않습니다. 여는_곳을 먼저 말하고, 할 일을 번호 순서로 짧게 적습니다', ...x.data });
   }
 
   if (name === 'overview') {

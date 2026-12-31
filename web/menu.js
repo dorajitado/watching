@@ -86,4 +86,22 @@ const PAGES = [
 // 화면에 적힌 말과 달라도 찾을 수 있게, 흔히 쓰는 다른 말을 함께 둔다
 const ALSO = { tx: '트랜잭션 느린 요청 검색', stats: 'sql 쿼리 순위', err: '예외 exception 실패', map: '토폴로지 연결', logs: 'log', runtime: '힙 gc 스레드 jvm 메모리', prof: 'cpu 함수', rel: '버전', control: '유량 제어 대기실', proc: '프로그램', watch: '프로세스 포트 감시', disk: '용량', sessions: '락 lock 접속', slow: '느린 쿼리 sql', visits: '방문자 리플레이', errors: '자바스크립트 에러' };
 const ADMIN_ALSO = { alerts: '기준값 메일 웹훅 slack 슬랙 임계치 받기 보내기', users: '계정 비밀번호 권한 추가', api: '키 연동', ai: 'llm gpt 제미나이 클로드 로컬 ollama 원인 분석', agents: '업데이트 버전 설치', system: '백업 이중화 인증서 보관 기간', usage: '요금 용량', audit: '감사 접속 기록', roadmap: '기능 목록' };
-if (typeof module === 'object') module.exports = { MENUS, MORE_SAY, MENU_HINT, ADMIN_MENU, PAGE_DESC, PAGES, ALSO, ADMIN_ALSO };
+// 에이전트를 최신으로 바꾸는 방법 (관리 > 에이전트)
+const AGENT_UPDATE = {
+  server: '그 서버에서 등록 명령을 한 번 더 실행하면 새 파일로 바뀌고 저절로 다시 켜집니다. 설정은 그대로 남습니다.',
+  node: '등록 명령을 한 번 더 실행해 파일을 새로 받은 뒤, 애플리케이션을 다시 켜면 바뀝니다.',
+  java: '등록 명령을 한 번 더 실행해 watching-agent.jar 를 새로 받은 뒤, 애플리케이션을 다시 켜면 바뀝니다.',
+  python: '등록 명령을 한 번 더 실행해 watching_agent.py 를 새로 받은 뒤, 애플리케이션을 다시 켜면 바뀝니다.',
+  db: '등록 명령을 한 번 더 실행하면 새 파일로 바뀝니다.', net: '등록 명령을 한 번 더 실행하면 새 파일로 바뀝니다.',
+};
+// 관리 탭마다 하는 일 (AI 조사가 어느 화면인지 알려 줄 때 읽는다)
+const ADMIN_SAY = {
+  users: '대시보드에 들어올 계정을 추가하고, 권한(관리자 · 보기 전용)과 볼 수 있는 대상을 정하고, 임시 비밀번호를 만듭니다.',
+  api: '다른 프로그램이 Watching 의 데이터를 읽을 때 쓰는 API 키를 만듭니다.',
+  ai: 'AI 조사에 쓸 LLM 을 고르고 켭니다.',
+  agents: '붙어 있는 에이전트의 버전과 마지막 소식을 봅니다. 옛 버전이 있으면 최신으로 바꾸는 방법이 나옵니다.',
+  system: '수집 서버의 상태 · 보관 기간과 용량 · 백업 · 이중화를 다룹니다.',
+  usage: '대상마다 데이터를 얼마나 보냈는지 봅니다.',
+  audit: '누가 언제 들어와 무엇을 바꿨는지 남은 기록입니다.',
+};
+if (typeof module === 'object') module.exports = { AGENT_UPDATE, ADMIN_SAY, MENUS, MORE_SAY, MENU_HINT, ADMIN_MENU, PAGE_DESC, PAGES, ALSO, ADMIN_ALSO };

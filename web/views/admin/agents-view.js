@@ -3,13 +3,6 @@
   'use strict';
   let L = [], only = '', q = '';
   const KIND = { server: '서버', app: '애플리케이션', db: '데이터베이스', net: '네트워크 장비' };
-  const HOW = {
-    server: '그 서버에서 등록 명령을 한 번 더 실행하면 새 파일로 바뀌고 저절로 다시 켜집니다. 설정은 그대로 남습니다.',
-    node: '등록 명령을 한 번 더 실행해 파일을 새로 받은 뒤, 애플리케이션을 다시 켜면 바뀝니다.',
-    java: '등록 명령을 한 번 더 실행해 watching-agent.jar 를 새로 받은 뒤, 애플리케이션을 다시 켜면 바뀝니다.',
-    python: '등록 명령을 한 번 더 실행해 watching_agent.py 를 새로 받은 뒤, 애플리케이션을 다시 켜면 바뀝니다.',
-    db: '등록 명령을 한 번 더 실행하면 새 파일로 바뀝니다.', net: '등록 명령을 한 번 더 실행하면 새 파일로 바뀝니다.',
-  };
   const STATE = { latest: ['ok', '✓ 최신'], old: ['warning', '! 옛 버전'], unknown: ['idle', '버전 모름'], other: ['idle', '다른 도구'] };
   async function load() {
     if (!showing('agents')) return;
@@ -35,7 +28,7 @@
     el.querySelector('.agT').innerHTML = !rows.length ? '<div class="empty">조건에 맞는 에이전트가 없습니다</div>'
       : `<table class="rules"><thead><tr><th>대상</th><th class="fit">종류</th><th>돌고 있는 서버</th><th>실행 환경</th><th class="fit">버전</th><th class="fit">상태</th><th class="fit">마지막 소식</th></tr></thead><tbody>${rows.map((a) => { const s = STATE[a.state] || STATE.unknown; return `<tr><td data-l="대상"><button class="lnk" data-aggo="${esc(a.kind)}/${esc(a.name)}">${esc(nameOf(a))}</button>${a.inst ? `<div class="note mono">${esc(a.inst)}</div>` : ''}</td><td class="fit" data-l="종류">${KIND[a.kind] || a.kind}</td><td data-l="서버">${esc(a.host || '–')}</td><td data-l="환경">${esc(a.rt || '–')}</td><td class="fit mono" data-l="버전">${esc(a.v || '–')}</td><td class="fit" data-l="상태"><span class="st ${s[0]}">${s[1]}</span>${a.auto ? ' <span class="note">저절로 바뀜</span>' : ''}</td><td class="fit" data-l="소식">${a.live ? '<span class="st ok">● 보내는 중</span>' : `<span class="st critical">✕ ${agoText(a.last)}</span>`}</td></tr>`; }).join('')}</tbody></table>`;
     const kinds = [...new Set(old.map((a) => a.set))];
-    el.querySelector('.agHow').innerHTML = kinds.length ? `<div class="panel" style="margin-top:10px"><h2>최신으로 바꾸는 방법</h2>${kinds.map((k) => `<p style="margin:6px 0"><b>${{ server: '서버', node: 'Node.js', java: 'Java', python: 'Python', db: 'DB', net: '네트워크 장비' }[k] || k}</b> ${HOW[k] || ''}</p>`).join('')}<button class="btn" data-agadd="1" style="margin-top:6px">등록 명령 보기</button></div>` : '';
+    el.querySelector('.agHow').innerHTML = kinds.length ? `<div class="panel" style="margin-top:10px"><h2>최신으로 바꾸는 방법</h2>${kinds.map((k) => `<p style="margin:6px 0"><b>${{ server: '서버', node: 'Node.js', java: 'Java', python: 'Python', db: 'DB', net: '네트워크 장비' }[k] || k}</b> ${AGENT_UPDATE[k] || ''}</p>`).join('')}<button class="btn" data-agadd="1" style="margin-top:6px">등록 명령 보기</button></div>` : '';
   }
   const agoText = (t) => { const s = (Date.now() - t) / 1000; return s < 3600 ? `${Math.max(1, Math.round(s / 60))}분 전` : s < 86400 ? `${Math.round(s / 3600)}시간 전` : `${Math.round(s / 86400)}일 전`; };
   document.addEventListener('click', (e) => {

@@ -28,7 +28,7 @@
   function inline(s, refs) {
     // 코드를 먼저 떼어 둔다: 그 안의 * 가 굵은 글씨 표시와 섞이지 않게. \\* 처럼 역슬래시로 막은 기호는 기호만 남긴다
     const code = [], mark = (n) => `\u0001${n}\u0002`;
-    return esc(String(s).replace(/[\u0001\u0002]/g, '')).replace(/`([^`]+)`/g, (_, x) => mark(code.push(`<code>${x}</code>`) - 1)).replace(/\\([\\*_#[\]()|~.+!-])/g, (_, x) => mark(code.push(x) - 1))
+    return esc(String(s).replace(/[\u0001\u0002]/g, '')).replace(/(`+)(?!`)(.+?)(?<!`)\1(?!`)/g, (_, q, x) => mark(code.push(`<code>${x.trim()}</code>`) - 1)).replace(/\\([\\*_#[\]()|~.+!-])/g, (_, x) => mark(code.push(x) - 1))
       .replace(/\*\*(.+?)\*\*/g, '<b>$1</b>')
       .replace(/\[(R\d+)\]/g, (all, id) => (refs[id] ? `<button type="button" class="airef" data-airef="${id}" title="${esc(refs[id].label)} 화면을 엽니다">근거 ${id.slice(1)}</button>` : ''))
       .replace(/\u0001(\d+)\u0002/g, (_, n) => code[n]);
@@ -39,7 +39,8 @@
     const close = () => { if (open) out.push(`</${open}>`); open = ''; };
     for (let i = 0; i < L.length; i++) {
       const s = L[i];
-      if (/^\s*```/.test(s)) { close(); const code = []; while (++i < L.length && !/^\s*```/.test(L[i])) code.push(L[i]); out.push(`<pre>${esc(code.join('\n'))}</pre>`); continue; }
+      if (/^\s*```[^`]*$/.test(s)) { // 한 줄 안에서 열고 닫은 ``` 는 글 속의 코드로 본다
+        close(); const code = []; while (++i < L.length && !/^\s*```/.test(L[i])) code.push(L[i]); out.push(`<pre>${esc(code.join('\n'))}</pre>`); continue; }
       if (/^\s*\|.*\|\s*$/.test(s) && /^\s*\|[\s:|-]+\|\s*$/.test(L[i + 1] || '')) {
         close();
         const row = (x, tag) => `<tr>${x.trim().slice(1, -1).split('|').map((c) => `<${tag}>${inline(c.trim(), refs)}</${tag}>`).join('')}</tr>`;
