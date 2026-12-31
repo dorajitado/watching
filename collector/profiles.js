@@ -2,7 +2,6 @@
 // 고른 기간의 것을 합쳐 불꽃 그래프(호출 경로별 시간)와 함수 순위로 돌려준다.
 //  - 한 번에 받는 것: 호출 경로(바깥 → 안쪽 함수 이름의 줄) 와 그 경로에서 쓴 시간(ms)
 //  - 보관: 7일. 한 번에 경로 200개, 경로 하나는 60단계까지.
-const KEEP_MS = 7 * 24 * 3600 * 1000;
 const MAX_STACKS = 200;
 const MAX_DEPTH = 60;
 const MAX_FRAME = 200;
@@ -60,6 +59,6 @@ module.exports = function createProfiles({ storage }) {
     };
   }
 
-  setInterval(() => { try { storage.purgeOld('profiles', ['app'], 't', Date.now() - KEEP_MS); } catch { /* 다음에 다시 */ } }, 3600000).unref();
+  setInterval(() => { try { storage.purgeOld('profiles', ['app'], 't', Date.now() - storage.keepMs); } catch { /* 다음에 다시 */ } }, 3600000).unref();
   return { ingest, view, drop: (app) => db.prepare('DELETE FROM profiles WHERE app = ?').run(app) };
 };

@@ -3,11 +3,8 @@ const { isLocal, dec } = require('./clean');
 
 module.exports = function createAccess(S) {
   const { tlsFiles, sha256, storage, auth, clients, scoped, can } = S;
+  const { sendJson } = require('./send');
 
-  function sendJson(res, code, body) {
-    res.writeHead(code, { 'content-type': 'application/json; charset=utf-8' });
-    res.end(JSON.stringify(body));
-  }
 
   // ---------- 외부 연동 API 키 (읽기 전용) ----------
   S.apiKeys = storage.getSetting('apiKeys') || [];
@@ -47,7 +44,7 @@ module.exports = function createAccess(S) {
     if (scoped(me)) {
       const q = url.searchParams, p = url.pathname;
       // 이름에 / 가 든 대상이 있다. 조회 쪽이 이름으로 읽는 것과 똑같이 읽어야 다른 대상의 권한으로 통과하지 않는다
-      const pm = /^\/api\/(app|web|server)\/([^/]+)/.exec(p) || /^\/api\/(db)\/([^/]+)\/snap$/.exec(p) || /^\/api\/(db|net|mw|job)\/(.+)$/.exec(p);
+      const pm = /^\/api\/(app|web|server)\/([^/]+)/.exec(p) || /^\/api\/(db)\/([^/]+)\/(?:snap|stmt)$/.exec(p) || /^\/api\/(db|net|mw|job)\/(.+)$/.exec(p);
       let tg = null;
       if (pm) tg = { kind: pm[1], name: dec(pm[2]) };
       else if (p === '/api/history') tg = { kind: ['server', 'url', 'web'].includes(q.get('kind')) ? q.get('kind') : 'app', name: q.get('name') || '' }; // 아래 처리와 같은 방식으로 종류를 정한다
@@ -65,7 +62,7 @@ module.exports = function createAccess(S) {
       if (!res.req) continue;
       const now = auth.empty() ? null : auth.userOf(res.req) || apiUser(res.req);
       if (now) res.me = now;
-      else if (res.me) { clients.delete(res); try { res.end(); } catch { } }
+      else if (res.me) { clients.delete(res); try { res.quit(); } catch { } }
     }
   }, 5000).unref();
 

@@ -10,7 +10,7 @@ const DEFAULT_RULES = {
   web: { jsErr: { on: true, value: 5, for: 0 }, load: { on: true, value: 4000, for: 0 }, ajaxFail: { on: true, value: 20, for: 0 } },
   silent: { on: true, value: 15 },
   overrides: {}, // 대상별 기준: "server:이름" 또는 "app:이름" -> { 항목: {on, value, for} }
-  webhook: { url: '', levels: ['critical', 'serious', 'warning', 'ok'] },
+  webhook: { url: '', levels: ['critical', 'serious', 'warning', 'ok'], more: [] }, // more: 웹훅을 더 둔다 [{ name, url, levels, target }] (target 이 비면 모든 대상)
   mail: { host: '', port: 587, secure: 'starttls', user: '', pass: '', from: '', to: '' },
   // repeat: 문제가 풀리지 않으면 몇 분마다 다시 알릴지 (0 = 다시 알리지 않음). routes: 대상별 받는 사람 [{ target: 'server:이름' | 'server:*', to, only }]
   notify: { repeat: 0, routes: [] },
@@ -44,13 +44,20 @@ function mergeRules(saved, keepPass) {
     for (const r of (Array.isArray(saved.notify.routes) ? saved.notify.routes : []).slice(0, 30)) {
       if (!r || typeof r !== 'object') continue;
       const target = oneLine(r.target, 120), to = mailAddrs(oneLine(r.to, 400)).join(', ');
-      if (/^(server|net|app|db|web|url|mw|job|game):.+/.test(target) && to) out.notify.routes.push({ target, to, only: !!r.only });
+      if (/^(server|net|app|db|web|url|mw|job|game|group):.+/.test(target) && to) out.notify.routes.push({ target, to, only: !!r.only });
     }
   }
   if (saved.webhook) {
     const u = String(saved.webhook.url || '').trim();
     out.webhook.url = /^https?:\/\//i.test(u) ? u.slice(0, 500) : '';
     if (Array.isArray(saved.webhook.levels)) out.webhook.levels = out.webhook.levels.filter((l) => saved.webhook.levels.includes(l));
+    for (const h of (Array.isArray(saved.webhook.more) ? saved.webhook.more : []).slice(0, 10)) {
+      if (!h || typeof h !== 'object') continue;
+      const url = String(h.url || '').trim(), levels = ['critical', 'serious', 'warning', 'ok'].filter((l) => !Array.isArray(h.levels) || h.levels.includes(l));
+      if (!/^https?:\/\//i.test(url) || !levels.length) continue;
+      const target = oneLine(h.target, 120);
+      out.webhook.more.push({ name: oneLine(h.name, 40), url: url.slice(0, 500), levels, target: /^(server|net|app|db|web|url|mw|job|game|group):.+/.test(target) ? target : '' });
+    }
   }
   if (saved.mail) {
     const m = saved.mail;

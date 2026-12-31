@@ -2,6 +2,9 @@
 (() => {
   let R = null; // { name, from, to, past, info, last, rows, slow, recent, waits, stats }
   let openStmt = null; // 펼쳐 둔 문장 통계 줄
+  let trend = null; // { k, rows } 펼친 문장의 추이
+  let dot = null; // 분포도에서 고른 점
+  let tsort = 'size', confQ = '', sesOpen = null, sesQ = '', sesState = '';
   let key = '';
   let killMsg = null; // 세션 끊기·쿼리 취소의 결과 문구
   let openSql = null; // 펼쳐 둔 느린 쿼리(문장 모양)
@@ -80,12 +83,7 @@
     };
     return `<div class="verdict">${lead}</div>` +
       (big
-        ? `<div class="panel" style="margin-top:10px"><h2>큰 테이블 <span class="note">큰 순서로 ${Math.min(20, tables.length)}개${tables.length > 20 ? ` (모두 ${tables.length}개 이상)` : ''} · ${since} · 1분마다 갱신 (${fmtTime(st.t)} 기준)</span></h2>` +
-          '<table class="rules"><thead><tr><th>테이블</th><th class="r">행 수 (어림)</th><th style="width:22%;padding-left:28px">크기</th><th class="r">그중 인덱스</th><th style="width:28%;padding-left:28px">어떻게 읽나 <span class="note">전체 훑기 비율</span></th></tr></thead><tbody>' +
-          tables.slice(0, 20).map((t) => `<tr><td class="mono">${esc(t.name)}${t.dead != null && t.dead >= 1000 && t.dead > t.rows * 0.2 ? `<div class="note">지워졌지만 자리를 차지한 행 ${cnt(t.dead)}개 — 정리(VACUUM)가 밀려 있을 수 있습니다</div>` : ''}</td><td class="r">${cnt(t.rows)}</td><td style="padding-left:28px">${bar((t.size / total) * 100)}<div class="note">${fmtBytes(t.size)} · 전체의 ${((t.size / total) * 100).toFixed(0)}%</div></td><td class="r">${fmtBytes(t.idxSize)}</td><td style="padding-left:28px">${how(t)}</td></tr>`).join('') +
-          '</tbody></table>' +
-          (noUsage ? `<div class="note" style="margin-top:8px">"어떻게 읽나"와 안 쓰는 인덱스는 이 계정으로 볼 수 없습니다. ${grant('GRANT SELECT ON performance_schema.* TO 계정;', 'GRANT pg_monitor TO 계정;')} 을 주면 보입니다.</div>` : '<div class="note" style="margin-top:8px">전체 훑기 = 조건에 맞는 인덱스가 없어 테이블을 처음부터 끝까지 읽는 것. 행이 많은 테이블에서 자주 일어나면 느려집니다. "느린 쿼리"의 실행 계획에서 어떤 문장인지 확인하세요.</div>') +
-          '</div>'
+        ? dbMore.tables(R, tsort, isMy(), `테이블 <span class="note">${tables.length > 50 ? '50개까지 · ' : `${tables.length}개 · `}${since} · 1분마다 갱신 (${fmtTime(st.t)} 기준)</span>`, how, noUsage ? `<div class="note" style="margin-top:8px">"어떻게 읽나"와 안 쓰는 인덱스는 이 계정으로 볼 수 없습니다. ${grant('GRANT SELECT ON performance_schema.* TO 계정;', 'GRANT pg_monitor TO 계정;')} 을 주면 보입니다.</div>` : '<div class="note" style="margin-top:8px">전체 훑기 = 인덱스를 쓰지 않고 테이블을 처음부터 끝까지 읽는 것. 작은 테이블은 괜찮지만, 큰 테이블에서 자주 일어나면 인덱스가 필요합니다.</div>')
         : '') +
       (unused.length
         ? '<div class="panel" style="margin-top:10px"><h2>한 번도 쓰이지 않은 인덱스 <span class="note">읽을 때는 안 쓰이는데, 쓸 때마다 같이 고쳐야 해서 느려지고 자리도 차지합니다</span></h2>' +
@@ -148,15 +146,15 @@
     const recent = st.stmtSec > 0;
     return wrap(
       `<div style="margin-bottom:8px">시간을 가장 많이 쓴 문장은 <b>${cnt(top.calls)}번</b> 실행돼 모두 <b>${dur(top.totalMs)}</b> (보이는 문장 전체의 ${((top.totalMs / total) * 100).toFixed(0)}%) 를 썼습니다. 한 번은 평균 ${ms1(top.avgMs)} 입니다. <span class="note">${st.since ? day(st.since) + ' 부터' : '처음부터'} 쌓인 값 · ${fmtTime(st.t)} 기준</span></div>` +
-      '<table class="rules"><thead><tr><th></th><th>문장</th><th class="r">실행 횟수</th><th class="r">평균</th><th class="r">가장 길게</th><th style="width:16%;padding-left:28px">모두 합쳐</th><th class="r">' + (recent ? `최근 ${st.stmtSec}초` : '최근') + '</th></tr></thead><tbody>' +
+      '<table class="rules"><thead><tr><th></th><th>문장</th><th class="r">실행 횟수</th><th class="r">평균</th><th class="r">한 번에 행</th><th class="r">가장 길게</th><th style="width:16%;padding-left:28px">모두 합쳐</th><th class="r">' + (recent ? `최근 ${st.stmtSec}초` : '최근') + '</th></tr></thead><tbody>' +
       list.slice(0, 30).map((q, i) => {
-        const open = openStmt === (q.id || q.sql || q.shape || i);
-        return `<tr class="dbStmt" data-i="${i}" data-k="${esc(q.id || q.sql || q.shape || i)}" style="cursor:pointer"><td><b>${i + 1}</b></td><td class="mono" style="max-width:520px;${open ? 'white-space:pre-wrap;word-break:break-all' : 'overflow:hidden;text-overflow:ellipsis;white-space:nowrap'}" title="${open ? '' : esc(q.sql)}">${esc(q.sql)}` +
+        const open = openStmt === (q.id || q.sql || q.shape || i), full = false;
+        return `<tr class="dbStmt" data-i="${i}" data-k="${esc(q.id || q.sql || q.shape || i)}" style="cursor:pointer"><td><b>${i + 1}</b></td><td class="mono" style="max-width:520px;${full ? 'white-space:pre-wrap;word-break:break-all' : 'overflow:hidden;text-overflow:ellipsis;white-space:nowrap'}" title="${open ? '' : esc(q.sql)}">${esc(q.sql)}` +
           `${q.noIndex ? `<div class="note" style="white-space:normal"><span class="st warning">! 인덱스 없이 ${cnt(q.noIndex)}번</span>${q.examined != null && q.calls ? ` · 한 번에 평균 ${cnt(q.examined / q.calls)}행을 살펴봄` : ''}</div>` : ''}</td>` +
-          `<td class="r">${cnt(q.calls)}</td><td class="r"><b>${ms1(q.avgMs)}</b></td><td class="r">${ms1(q.maxMs)}</td><td style="padding-left:28px">${bar((q.totalMs / total) * 100)}<div class="note">${dur(q.totalMs)} · ${((q.totalMs / total) * 100).toFixed(0)}%</div></td>` +
-          `<td class="r">${q.dCalls == null ? '<span class="note">–</span>' : q.dCalls ? `${cnt(q.dCalls)}번<div class="note">${dur(q.dMs || 0)}</div>` : '<span class="note">0번</span>'}</td></tr>`;
+          `<td class="r">${cnt(q.calls)}</td><td class="r"><b>${ms1(q.avgMs)}</b></td><td class="r">${q.calls ? cnt(q.rows / q.calls) : '–'}</td><td class="r">${ms1(q.maxMs)}</td><td style="padding-left:28px">${bar((q.totalMs / total) * 100)}<div class="note">${dur(q.totalMs)} · ${((q.totalMs / total) * 100).toFixed(0)}%</div></td>` +
+          `<td class="r">${q.dCalls == null ? '<span class="note">–</span>' : q.dCalls ? `${cnt(q.dCalls)}번<div class="note">${dur(q.dMs || 0)}</div>` : '<span class="note">0번</span>'}</td></tr>` + (open ? `<tr class="dbDet"><td colspan="8">${dbMore.stmt(q, trend && trend.k === q.k ? trend.rows : null, R, planHtml(plans.get(q.sql)))}</td></tr>` : '');
       }).join('') + '</tbody></table>' +
-      '<div class="note" style="margin-top:8px">평균은 짧아도 실행 횟수가 아주 많으면 DB 시간을 가장 많이 씁니다. 그런 문장은 호출 횟수를 줄이는 것(묶어서 한 번에 · 캐시)이 효과적입니다. 줄을 누르면 문장 전체가 보입니다. 모니터링이 DB 상태를 보려고 던진 조회는 뺐습니다.</div>');
+      '<div class="note" style="margin-top:8px">평균은 짧아도 실행 횟수가 아주 많으면 DB 시간을 가장 많이 씁니다. 그런 문장은 호출 횟수를 줄이는 것(묶어서 한 번에 · 캐시)이 효과적입니다. 줄을 누르면 문장 전체와 추이, 실행 계획을 볼 수 있습니다. 모니터링이 DB 상태를 보려고 던진 조회는 뺐습니다.</div>');
   }
 
   // ---------- 한눈에 보기 ----------
@@ -169,12 +167,22 @@
       '<div class="row c2" style="margin-top:10px">' +
       '<div class="panel"><h2>실행 중인 쿼리 · 락 대기 <span class="note">개 · 락 대기가 이어지면 요청이 밀립니다</span></h2><canvas id="cDbAct" class="line"></canvas></div>' +
       '<div class="panel"><h2>캐시 적중률 <span class="note">% · 낮으면 디스크를 읽느라 느려집니다 (보통 95% 이상)</span></h2><canvas id="cDbHit" class="line"></canvas></div></div>' +
+      '<div class="row c2" style="margin-top:10px">' +
+      '<div class="panel"><h2>되돌린 트랜잭션 <span class="note">건/초 · 에러로 취소된 작업 (롤백)</span></h2><canvas id="cDbRb" class="line"></canvas></div>' +
+      '<div class="panel"><h2 class="dbTmpH"></h2><canvas id="cDbTmp" class="line"></canvas></div></div>' +
+      '<div class="row c2" style="margin-top:10px">' +
+      '<div class="panel"><h2>읽은 행 · 고친 행 <span class="note">행/초</span></h2><canvas id="cDbRows" class="line"></canvas></div>' +
+      '<div class="panel"><h2>DB 크기 <span class="note">테이블별 증가는 "테이블 · 용량"에서</span></h2><canvas id="cDbSize" class="line"></canvas></div></div>' +
       '<div class="row c2" style="margin-top:10px"><div class="panel"><h2>먼저 볼 곳</h2><div class="dbTodo"></div></div><div class="panel"><h2>이 데이터베이스</h2><div class="dbInfo"></div></div></div>' +
       '<div class="panel" style="margin-top:10px"><h2>복제 <span class="note">다른 DB 로 데이터를 실시간으로 베껴 두는 것 · 얼마나 늦게 따라가는지</span></h2><div class="dbRepl"></div></div>' +
-      '<h2 style="margin:18px 0 8px;font-size:14px">테이블 · 인덱스</h2><div class="dbTables"></div>';
+      '';
     lineChart('cDbConn', series((r) => r.conn), { min: 10, fmt: n1, tip: (v) => `접속 ${v.toFixed(0)}개`, own });
     lineChart('cDbTps', series((r) => (isMy() ? r.qps : r.tps)), { min: 5, fmt: n1, tip: (v) => `1초에 ${v.toFixed(1)}건`, own });
     lineChart('cDbAct', series((r) => r.active), { min: 5, fmt: n1, tip: (v) => `실행 중 ${v.toFixed(0)}개`, own });
+    lineChart('cDbRb', series((r) => r.rollback), { min: 1, fmt: (v) => String(Math.round(v * 10) / 10), tip: (v) => `1초에 ${v.toFixed(1)}건`, own });
+    lineChart('cDbTmp', series((r) => r.temp), { get min() { return isMy() ? 5 : 1048576; }, fmt: (v) => (isMy() ? n1(v) : fmtBytes(v)), tip: (v) => (isMy() ? `5초에 ${v.toFixed(1)}개` : `${fmtBytes(v)}/초`), own });
+    lineChart('cDbRows', series((r) => r.rowsRead), { min: 10, fmt: (v) => cnt(v), tip: (v) => { const r = R && R.rows.find((x) => x.rowsRead === v); return `읽음 ${cnt(v)}행/초${r && r.rowsWrite != null ? ` · 고침 ${cnt(r.rowsWrite)}행/초` : ''}`; }, own });
+    lineChart('cDbSize', series((r) => r.size), { min: 1048576, fmt: (v) => fmtBytes(v), tip: (v) => fmtBytes(v), own });
     lineChart('cDbHit', series((r) => r.hit), { min: 100, fmt: n1, tip: (v) => `${v.toFixed(1)}%`, own });
   }
   function renderDash() {
@@ -186,7 +194,7 @@
     lead.style.display = '';
     if (!s) { lead.innerHTML = 'DB 에이전트의 첫 데이터를 기다리는 중입니다.'; return; }
     el.querySelector('.dbRepl').innerHTML = replHtml();
-    el.querySelector('.dbTables').innerHTML = tablesHtml();
+    el.querySelector('.dbTmpH').innerHTML = isMy() ? '디스크 임시 테이블 <span class="note">5초마다 만든 수 · 메모리가 모자라 디스크에 쓴 것</span>' : '임시 파일 <span class="note">초당 · 메모리(work_mem)가 모자라 디스크에 쓴 양</span>';
     const blind = limited('locks'); // 권한이 없어 락 관계를 못 보는데 "락 대기 없음"이라고 하면 거짓말이 된다
     const stale = Date.now() - s.t > 20000;
     const ss = s.sessions || [];
@@ -227,13 +235,14 @@
       ['DB 크기', fmtBytes(m.size || 0).split(' ')[0], fmtBytes(m.size || 0).split(' ')[1] || '', isMy() ? '테이블 + 인덱스' : '이 데이터베이스 전체'],
     ]);
     el.querySelector('.dbH2').innerHTML = isMy() ? '초당 쿼리 <span class="note">건/초 · 일이 얼마나 들어오는지</span>' : '초당 트랜잭션 <span class="note">건/초 · 일이 얼마나 들어오는지</span>';
-    const top = R.slow.slice(0, 3);
+    const top = R.slow.slice(0, 3), dead = R.rows.reduce((a, r) => a + (r.deadlocks || 0), 0);
     const full = R.stats ? (R.stats.tables || []).filter(fullScan) : [];
     const rp = s.repl;
     el.querySelector('.dbTodo').innerHTML =
       (waiting.length ? `<div class="todo"><span class="st critical">✕</span> 락 대기 ${waiting.length}개 <button class="chip" data-dbgo="sessions">누가 막고 있나 보기 →</button></div>` : '') +
       (rp && rp.role === 'replica' && ((isMy() ? rp.io !== 'Yes' || rp.sql !== 'Yes' : rp.io === 'stopped') || (rp.lagSec != null && rp.lagSec >= 60)) ? '<div style="padding:5px 0"><span class="st warning">!</span> 복제가 멈췄거나 뒤처져 있습니다 — 아래 "복제" 를 보세요.</div>' : '') +
-      (full.length ? `<div style="padding:5px 0"><span class="st warning">!</span> 인덱스 없이 전체를 훑는 테이블 ${full.length}개 (<span class="mono">${esc(full.slice(0, 3).map((t) => t.name).join(', '))}</span>) — 아래 "테이블 · 인덱스" 를 보세요.</div>` : '') +
+      (dead ? `<div style="padding:5px 0"><span class="st warning">!</span> 이 기간에 교착 상태(데드락)가 <b>${cnt(dead)}번</b> 있었습니다. DB 가 한쪽 작업을 강제로 취소했다는 뜻입니다.</div>` : '') +
+      (full.length ? `<div style="padding:5px 0"><span class="st warning">!</span> 인덱스 없이 전체를 훑는 테이블 ${full.length}개 (<span class="mono">${esc(full.slice(0, 3).map((t) => t.name).join(', '))}</span>) <button class="chip" data-dbgo="tables">테이블 보기 →</button></div>` : '') +
       (top.length
         ? top.map((q) => `<div style="padding:5px 0;border-top:1px solid var(--border)"><div class="mono" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="${esc(q.shape)}">${esc(q.shape)}</div><div class="note">느린 실행 ${q.n}번 · 평균 ${fmtMs(q.avg)} · 가장 길게 ${fmtMs(q.max)}</div></div>`).join('') + '<div style="margin-top:8px"><button class="chip" data-dbgo="slow">느린 쿼리 모두 보기 →</button></div>'
         : waiting.length ? '' : `<div class="note">이 기간에 ${fmtMs(R.info ? R.info.slowMs : 1000)} 넘게 걸린 쿼리가 없습니다.</div>`);
@@ -245,14 +254,27 @@
   // ---------- 지난 시점 다시 보기 ----------
   let P = null; // { name, from, to, rows, s, busy } 지난 시점을 보는 중이면
   const modeBar = () => `<div class="stbar" style="margin-bottom:10px"><span class="seg" role="group" aria-label="언제의 세션을 볼까">${[['now', '지금'], ['past', '지난 시점']].map(([k, n]) => `<button type="button" data-dbwhen="${k}" aria-pressed="${(k === 'past') === !!P}">${n}</button>`).join('')}</span>${P ? '' : '<span class="note">문제가 있던 때의 세션과 락을 다시 볼 수 있습니다.</span>'}</div>`;
+  let want = 0; // 요청의 SQL 단계에서 넘어온 시각
+  // 요청이 부른 DB 가 모니터링 중이면, 그때의 세션 화면으로 가는 단추. target 은 "DB이름@주소", t 는 그 SQL 이 돌던 때
+  // 주소는 앱과 DB 에이전트가 서로 다르게 부를 수 있어(컨테이너 이름, IP) DB 이름으로 찾고, 여러 개면 모두 보여 준다
+  window.dbLinks = (target, t) => {
+    const db = String(target || '').split('@')[0].toLowerCase();
+    if (!db || typeof D === 'undefined') return '';
+    const host = String(target).split('@')[1] || '', all = [...D.targets.values()].filter((v) => v.kind === 'db' && ((D.dbs[v.name] || {}).last || {}).dbname && D.dbs[v.name].last.dbname.toLowerCase() === db);
+    const hit = all.filter((v) => D.dbs[v.name].last.dbhost === host);
+    return (hit.length ? hit : all).slice(0, 4).map((v) => ` <button class="chip" type="button" data-dbgo="${esc(v.name)}" data-dbt="${Math.round(t)}" title="이 SQL 이 돌던 때, DB 에서 어떤 세션이 일하고 누가 막고 있었는지 봅니다">${esc(v.name)} · 그때의 DB 세션 →</button>`).join('');
+  };
+  document.addEventListener('click', (e) => { const b = e.target.closest('[data-dbgo]'); if (!b) return; want = Number(b.dataset.dbt); P = null; goAt('db', b.dataset.dbgo, 'sessions', want); });
   async function enterPast() {
     const name = cur.name, to = FIXED ? FIXED.to : Date.now(), from = FIXED ? FIXED.from : to - (RANGE || 3600000);
+    const at = want >= from && want <= to ? want : 0;
+    want = 0;
     P = { name, from, to, rows: [], s: null, busy: true };
     renderSessions();
     const r = await fetch(`/api/db/${encodeURIComponent(name)}?from=${from}&to=${to}`).then((x) => (x.ok ? x.json() : null)).catch(() => null);
     if (!P || P.name !== name || P.from !== from) return;
     P.rows = r ? r.rows : [];
-    await jump({ from, to }); // 처음에는 이 기간에서 가장 심했던 때를 보여 준다
+    await jump(at ? { at } : { from, to }); // 처음에는 이 기간에서 가장 심했던 때를 보여 준다
   }
   let asked = 0;
   async function jump(q) {
@@ -317,6 +339,7 @@
     if (!el) return;
     if (P && (P.name !== cur.name || (!FIXED && RANGE && P.to - P.from !== RANGE) || (FIXED && P.from !== FIXED.from))) { if (P.name !== cur.name) P = null; else return void enterPast(); }
     if (P) { if (P.busy) { el.innerHTML = ''; renderPast(); } return; }
+    if (want) return void enterPast();
     const s = R.last;
     if (!s || s.down) { el.innerHTML = modeBar() + `<div class="verdict">${s ? 'DB 에 접속하지 못해 지금 세션을 볼 수 없습니다.' : 'DB 에이전트의 첫 데이터를 기다리는 중입니다.'}</div>`; return; }
     el.innerHTML = modeBar() + sessionsHtml(s, 0) + waitsHtml();
@@ -332,7 +355,7 @@
     // 여러 세션을 한꺼번에 기다리면(줄 서서 기다리는 락) 가장 안쪽 것 아래에 한 번만 그린다
     const depthOf = (id, path = []) => { const x = byId.get(id); return !x || path.includes(id) || !x.blockedBy.length ? 0 : 1 + Math.max(...x.blockedBy.map((b) => depthOf(b, [...path, id]))); };
     const parent = new Map(waiting.map((x) => [x.id, x.blockedBy.length === 1 ? x.blockedBy[0] : [...x.blockedBy].map((b) => [b, depthOf(b)]).sort((a, b) => b[1] - a[1])[0][0]]));
-    const canKill = admin() && s.control && !then;
+    const canKill = admin() && s.control && !then, sq = sesQ.toLowerCase();
     const kill = (x) => (canKill ? ` <button class="chip" data-kill="cancel" data-pid="${x.id}" title="지금 도는 쿼리만 멈춥니다. 접속은 유지됩니다.">쿼리 취소</button> <button class="chip" data-kill="terminate" data-pid="${x.id}" title="접속 자체를 끊습니다. 열려 있던 트랜잭션은 되돌려집니다.">세션 끊기</button>` : '');
     const line = (x, depth, seen) => {
       if (!x) return '';
@@ -341,7 +364,7 @@
       seen.add(x.id);
       return `<div style="margin-left:${depth * 26}px;padding:7px 10px;border:1px solid var(--border);border-left:3px solid ${depth ? C.warn : C.crit};border-radius:6px;margin-top:6px">` +
         `<div>${depth ? '<span class="note">↳ 기다리는 중</span> ' : '<b>막고 있는 세션</b> '}<span class="st ${st[0]}">${st[1]}</span> <b class="mono">#${x.id}</b> <span class="note">${esc(x.user)}@${esc(x.client)}${x.app ? ' · ' + esc(x.app) : ''} · ${x.state === 'idle-tx' ? `트랜잭션을 연 지 ${fmtMs(x.xactMs)}` : `${fmtMs(x.runMs)} 째`}</span>${kill(x)}</div>` +
-        `<div class="mono" style="margin-top:4px;white-space:pre-wrap;word-break:break-all">${esc(x.sql || '(쿼리 없음)')}</div></div>` + kids.map((k) => line(k, depth + 1, seen)).join('');
+        dbMore.lockLine(x.lock) + `<div class="mono" style="margin-top:4px;white-space:pre-wrap;word-break:break-all">${esc(x.sql || '(쿼리 없음)')}</div></div>` + kids.map((k) => line(k, depth + 1, seen)).join('');
     };
     const who = isMy() ? 'GRANT PROCESS ON *.* TO 계정;' : 'GRANT pg_monitor TO 계정;';
     const perms =
@@ -351,19 +374,20 @@
       ? `<div class="verdict"><span class="st critical">✕ 락 대기</span> <b>${waiting.length}개</b> 세션이 <b>${roots.length}개</b> 세션 때문에 멈춰 ${then ? '있었습니다. 맨 위가 막고 있던 세션입니다.' : '있습니다. 맨 위의 "막고 있는 세션"이 끝나거나 취소되면 아래가 풀립니다.'}</div>` + roots.map((id) => line(byId.get(id) || { id, user: '?', client: '?', app: '', state: 'idle', runMs: 0, xactMs: 0, sql: '(다른 데이터베이스의 세션)', blockedBy: [] }, 0, new Set())).join('')
       : limited('locks') ? '' : `<div class="verdict"><span class="st ok">✓ 락 대기 없음</span> 서로 막고 ${then ? '있던' : '있는'} 세션이 ${then ? '없었습니다' : '없습니다'}.</div>`;
     const order = { lock: 0, active: 1, 'idle-tx': 2, idle: 3 };
-    const list = [...ss].sort((a, b) => order[a.state] - order[b.state] || b.runMs - a.runMs || b.xactMs - a.xactMs);
+    const list = ss.filter((x) => (!sesState || x.state === sesState) && (!sq || `${x.id} ${x.user} ${x.app} ${x.client} ${x.db || ''} ${x.sql} ${x.lock ? x.lock.obj : ''}`.toLowerCase().includes(sq))).sort((a, b) => order[a.state] - order[b.state] || b.runMs - a.runMs || b.xactMs - a.xactMs);
     const count = (k) => ss.filter((x) => x.state === k).length;
     return tree + (then ? '' : perms) +
       `<div class="panel" style="margin-top:12px"><h2>${then ? `${fmtTime(then)} 에 일하던 세션` : '지금 붙어 있는 세션'} <span class="note">${ss.length}개 — 실행 중 ${count('active')} · 락 대기 ${count('lock')} · 트랜잭션 열어 둠 ${count('idle-tx')} · 쉬는 중 ${then ? s.idle : count('idle')}${then ? (s.more ? ` · 이 밖에 ${s.more}개 더` : '') : ' · 5초마다 갱신'}</span></h2>` +
+      `<div class="stbar" style="margin-bottom:8px"><span class="seg" role="group" aria-label="상태로 거르기">${[['', '전체'], ['active', '실행 중'], ['lock', '락 대기'], ['idle-tx', '트랜잭션 열어 둠'], ['idle', '쉬는 중']].filter(([k]) => !k || !then || k !== 'idle').map(([k, n]) => `<button type="button" data-sesst="${k}" aria-pressed="${sesState === k}">${n}</button>`).join('')}</span><input class="inp" type="search" id="dbSesQ" placeholder="계정 · 주소 · DB · SQL 로 찾기" aria-label="세션 찾기" value="${esc(sesQ)}" style="width:min(260px,100%)"></div>` +
       (list.length
-        ? '<div class="mstack"><table class="rules"><thead><tr><th>상태</th><th>번호</th><th>누가 · 어디서</th><th>걸린 시간</th><th>쿼리</th><th></th></tr></thead><tbody>' +
+        ? '<div class="mstack"><table class="rules"><thead><tr><th>상태</th><th>번호</th><th>누가 · 어디서</th><th>데이터베이스</th><th>걸린 시간</th><th>쿼리</th><th></th></tr></thead><tbody>' +
           list.map((x) => {
             const st = STATE[x.state] || STATE.idle;
-            return `<tr><td><span class="st ${st[0]}">${st[1]}</span></td><td class="mono">#${x.id}</td><td>${esc(x.user)}<div class="note">${esc(x.client)}${x.app ? ' · ' + esc(x.app) : ''}</div></td>` +
-              `<td class="end">${x.state === 'idle' ? '–' : x.state === 'idle-tx' ? fmtMs(x.xactMs) : fmtMs(x.runMs)}${x.wait && x.state !== 'idle' ? `<div class="note">${esc(x.wait)}</div>` : ''}</td>` +
-              `<td class="mono full dbSql" data-sid="${esc(x.id)}" title="누르면 전체를 펼칩니다"><div class="${sqlOpen.has(String(x.id)) ? 'on' : ''}">${esc(x.sql || '')}</div></td><td style="white-space:nowrap">${x.state === 'idle' ? '' : kill(x)}</td></tr>`;
+            return `<tr><td><span class="st ${st[0]}">${st[1]}</span></td><td class="mono"><button class="linky" type="button" data-ses="${x.id}" aria-expanded="${sesOpen === x.id}" title="자세히 보기">#${x.id}</button></td><td>${esc(x.user)}<div class="note">${esc(x.client)}${x.app ? ' · ' + esc(x.app) : ''}</div></td><td>${esc(x.db || '–')}</td>` +
+              `<td class="end">${x.state === 'idle' ? (x.idleMs ? `<span class="note">쉰 지 ${fmtMs(x.idleMs)}</span>` : '–') : x.state === 'idle-tx' ? fmtMs(x.xactMs) : fmtMs(x.runMs)}${x.wait && x.state !== 'idle' ? `<div class="note">${esc(x.wait)}</div>` : ''}</td>` +
+              `<td class="mono full dbSql" data-sid="${esc(x.id)}" title="누르면 전체를 펼칩니다"><div class="${sqlOpen.has(String(x.id)) ? 'on' : ''}">${esc(x.sql || '')}</div></td><td style="white-space:nowrap">${x.state === 'idle' ? '' : kill(x)}</td></tr>` + (sesOpen === x.id ? `<tr class="dbDet"><td colspan="7">${dbMore.session(x, then, planHtml(plans.get(x.sql)))}</td></tr>` : '');
           }).join('') + '</tbody></table></div>'
-        : '<div class="empty">다른 세션이 없습니다.</div>') +
+        : `<div class="empty">${ss.length ? '조건에 맞는 세션이 없습니다.' : '다른 세션이 없습니다.'}</div>`) +
       (then ? '</div>' : (admin() ? (s.control ? '' : '<div class="note" style="margin-top:8px">쿼리 취소 · 세션 끊기는 DB 에이전트 설정(WATCHING_DB_CONTROL=0)으로 막혀 있습니다.</div>') : '<div class="note" style="margin-top:8px">보기 전용 계정은 쿼리를 취소하거나 세션을 끊을 수 없습니다.</div>') +
       `<div class="dbMsg note" style="margin-top:8px">${killMsg && Date.now() - killMsg.t < 30000 ? killMsg.html : ''}</div></div>`);
   }
@@ -395,7 +419,7 @@
     const head = R.slow.length
       ? `<div class="verdict"><span class="st warning">! 느린 쿼리 ${R.slow.length}종류</span> ${R.past ? '선택한 기간' : '최근 10분'} 동안 ${fmtMs(lim)} 넘게 걸린 실행이 <b>${R.slow.reduce((a, q) => a + q.n, 0)}번</b> 있었습니다. 시간을 가장 많이 쓴 것은 맨 위 문장입니다.</div>`
       : `<div class="verdict"><span class="st ok">✓ 느린 쿼리 없음</span> ${R.past ? '선택한 기간' : '최근 10분'} 동안 ${fmtMs(lim)} 넘게 걸린 쿼리가 없습니다. <span class="note">오른쪽 위 "기간"을 넓히면 지난 기록을 볼 수 있습니다.</span></div>`;
-    el.innerHTML = head +
+    el.innerHTML = head + dbMore.scatter(R, dot) +
       (R.slow.length
         ? '<div class="panel" style="margin-top:10px"><h2>시간을 많이 쓴 문장 <span class="note">값만 다른 같은 문장은 하나로 묶었습니다 · 누르면 실행 계획을 볼 수 있습니다</span></h2>' +
           R.slow.map((q, i) => {
@@ -425,6 +449,20 @@
 
   document.addEventListener('click', async (e) => {
     if (cur.kind !== 'db' || !e.target.closest('.dbBox')) return;
+    const se = e.target.closest('[data-ses]'), sf = e.target.closest('[data-sesst]'), dt = e.target.closest('[data-dot]'), sp = e.target.closest('[data-sesplan]'), qp = e.target.closest('[data-stplan]'), rq = e.target.closest('[data-dbreq]');
+    const again = () => (P ? renderPast() : renderSessions());
+    if (se) { sesOpen = sesOpen === Number(se.dataset.ses) ? null : Number(se.dataset.ses); return again(); }
+    if (sf) { sesState = sf.dataset.sesst; return again(); }
+    if (dt) { dot = dot === Number(dt.dataset.dot) ? null : Number(dt.dataset.dot); return renderSlow(); }
+    if (rq) { const { dbapp, dbreq } = rq.dataset; go('app', dbapp, 'dash'); if (window.activeView) setTimeout(() => activeView.open(dbreq), 400); return; }
+    if (sp || qp) {
+      const x = sp ? (R.last.sessions || []).find((y) => y.id === Number(sp.dataset.sesplan)) : ((R.stats && R.stats.stmts) || []).find((y) => y.k === qp.dataset.stplan), draw = sp ? again : renderSlow;
+      if (!x) return;
+      plans.set(x.sql, { status: 'wait' }); draw();
+      plans.set(x.sql, await runCmd({ kind: 'explain', sql: x.sql }));
+      if (here(sp ? 'sessions' : 'slow')) draw();
+      return;
+    }
     const goBtn = e.target.closest('button[data-dbgo]');
     if (goBtn) return go('db', cur.name, goBtn.dataset.dbgo);
     const k = e.target.closest('button[data-kill]');
@@ -452,7 +490,7 @@
     if (cell && !String(getSelection())) { const id = cell.dataset.sid, on = !sqlOpen.has(id); if (on) sqlOpen.add(id); else sqlOpen.delete(id); cell.firstElementChild.classList.toggle('on', on); return; }
     const srow = e.target.closest('.dbStmt');
     if (srow && !window.getSelection().toString()) {
-      openStmt = openStmt === srow.dataset.k ? null : srow.dataset.k; // 순서가 바뀌어도 누른 문장이 펼쳐져 있게 문장으로 기억한다
+      openStmt = openStmt === srow.dataset.k ? null : srow.dataset.k; loadTrend(); // 순서가 바뀌어도 누른 문장이 펼쳐져 있게 문장으로 기억한다
       return renderSlow();
     }
     const row = e.target.closest('.dbSlow');
@@ -463,6 +501,29 @@
     }
   });
 
+  async function loadTrend() {
+    const q = openStmt && R && ((R.stats && R.stats.stmts) || []).find((x, i) => String(x.id || x.sql || x.shape || i) === openStmt);
+    if (!q || !q.k) return;
+    const name = cur.name, rows = await fetch(`/api/db/${encodeURIComponent(name)}/stmt?k=${q.k}&from=${R.from}&to=${R.to}`).then((r) => (r.ok ? r.json() : [])).catch(() => []);
+    if (cur.name !== name || !here('slow')) return;
+    trend = { k: q.k, rows };
+    renderSlow();
+  }
+  const typed = (id, set) => {
+    const run = (e) => { if (e.target.id !== id || (e.type === 'input' && e.isComposing)) return; set(e.target.value.trim()); const at = e.target.selectionStart; draw(); const n = $(id); if (n) { n.focus(); try { n.setSelectionRange(at, at); } catch { /* 자리를 옮기지 못해도 된다 */ } } };
+    document.addEventListener('input', run); document.addEventListener('compositionend', run);
+  };
+  typed('dbSesQ', (x) => { sesQ = x; });
+  typed('dbConfQ', (x) => { confQ = x; });
+  document.addEventListener('change', (e) => { if (e.target.matches('[data-dbtsort]')) { tsort = e.target.value; draw(); } });
+  function draw() {
+    if (here('dash')) { renderDash(); redraw(); }
+    else if (here('sessions')) { if (P) renderPast(); else renderSessions(); }
+    else if (here('slow')) renderSlow();
+    else if (here('tables')) box('tables').innerHTML = tablesHtml();
+    else if (here('conf')) box('conf').innerHTML = dbMore.conf(R, confQ);
+  }
+  const busyTyping = () => { const a = document.activeElement; return !!(a && a.closest('.dbBox') && a.matches('input[type=search], select')) || [...plans.values()].some((p) => p.status === 'wait'); };
   async function load() {
     if (cur.kind !== 'db') return;
     const name = cur.name, same = still();
@@ -472,14 +533,16 @@
     const d = res && res.ok ? await res.json() : null;
     if (!d || !same()) return;
     R = { name, from, to, past: !!(RANGE || FIXED), ...d };
-    if (here('dash')) { renderDash(); redraw(); }
-    else if (here('sessions')) renderSessions();
-    else if (here('slow') && ![...plans.values()].some((p) => p.status === 'wait')) renderSlow();
+    if (here('dash')) draw();
+    else if (busyTyping()) return; // 찾는 글을 치거나 고르는 중이면 다시 그리지 않는다
+    else if (here('sessions')) renderSessions(); // 지난 시점을 보는 중이면 그대로 둔다
+    else draw();
+    if (here('slow') && openStmt && (!trend || trend.at !== R.stats.t)) { loadTrend(); if (trend) trend.at = R.stats && R.stats.t; }
   }
   setInterval(() => {
     if (cur.kind !== 'db') { key = ''; return; }
     const k = `${cur.name}|${cur.page}|${RANGE}|${FIXED ? FIXED.from : ''}`;
-    if (k !== key) { key = k; if (!R || R.name !== cur.name) { R = null; openSql = null; openStmt = null; plans.clear(); } load(); }
+    if (k !== key) { key = k; if (!R || R.name !== cur.name) { R = null; openSql = null; openStmt = null; trend = null; dot = null; sesOpen = null; plans.clear(); } load(); }
   }, 300);
   setInterval(() => { if (cur.kind === 'db' && !FIXED) load(); }, 5000);
 })();

@@ -15,6 +15,7 @@ module.exports = function createAuth(storage, opt = {}) {
   const COOKIE = `watching_sid_${opt.port || 0}`;
   let users = storage.getSetting('users') || [];
   const sessions = new Map(Object.entries(storage.getSetting('sessions') || {}));
+  const seenAt = new Map(); // 계정 -> 마지막으로 화면을 쓴 때 (저장은 10분에 한 번만)
   const fails = new Map(); // 주소 -> {n, until}
 
   const saveUsers = () => storage.setSetting('users', users);
@@ -26,7 +27,7 @@ module.exports = function createAuth(storage, opt = {}) {
   // 볼 수 있는 대상(scope): ['app:shop-api', 'server:*'] 처럼 적는다. 비어 있으면 전체. 관리자는 항상 전체.
   const cleanScope = (v) => [...new Set((Array.isArray(v) ? v : []).map((x) => String(x)).filter((x) => /^(server|net|app|db|web|url|mw|job|game|project):.{1,120}$/.test(x)))].slice(0, 200);
   const scopeOf = (u) => (u.role === 'admin' ? [] : cleanScope(u.scope));
-  const pub = (u) => ({ name: u.name, role: u.role, created: u.created, scope: scopeOf(u) });
+  const pub = (u) => ({ name: u.name, role: u.role, created: u.created, scope: scopeOf(u), seen: Math.max(u.seen || 0, seenAt.get(u.name) || 0), online: Date.now() - (seenAt.get(u.name) || 0) < 90000 });
   const admins = () => users.filter((u) => u.role === 'admin').length;
 
   function check(name, pw) {
@@ -65,6 +66,7 @@ module.exports = function createAuth(storage, opt = {}) {
       return null;
     }
     const u = find(s.user);
+    if (u) { const now = Date.now(); seenAt.set(u.name, now); if (now - (u.seen || 0) > 600000) { u.seen = now; saveUsers(); } }
     return u ? { name: u.name, role: u.role, scope: scopeOf(u) } : null;
   }
   function open(res, u) {
@@ -145,6 +147,17 @@ module.exports = function createAuth(storage, opt = {}) {
       if (wrong.length) return [400, { error: `알 수 없는 대상 표기입니다: ${wrong.slice(0, 3).map((x) => String(x).slice(0, 40)).join(', ')} — "server:이름", "app:이름", "project:이름" 처럼 적습니다 (종류: server · app · db · net · web · url · game · project)` }];
       if (body.scope.length > 200) return [400, { error: '대상은 200개까지 고를 수 있습니다' }];
       u.scope = cleanScope(body.scope);
+      saveUsers();
+      return [200, { user: pub(u) }];
+    }
+    if (/^\/api\/users\/[^/]+\/role$/.test(pathname) && req.method === 'POST') {
+      if (me.role !== 'admin') return [403, { error: '관리자만 바꿀 수 있습니다' }];
+      const u = find(dec(pathname.slice(11, -5)));
+      if (!u) return [404, { error: '없는 계정입니다' }];
+      if (!['admin', 'viewer'].includes(body.role)) return [400, { error: '권한은 관리자(admin) 또는 보기 전용(viewer)입니다' }];
+      if (u.name === me.name) return [400, { error: '지금 로그인한 계정의 권한은 바꿀 수 없습니다' }];
+      if (u.role === 'admin' && body.role !== 'admin' && admins() <= 1) return [400, { error: '마지막 관리자입니다' }];
+      u.role = body.role;
       saveUsers();
       return [200, { user: pub(u) }];
     }

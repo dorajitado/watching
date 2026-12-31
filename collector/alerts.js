@@ -6,6 +6,7 @@ const { mailAddrs } = require('./clean');
 const { buildMail } = require('./mail-template');
 
 module.exports = function createAlerts(S) {
+  const INC = S.storage.incidents;
   const { storage, targets, servers, events, broadcast, DASH_URL, RETRY_MS } = S;
 
   // 화면으로 내보낼 때는 비밀번호를 빼고, 저장돼 있는지만 알려 준다
@@ -33,6 +34,28 @@ module.exports = function createAlerts(S) {
     if (Object.keys(p.names).some((n) => procKey(n) === key)) return true;
     return (p.cmds || []).some((c) => c.toLowerCase().includes(String(w.value).toLowerCase()));
   }
+  // 켜짐 · 꺼짐이 바뀐 때를 남긴다
+  storage.db.exec('CREATE TABLE IF NOT EXISTS watch_log (id TEXT, t REAL, hit REAL, PRIMARY KEY (id, t)) WITHOUT ROWID');
+  const wLast = new Map(storage.db.prepare('SELECT id, t, hit FROM watch_log w WHERE t = (SELECT max(t) FROM watch_log x WHERE x.id = w.id)').all().map((r) => [r.id, r]));
+  const wPut = storage.db.prepare('INSERT OR REPLACE INTO watch_log VALUES (?, ?, ?)');
+  function turned(w, hit) {
+    const l = wLast.get(w.id);
+    if (l && !!l.hit === hit) return;
+    const r = { id: w.id, t: Date.now(), hit: hit ? 1 : 0, first: !l };
+    wLast.set(w.id, r);
+    try { wPut.run(r.id, r.t, r.hit); storage.db.prepare('DELETE FROM watch_log WHERE id = ? AND t < ?').run(w.id, Date.now() - 90 * 86400000); } catch { /* 다음에 */ }
+  }
+  S.watchInfo = (server) => {
+    const procs = ((S.procs && S.procs.live(server)) || {}).rows || [], out = {};
+    for (const w of S.watches) {
+      if (w.server !== server) continue;
+      const log = storage.db.prepare('SELECT t, hit FROM watch_log WHERE id = ? ORDER BY t DESC LIMIT 200').all(w.id), offs = [];
+      log.forEach((r, i) => { if (!r.hit) offs.push({ from: r.t, to: i ? log[i - 1].t : null }); });
+      const hit = procs.filter((p) => (w.kind === 'port' ? (p.ports || []).includes(Number(w.value)) : procKey(p.name) === procKey(w.value) || String(p.cmd || '').toLowerCase().includes(String(w.value).toLowerCase())));
+      out[w.id] = { since: log[0] ? log[0].t : 0, first: log.length === 1, offs: offs.slice(0, 5), offs7d: offs.filter((o) => o.from > Date.now() - 7 * 86400000).length, procs: hit.slice(0, 5).map((p) => ({ pid: p.pid, name: p.name, cmd: p.cmd, start: p.start, user: p.user })) };
+    }
+    return out;
+  };
   function checkWatches(server) {
     const sv = servers.get(server);
     if (!sv) return;
@@ -40,6 +63,7 @@ module.exports = function createAlerts(S) {
       if (w.server !== server) continue;
       const hit = watchHit(w, sv.procs);
       if (hit === null) continue;
+      turned(w, hit);
       setAlert(`watch:${w.id}`, !hit, 'critical', w.kind === 'proc' ? `프로세스 중지됨 (${w.value})` : `포트 닫힘 (${w.value})`, w.kind === 'proc' ? '이 이름으로 실행 중인 프로그램이 없습니다' : '이 포트로 접속을 받는 프로그램이 없습니다', { kind: 'server', name: server });
     }
   }
@@ -52,10 +76,18 @@ module.exports = function createAlerts(S) {
   // 알림이 몰릴 때 메일이 쏟아지지 않게, 5초 동안 모아서 한 통으로 보낸다
   let mailQueue = [];
   let mailTimer = null;
+  // 받을 곳에 정해 둔 대상(server:이름 · server:* · group:묶음, 비면 모두)에 드는 알림인가
+  function forTarget(want, target) {
+    if (!want) return true;
+    if (!target) return false;
+    if (want === `${target.kind}:${target.name}` || want === `${target.kind}:*`) return true;
+    const m = want.startsWith('group:') ? S.meta.of(target.kind, target.name) : null;
+    return !!(m && m.group === want.slice(6));
+  }
   // 이 알림을 받을 사람: 기본 받는 주소 + 그 대상에 따로 정한 사람 (only 면 그 사람에게만)
   function mailTo(ev) {
     const key = ev.target ? `${ev.target.kind}:${ev.target.name}` : '';
-    const hit = (S.rules.notify.routes || []).filter((r) => key && (r.target === key || r.target === `${ev.target.kind}:*`));
+    const hit = (S.rules.notify.routes || []).filter((r) => key && forTarget(r.target, ev.target));
     const base = hit.some((r) => r.only) ? [] : mailAddrs(S.rules.mail.to);
     return [...new Set([...base, ...hit.flatMap((r) => mailAddrs(r.to))])].sort();
   }
@@ -74,7 +106,9 @@ module.exports = function createAlerts(S) {
       for (const [to, list] of groups) {
         const mail = buildMail(list.slice(0, 30), { dashUrl: DASH_URL });
         const cfg = { ...S.rules.mail, to };
+        const log = INC.sent('mail', to, list.map((e) => `${e.target ? (e.target.label || e.target.name) + ' · ' : ''}${e.title}`).join(' / '), list[0].level);
         deliver(() => sendMail(cfg, mail.subject, mail.text, mail.html), (r) => {
+          log(r);
           if (!r.ok && (!S.mailLast || S.mailLast.ok)) console.error(`메일 전송 실패: ${r.error}${r.retrying ? ' (다시 보냅니다)' : ''}`);
           S.mailLast = r;
         });
@@ -158,25 +192,31 @@ module.exports = function createAlerts(S) {
 
   function notify(ev) {
     const w = S.rules.webhook;
-    if (!w.levels.includes(ev.level)) return;
-    const owner = S.ownerOf(ev.target);
-    const text = `[Watching · ${LEVEL_LABEL[ev.level] || ev.level}] ${ev.target ? S.labelOf(ev.target) + ' · ' : ''}${ev.title}${ev.detail ? ' — ' + ev.detail : ''}${owner ? ` · 담당 ${owner}` : ''}`;
-    if (S.rules.mail.host) queueMail(ev.target ? { ...ev, target: { ...ev.target, label: S.labelOf(ev.target), owner } } : ev);
-    if (!w.url) return;
-    const to = w.url;
-    deliver(() => sendWebhook(to, text), (r) => {
+    const owner = S.ownerOf(ev.target), main = w.levels.includes(ev.level);
+    const hooks = [...(w.url && main ? [{ name: '', url: w.url }] : []), ...(w.more || []).filter((h) => h.levels.includes(ev.level) && forTarget(h.target, ev.target))];
+    if (!hooks.length && !(main && S.rules.mail.host)) return;
+    const text = `[Watching · ${LEVEL_LABEL[ev.level] || ev.level}] ${ev.target ? S.labelOf(ev.target) + ' · ' : ''}${ev.title}${ev.detail ? ' — ' + ev.detail : ''}${owner ? ` · 담당 ${owner}` : ''}\n${new Date(ev.t).toLocaleString('ko-KR')} · ${ev.target ? `${DASH_URL}/#/${ev.target.kind}/${encodeURIComponent(ev.target.name)}` : DASH_URL + '/#/events'}`;
+    if (main && S.rules.mail.host) queueMail(ev.target ? { ...ev, target: { ...ev.target, label: S.labelOf(ev.target), owner } } : ev);
+    for (const h of hooks) {
+      let host = h.url; try { host = new URL(h.url).host; } catch { /* 주소 그대로 */ }
+      const log = INC.sent('webhook', h.name ? `${h.name} (${host})` : host, `${ev.target ? S.labelOf(ev.target) + ' · ' : ''}${ev.title}`, ev.level); // 웹훅 주소에는 비밀 값이 들어 있어 서버 이름만 남긴다
+      deliver(() => sendWebhook(h.url, text), (r) => {
+      log(r);
       if (!r.ok && (!S.webhookLast || S.webhookLast.ok)) console.error(`알림 전송 실패: ${r.error || 'HTTP ' + r.status}${r.retrying ? ' (다시 보냅니다)' : ''}`);
       S.webhookLast = r;
-    });
+      });
+    }
   }
 
   // ---------- 이벤트(알림) ----------
-  let eventSeq = storage.maxEventId();
-  function pushEvent(level, title, detail, target) {
+  let eventSeq = Math.max(storage.maxEventId(), INC.maxId());
+  // key: 이어지는 문제(setAlert)의 이름표. 없으면 한 번뿐인 일(설정이 바뀜 · 교착 상태 등)로 남긴다
+  function pushEvent(level, title, detail, target, key) {
     const ev = { id: ++eventSeq, t: Date.now(), level, title, detail, target };
     if (muted(target)) { ev.muted = true; ev.detail = `${detail || ''}${detail ? ' · ' : ''}점검 중이라 보내지 않음`; } // 점검 중: 기록만 하고 보내지 않는다
     events.push(ev);
     storage.event(ev);
+    if (level !== 'ok') INC.add(key || 'once:' + ev.id, ev, !key);
     if (!ev.muted) notify(ev);
     if (events.length > 300) events.shift();
     broadcast('event', ev);
@@ -202,6 +242,7 @@ module.exports = function createAlerts(S) {
     alertState.set(k, true);
     unchecked.add(k);
   }
+  INC.settle(firing, aliveUntil || START_AT, () => ++eventSeq);
   let firingSaved = JSON.stringify([...firing]);
   setInterval(() => { const now = JSON.stringify([...firing]); if (now !== firingSaved) { firingSaved = now; storage.setSetting('firing', [...firing]); } }, 3000).unref();
   // 다시 켠 지 10분이 지나도록 확인할 길이 없는 알림(기준이 꺼졌거나 감시를 지운 경우)은 닫는다. 대상이 응답하지 않아 확인하지 못하는 것은 그대로 둔다.
@@ -211,6 +252,7 @@ module.exports = function createAlerts(S) {
       if (!f || (f.target && alertState.get(`alive:${f.target.kind}:${f.target.name}`))) continue;
       firing.delete(k);
       alertState.delete(k);
+      INC.end(k, Date.now(), '수집 서버를 다시 켠 뒤로는 확인되지 않음', null, f.ack);
       pushEvent('ok', `${f.title} 해소`, '수집 서버를 다시 켠 뒤로는 이 문제가 확인되지 않습니다', f.target);
     }
     unchecked.clear();
@@ -230,13 +272,14 @@ module.exports = function createAlerts(S) {
     if (on === (alertState.get(key) || false)) return;
     alertState.set(key, on);
     const was = on ? null : firing.get(key);
+    if (!on) INC.end(key, Date.now(), detail, was && was.level, was && was.ack);
     if (on) firing.set(key, { level, title, detail, target, since: Date.now(), last: Date.now(), ...(muted(target) ? { heldBack: true } : {}) }); else firing.delete(key);
     // 누가 맡아 보던 문제였는지를 해소 기록에 남긴다
-    pushEvent(on ? level : 'ok', on ? title : `${title} 해소`, was && was.ack ? `${detail} · 확인: ${was.ack.owner || was.ack.by}` : detail, target);
+    pushEvent(on ? level : 'ok', on ? title : `${title} 해소`, was && was.ack ? `${detail} · 확인: ${was.ack.owner || was.ack.by}` : detail, target, on ? key : undefined);
   }
 
   // 조건이나 감시를 지우면 그것으로 울리던 알림은 기록 없이 내린다 (남겨 두면 "켜져 있는 문제"에 계속 보이고 다시 알리기도 이어진다)
-  function hushAlert(key) { for (const m of [alertState, firing, heldSince, calmSince, unchecked]) m.delete(key); }
+  function hushAlert(key) { INC.end(key, Date.now(), '조건을 지우거나 바꿔서 닫힘'); for (const m of [alertState, firing, heldSince, calmSince, unchecked]) m.delete(key); }
 
   // ---------- 알림 확인 · 담당자 ----------
   // "내가 보고 있다"는 표시. 확인한 문제는 풀릴 때까지 다시 알리지 않는다 (기록과 해소 알림은 그대로).
@@ -256,7 +299,7 @@ module.exports = function createAlerts(S) {
     if (!every) return;
     const now = Date.now();
     for (const [k, f] of firing) {
-      if (f.target && f.target.kind && !targets.has(`${f.target.kind}:${f.target.name}`)) { firing.delete(k); alertState.delete(k); continue; } // 지운 대상의 알림은 다시 보내지 않는다
+      if (f.target && f.target.kind && !targets.has(`${f.target.kind}:${f.target.name}`)) { hushAlert(k); continue; } // 지운 대상의 알림은 다시 보내지 않는다
       if (now - f.last < every || muted(f.target) || f.ack) continue; // 확인한 문제는 다시 알리지 않는다
       f.last = now;
       notify({ t: now, level: f.level, title: `${f.title} (${Math.round((now - f.since) / 60000)}분째 계속)`, detail: f.detail, target: f.target, repeat: true });
@@ -267,41 +310,73 @@ module.exports = function createAlerts(S) {
   // 기본 항목(위의 rules)으로 부족할 때, 지표·방향·기준값·지속 시간·등급을 골라 만든 조건
   const CUSTOM = require('./custom-metrics');
   const metricOf = (kind, id) => (Object.hasOwn(CUSTOM, kind) ? CUSTOM[kind].find((m) => m[0] === id) : null);
+  const SVC_M = ['tps', 'avg', 'errRate', 'errs']; // 기능 하나만 볼 때 쓸 수 있는 지표
+  const svcOk = (r) => !r.svc || (r.kind === 'app' && r.target && !String(r.target).startsWith('group:') && [r, ...(Array.isArray(r.and) ? r.and : [])].every((x) => x && SVC_M.includes(x.metric)));
   const cleanCustom = (list) =>
     (Array.isArray(list) ? list : [])
-      .filter((r) => r && metricOf(r.kind, r.metric) && r.value !== '' && r.value != null && isFinite(Number(r.value)))
+      .filter((r) => r && metricOf(r.kind, r.metric) && r.value !== '' && r.value != null && isFinite(Number(r.value)) && svcOk(r))
       .slice(0, 50)
       .map((r) => ({
+        // on: 잠시 꺼 두기, and: 함께 보는 조건(모두 · 하나라도), times · within: 몇 분 동안 몇 번 넘으면
+        ...(r.on === false ? { on: false } : {}),
+        ...(r.svc ? { svc: String(r.svc).replace(/[\u0000-\u001f]/g, ' ').trim().slice(0, 200) } : {}),
+        ...(() => { const more = (Array.isArray(r.and) ? r.and : []).filter((x) => x && metricOf(r.kind, x.metric) && x.value !== '' && x.value != null && isFinite(Number(x.value))).slice(0, 4).map((x) => ({ metric: x.metric, op: x.op === '<=' ? '<=' : '>=', value: Number(x.value) })); return more.length ? { and: more, join: r.join === 'or' ? 'or' : 'and' } : {}; })(),
+        ...(Math.round(Number(r.times)) > 1 ? { times: Math.min(100, Math.round(Number(r.times))), within: Math.max(1, Math.min(1440, Math.round(Number(r.within) || 10))) } : {}),
         id: typeof r.id === 'string' && /^[a-f0-9]{10}$/.test(r.id) ? r.id : crypto.randomBytes(5).toString('hex'),
         name: String(r.name || '').replace(/[\u0000-\u001f]/g, ' ').trim().slice(0, 60) || metricOf(r.kind, r.metric)[1],
         kind: r.kind, target: String(r.target || '').slice(0, 100), metric: r.metric, op: r.op === '<=' ? '<=' : '>=',
         value: Number(r.value), for: Math.max(0, Math.min(3600, Math.round(Number(r.for) || 0))), level: ['warning', 'serious', 'critical'].includes(r.level) ? r.level : 'warning',
       }));
   let customRules = cleanCustom(storage.getSetting('customRules'));
+  const counts = new Map(); // "몇 번" 조건: 알림 이름표 → { 지금 넘어 있나, 넘은 때들 }
+  const inRule = (want, kind, name) => { if (!want || want === name) return true; if (!want.startsWith('group:')) return false; const m = S.meta.of(kind, name); return !!m && m.group === want.slice(6); };
   const customKey = (r, name) => `custom:${r.id}:${name}`;
-  function checkCustom(kind, name, values) {
+  S.svcRules = (name) => [...new Set(customRules.filter((r) => r.svc && r.on !== false && r.kind === 'app' && r.target === name).map((r) => r.svc))];
+  function checkCustom(kind, name, values, svc = '') {
     for (const r of customRules) {
-      if (r.kind !== kind || (r.target && r.target !== name) || !(r.metric in values)) continue;
-      const v = values[r.metric], m = metricOf(kind, r.metric);
-      const hit = v != null && isFinite(v) && (r.op === '<=' ? v <= r.value : v >= r.value);
+      if (r.on === false || (r.svc || '') !== svc || r.kind !== kind || !inRule(r.target, kind, name)) continue;
+      const all = [r, ...(r.and || [])], has = all.filter((x) => x.metric in values);
+      if (!has.length || (has.length < all.length && r.join !== 'or')) continue; // 이번에 오지 않은 값이 있으면 앞의 판정을 그대로 둔다
+      const hits = has.map((x) => { const v = values[x.metric]; return v != null && isFinite(v) && (x.op === '<=' ? v <= x.value : v >= x.value); });
+      const hit = r.join === 'or' ? hits.some(Boolean) : hits.every(Boolean);
       const key = customKey(r, name);
-      setAlert(key, held(key, hit, r.for), r.level, r.name, `${m[1]} ${v == null ? '–' : Number(v.toFixed(1))}${m[2]} (기준 ${r.value}${m[2]} ${r.op === '<=' ? '이하' : '이상'})`, { kind, name }, true);
+      let on = held(key, hit, r.for);
+      const text = has.map((x) => { const v = values[x.metric], m = metricOf(kind, x.metric); return `${m[1]} ${v == null ? '–' : Number(v.toFixed(1))}${m[2]} (기준 ${x.value}${m[2]} ${x.op === '<=' ? '이하' : '이상'})`; }).join(r.join === 'or' ? ' 또는 ' : ' · ');
+      let extra = r.for && on ? ` · ${r.for}초 넘게 이어짐` : '';
+      if (r.times) { // 몇 분 동안 몇 번: 조건에 "새로 들어간" 때만 한 번으로 센다
+        const now = Date.now(), c = counts.get(key) || counts.set(key, { was: false, at: [] }).get(key);
+        const real = hit && (!r.for || (heldSince.has(key) && now - heldSince.get(key) >= r.for * 1000 - 500) || alertState.get(key));
+        if (real && !c.was) c.at.push(now);
+        c.was = real;
+        c.at = c.at.filter((t) => now - t < r.within * 60000).slice(-200);
+        on = c.at.length >= r.times;
+        extra = ` · 최근 ${r.within}분 동안 ${c.at.length}번`;
+      }
+      setAlert(key, on, r.level, r.name, (svc ? `${svc} (최근 1분) · ` : '') + text + extra, { kind, name }, true);
     }
   }
   // 조건을 지우거나 바꾸면 그 조건으로 울리던 알림은 조용히 내린다
   function setCustomRules(list) {
     const next = cleanCustom(list);
     const keep = new Set(next.map((r) => JSON.stringify(r)));
-    for (const r of customRules) if (!keep.has(JSON.stringify(r))) for (const k of [...alertState.keys()]) if (k.startsWith(`custom:${r.id}:`)) hushAlert(k);
+    for (const r of customRules) if (!keep.has(JSON.stringify(r))) for (const k of [...alertState.keys()]) if (k.startsWith(`custom:${r.id}:`)) { hushAlert(k); counts.delete(k); }
     customRules = next;
     storage.setSetting('customRules', customRules);
   }
   // 하나씩 더하고 지운다: 화면이 가진 목록이 낡았거나 비어 있어도 다른 조건을 건드리지 않는다
   function addCustomRule(r) {
     const [one] = cleanCustom([{ ...(r && typeof r === 'object' ? r : {}), id: undefined }]);
-    if (!one) return { error: '대상 종류 · 지표 · 기준값(숫자)을 확인해 주세요' };
+    if (!one) return { error: r && r.svc ? '기능 하나만 볼 때는 애플리케이션을 하나 고르고, 초당 처리량 · 평균 응답시간 · 에러율 · 실패한 요청 수 중에서 고르세요' : '대상 종류 · 지표 · 기준값(숫자)을 확인해 주세요' };
     if (customRules.length >= 50) return { error: '조건은 50개까지 만들 수 있습니다. 쓰지 않는 것을 지워 주세요' };
     setCustomRules([...customRules, one]);
+    return { rule: one };
+  }
+  function editCustomRule(r) {
+    const old = customRules.find((x) => x.id === (r && r.id));
+    if (!old) return { error: '이미 지워진 조건입니다' };
+    const [one] = cleanCustom([{ ...old, ...r }]);
+    if (!one) return { error: r.svc ? '기능 하나만 볼 때는 애플리케이션을 하나 고르고, 초당 처리량 · 평균 응답시간 · 에러율 · 실패한 요청 수 중에서 고르세요' : '지표와 기준값(숫자)을 확인해 주세요' };
+    setCustomRules(customRules.map((x) => (x === old ? one : x)));
     return { rule: one };
   }
   function delCustomRule(id) {
@@ -328,5 +403,5 @@ module.exports = function createAlerts(S) {
     }
   }
 
-  Object.assign(S, { addCustomRule, delCustomRule, hushAlert, firingList, ackAlert, unackAlert, deliver, muteState, setMute, endMute, schedNow, setMuteSched, publicRules, ruleOf, heldSince, held, procKey, watchHit, checkWatches, LEVEL_LABEL, mailTo, queueMail, notify, pushEvent, alertState, START_AT, aliveUntil, firing, setAlert, cleanCustom, customKey, checkCustom, setCustomRules, customState, checkAlive });
+  Object.assign(S, { editCustomRule, addCustomRule, delCustomRule, hushAlert, firingList, ackAlert, unackAlert, deliver, muteState, setMute, endMute, schedNow, setMuteSched, publicRules, ruleOf, heldSince, held, procKey, watchHit, checkWatches, LEVEL_LABEL, mailTo, queueMail, notify, pushEvent, alertState, START_AT, aliveUntil, firing, setAlert, cleanCustom, customKey, checkCustom, setCustomRules, customState, checkAlive });
 };

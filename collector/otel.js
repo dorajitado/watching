@@ -6,6 +6,7 @@
 //     OTEL_EXPORTER_OTLP_PROTOCOL=http/json            ← JSON 만 받는다 (protobuf 는 받지 않는다)
 //     OTEL_EXPORTER_OTLP_HEADERS=x-watching-key=<프로젝트 키>
 //     OTEL_SERVICE_NAME=<대시보드에 나올 이름>
+const { redisName } = require('../agent/mq.js');
 const KIND_SERVER = 2, KIND_CLIENT = 3, KIND_PRODUCER = 4, KIND_CONSUMER = 5;
 
 module.exports = function createOtel({ ingest, scope = { get: () => null, run: (_, f) => f() }, waitMs = 120000 }) {
@@ -33,7 +34,15 @@ module.exports = function createOtel({ ingest, scope = { get: () => null, run: (
     const el = Math.max(0, ms(sp.endTimeUnixNano) - ms(sp.startTimeUnixNano));
     const err = sp.status && sp.status.code === 2 ? String(sp.status.message || a['exception.message'] || 'error').slice(0, 300) : null;
     const sql = a['db.statement'] || a['db.query.text'];
-    if (a['db.system'] || a['db.system.name'] || sql) {
+    const sys = a['db.system'] || a['db.system.name'], mq = a['messaging.system'];
+    if (sys === 'redis' || sys === 'mongodb') {
+      // 문장에는 값이 들어 있을 수 있어 명령과 키의 모양만 쓴다
+      const w = String(sql || sp.name).trim().split(/\s+/), op = String(a['db.operation.name'] || a['db.operation'] || w[0] || ''), coll = a['db.collection.name'] || a['db.mongodb.collection'] || '';
+      const name = sys === 'redis' ? redisName(op, sql && w.length > 1 ? w.slice(1, 4) : []) || 'Redis ' + op.toUpperCase() : `MongoDB ${op} ${[a['db.namespace'] || a['db.name'], coll].filter(Boolean).join('.')}`.trim();
+      return { t: 'api', kind: sys, name, target: `${a['server.address'] || a['net.peer.name'] || sys}${a['server.port'] || a['net.peer.port'] ? ':' + (a['server.port'] || a['net.peer.port']) : ''}`, off, el, err };
+    }
+    if (sp.kind === KIND_PRODUCER && (mq === 'kafka' || mq === 'rabbitmq')) return { t: 'api', kind: mq, name: `${mq === 'kafka' ? 'Kafka' : 'RabbitMQ'} 보내기 ${a['messaging.destination.name'] || a['messaging.destination'] || sp.name}`, target: a['server.address'] || a['net.peer.name'] || mq, off, el, err };
+    if (sys || sql) {
       const target = `${a['db.name'] || a['db.namespace'] || a['db.system'] || a['db.system.name'] || 'db'}@${a['server.address'] || a['net.peer.name'] || 'db'}`;
       return { t: 'sql', name: String(sql || sp.name).slice(0, 4000), target, off, el, err };
     }
@@ -92,6 +101,13 @@ module.exports = function createOtel({ ingest, scope = { get: () => null, run: (
         if (r.parentSpanId && !byId.has(r.parentSpanId)) { tx.parent = links.get(r.parentSpanId) || undefined; tx.from = r.parentSpanId; } // from: 부른 쪽을 찾는 데만 쓴다 (부른 쪽이 나중에 도착할 수 있다)
         const ip = a['client.address'] || a['http.client_ip'] || a['net.sock.peer.addr'] || a['network.peer.address'];
         if (ip) tx.ip = String(ip);
+        if (method) { // 규격의 이름이 새것(url.path)과 옛것(http.target) 두 가지다
+          const q = a['url.query'], path = a['http.target'] || (a['url.path'] ? String(a['url.path']) + (q ? '?' + q : '') : a['url.full'] || a['http.url'] || route);
+          const one = (k) => { const v = a['http.request.header.' + k]; return v == null ? undefined : String(Array.isArray(v) ? v[0] : v); };
+          const h = { host: a['server.address'] || a['http.host'] || a['net.host.name'] || one('host'), 'user-agent': a['user_agent.original'] || a['http.user_agent'] || one('user-agent'), referer: one('referer'), 'content-type': one('content-type') };
+          for (const k of Object.keys(h)) if (h[k] == null) delete h[k]; else h[k] = String(h[k]);
+          if (path) tx.http = { m: String(method), url: String(path), st: Number(a['http.response.status_code'] || a['http.status_code']) || undefined, rl: a['http.response.body.size'] != null ? Number(a['http.response.body.size']) : undefined, h };
+        }
         // 아래 구간들을 시작 순서대로 단계로 편다 (다른 요청의 시작점은 건너뛴다)
         const walked = new Set(); // 잘못된 데이터가 서로를 부모로 가리켜도 끝없이 돌지 않게
         const walk = (id) => {

@@ -91,7 +91,7 @@ test('포트 확인: 열려 있으면 정상, 닫히면 실패로 알린다', as
   await new Promise((r) => srv.close(r));
   assert.equal((await c.post('/api/urls', { name: 'shut', url: `tcp://127.0.0.1:${port}`, interval: 10 })).status, 200);
   const shut = await until(async () => ((await c.snapshot()).urls.shut || { checks: [] }).checks.at(-1));
-  assert.equal(shut.ok, false); assert.equal(shut.error, '포트가 닫혀 있습니다');
+  assert.equal(shut.ok, false); assert.match(shut.error, /^포트가 닫혀 있습니다/);
 });
 
 test('점검 예약: 정한 시간에는 저절로 끄고, 묶음으로도 고를 수 있으며, "지금 다시 켜기"는 이번만 건너뛴다', async () => {

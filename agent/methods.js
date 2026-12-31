@@ -31,7 +31,7 @@ function createMethods({ tracer, cwd = process.cwd(), only = '', ignore = '', de
   let acorn = null;
   const root = cwd.replace(/\\/g, '/').replace(/\/$/, '') + '/';
   // 빼는 것은 에이전트의 파일뿐이다. 폴더째 빼면, 에이전트를 앱과 같은 폴더에 둔 경우 앱의 함수가 하나도 나오지 않는다
-  const own = new Set(['auto.js', 'tracer.js', 'methods.js', 'vendor/acorn.js', 'server-agent.js', 'db-agent.js', 'snmp-agent.js'].map((f) => path.join(__dirname, f).replace(/\\/g, '/').toLowerCase()));
+  const own = new Set(['auto.js', 'tracer.js', 'methods.js', 'mq.js', 'vendor/acorn.js', 'server-agent.js', 'db-agent.js', 'snmp-agent.js'].map((f) => path.join(__dirname, f).replace(/\\/g, '/').toLowerCase()));
   const parts = String(only || '').split(/[,;\s]+/).filter(Boolean), isFile = (p) => /[\\/]|\.[cm]?[jt]s$|^\*+$/.test(p);
   const want = globs(parts.filter(isFile).join()), wantFn = globs(parts.filter((p) => !isFile(p)).join());
   const skip = globs(ignore);

@@ -50,7 +50,7 @@
     $('jRuns').innerHTML = runs.length ? bars(runs) + `<div class="note" style="margin-top:8px">최근 ${runs.length}번 중 ${good.length}번 성공 · 막대가 높을수록 오래 걸린 것입니다</div>` : '<div class="empty">아직 돌아온 신호가 없습니다</div>';
     const list = H.name === cur.name ? H.list : [];
     $('jList').innerHTML = list.length
-      ? `<div class="scrollx"><table><thead><tr><th class="fit">끝난 때</th><th class="fit">결과</th><th class="num">걸린 시간</th><th class="num">종료 코드</th><th>남긴 말</th></tr></thead><tbody>${list.slice(0, 200).map((r) => `<tr><td class="fit">${esc(when(r.t))}</td><td class="fit">${r.ok ? '<span class="st ok">✓ 성공</span>' : '<span class="st critical">✕ 실패</span>'}</td><td class="num">${r.ms == null ? '–' : fmtMs(r.ms)}</td><td class="num">${r.code == null ? '–' : r.code}</td><td class="jnote">${esc(r.note)}</td></tr>`).join('')}</tbody></table></div>`
+      ? `<div class="scrollx"><table><thead><tr><th class="fit">시작한 때</th><th class="fit">끝난 때</th><th class="fit">결과</th><th class="num">걸린 시간</th><th class="num">종료 코드</th><th>남긴 말</th></tr></thead><tbody>${list.slice(0, 200).map((r) => `<tr><td class="fit">${r.ms == null ? '–' : esc(when(r.t - r.ms))}</td><td class="fit">${esc(when(r.t))}</td><td class="fit">${r.ok ? '<span class="st ok">✓ 성공</span>' : '<span class="st critical">✕ 실패</span>'}</td><td class="num">${r.ms == null ? '–' : fmtMs(r.ms)}</td><td class="num">${r.code == null ? '–' : r.code}</td><td class="jnote">${esc(r.note)}</td></tr>`).join('')}</tbody></table></div>`
       : '<div class="empty">아직 기록이 없습니다</div>';
     $('jEvents').innerHTML = eventLines(targetEvents('job', cur.name, 8));
   }

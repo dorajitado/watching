@@ -5,6 +5,7 @@ const http = require('node:http');
 const fs = require('node:fs');
 const nodePath = require('node:path');
 const { createTracer } = require('../agent/tracer');
+const reqinfo = require('../agent/reqinfo');
 
 const PORT = Number(process.env.DEMO_PORT || 7701);
 const tracer = createTracer({ agent: 'demo-shop', collector: process.env.WATCHING_URL || 'http://127.0.0.1:7700' });
@@ -142,13 +143,13 @@ const server = http.createServer((req, res) => {
   }
   const handler = routes[path];
   if (!handler) return res.writeHead(404).end();
+  const was = reqinfo.begin(req);
   tracer
     .transaction(`${req.method} ${path}`, () => {
       res.setHeader('Server-Timing', `watching;desc="${tracer.txId()}"`); // 브라우저 화면의 서버 호출에서 이 요청으로 바로 넘어갈 수 있게 번호를 적어 준다
-      return handler();
-    }, req.headers['x-watching-rum'], req.headers.traceparent)
-    .then(() => res.writeHead(200).end('ok'))
-    .catch((e) => res.writeHead(500).end(e.message));
+      return handler().then(() => res.writeHead(200).end('ok'), (e) => { res.writeHead(500).end(e.message); throw e; }); // 답까지 보낸 뒤에 기록을 닫아야 응답 코드가 남는다
+    }, req.headers['x-watching-rum'], req.headers.traceparent, { ip: req.socket.remoteAddress, http: () => reqinfo.finish(req, res, was) })
+    .catch(() => {});
 });
 
 // ---------- 부하 발생기 ----------

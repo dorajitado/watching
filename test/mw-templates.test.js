@@ -43,7 +43,7 @@ test('기본으로 든 템플릿은 모두 올바르고, 제품마다 값이 나
   assert.deepEqual(T.errors(), []);
   assert.equal(T.all().length, 12);
   for (const t of T.all().filter((x) => x.read && !x.pick)) {
-    const more = { requests: 31070565, accesses: 51100, req: 9000, hits: 1000, offset: 1100, query: 3000 }; // 요청이 있었던 10초
+    const more = { requests: 31070565, accesses: 51100, req: 9000, hits: 1000, offset: 1100, query: 3000, rn: 200, rt: 9000, gets: 150, getSec: 0.2 }; // 요청이 있었던 10초
     const [, r] = twice(t.id, {}, more);
     for (const c of [...t.kpis, ...t.charts]) assert.notEqual(r.values[c.value], null, `${t.id}: ${c.value} 값이 없음`);
     for (const id of t.need) assert.notEqual(r.values[id], null, `${t.id}: need ${id}`);
@@ -96,12 +96,16 @@ test('RabbitMQ: 컨슈머 없는 큐와 밀린 큐, 이름에 따옴표가 든 �
   assert.equal(e.rows.length, 0);
 });
 
-test('Kafka: 내부 토픽은 빼고, 밀림은 그룹별로 더한다', () => {
-  const [, b] = twice('kafka', { offset: 1000 }, { offset: 1300, lag: 9000 });
+test('Kafka: 내부 토픽은 빼고, 밀림은 그룹 · 토픽별로 더한다. 밀렸는데 가져가지 않으면 멈춘 것이다', () => {
+  const [, b] = twice('kafka', { offset: 1000 }, { offset: 1300, lag: 9000, eaten: 1100 });
   assert.equal(b.values.msg, 30);
   assert.equal(b.values.lag, 9002);
-  assert.equal(row(b, 'billing').lv, 'warning');
-  assert.equal(row(b, 'search').lv, undefined);
+  assert.equal(row(b, 'billing / orders').lv, 'warning');
+  assert.equal(row(b, 'billing / orders').st, '밀림');
+  assert.equal(row(b, 'billing / orders').v.eat, 14);
+  assert.equal(row(twice('kafka', {}, { lag: 9000 })[1], 'billing / orders').st, '멈춤');
+  assert.equal(row(b, 'search / orders').lv, undefined);
+  assert.equal(b.values.parts, 2); // 내부 토픽의 50개는 세지 않는다
 });
 
 test('Redis: 적중률, 한도가 없을 때, 밀려난 값', () => {
@@ -203,4 +207,26 @@ test('실제 제품의 응답: Redis 는 메모리 한도와 밀려난 값을 �
   const r = real('redis', ['redis.txt'], before).values;
   assert.deepEqual([r.max, r.clients, r.hitPct, r.evicted, r.cmds], [20, 2, 75, 93, 30]);
   assert.equal(r.memPct.toFixed(1), '99.6');
+});
+
+// 실제 Redis 7 · MongoDB 7 · Kafka 3.9 · RabbitMQ 3.13 에 10초 동안 40번씩 부하를 주고 앞뒤로 뜬 응답
+test('실제 제품에 부하를 준 앞뒤: 초당 건수와 평균 시간이 맞게 나온다', () => {
+  const load = (id) => real(id, [`${id}-load-2.txt`], fs.readFileSync(path.join(REAL, `${id}-load-1.txt`), 'utf8').replace(/\r/g, ''));
+  const k = load('kafka'), q = load('rabbitmq'), m = load('mongodb'), r = load('redis');
+  assert.deepEqual([k.values.msg, k.values.eat, k.values.lag], [4, 4, 0]);
+  assert.equal(row(k, 'gdemo / orders-demo').v.eat, 4);
+  assert.deepEqual([q.values.pub, q.values.ack, q.values.alDisk], [4, 4, 0]);
+  assert.ok(q.values.disk > 1 && q.values.memPct < 100);
+  assert.deepEqual([m.values.wn, m.values.queue], [4, 0]);
+  assert.ok(m.values.readMs > 0.01 && m.values.readMs < 10, String(m.values.readMs));
+  assert.equal(row(m, 'insert').v.n, 4);
+  assert.ok(r.values.keys >= 10 && r.values.link === null, '원본 Redis 에는 복제 연결 값이 없다');
+  assert.ok(row(r, 'get').v.calls >= 4 && row(r, 'get').v.avg < 5);
+});
+
+test('Redis: 명령별 평균 시간과 끊어진 복제본', () => {
+  const [, b] = twice('redis', {}, { gets: 110, getSec: 0.3, link: 0 });
+  assert.equal(row(b, 'get').v.avg.toFixed(1), '20.0');
+  assert.equal(row(b, 'get').st, '느림');
+  assert.equal(b.values.link, 0);
 });

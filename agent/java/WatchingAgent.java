@@ -7,6 +7,8 @@
 //       들어오는 요청: 서블릿(HttpServlet.service — Tomcat · JBoss · Spring MVC), JDK 내장 HTTP 서버(com.sun.net.httpserver)
 //       SQL: JDBC 드라이버의 Statement · PreparedStatement (execute · executeQuery · executeUpdate · executeBatch)
 //       나가는 호출: HttpURLConnection, java.net.http.HttpClient 의 send
+//       Redis(Jedis · Lettuce) · MongoDB(mongodb-driver-sync) · RabbitMQ(amqp-client) · Kafka(kafka-clients 보내기): 명령 · 키의 모양 · 시간만. 값 · 조건 · 문서 · 본문은 남기지 않는다 (Mq)
+//       메시지 받기: RabbitMQ Consumer · DeliverCallback, Spring 의 @RabbitListener · @KafkaListener. 메시지마다 요청 한 건이고, 머리글의 traceparent 로 보낸 요청에 잇는다
 //     클래스가 읽힐 때 바이트코드를 고치는 방식이고(WatchingWeaver), 도구는 JDK 9~23 안에 들어 있는 것을 쓴다.
 //     그 도구가 없는 JDK(24 이상)에서는 한 줄 알리고 아래 지표만 보낸다. 요청을 받은 스레드 안에서 일어난 일만 잇는다
 //     (다른 스레드로 넘겨 처리하는 비동기 · 리액티브 방식은 이어지지 않는다).
@@ -20,6 +22,8 @@
 //   WATCHING_CA       수집 서버가 자체 서명 인증서로 HTTPS 를 쓸 때, 그 인증서 파일(PEM) 경로
 //   WATCHING_TRACE=0  요청 · SQL 추적을 끄고 런타임 지표만 보낸다
 //   WATCHING_SQL_RAW=1  SQL 원문을 그대로 기록 (기본은 상수 값을 ? 로 가린 모양만)
+//   WATCHING_SQL_PARAMS=1  PreparedStatement 의 ? 자리에 넣은 값도 기록 (개인정보가 들어 있을 수 있어 기본은 끔)
+//   WATCHING_STACK_MS=1000  이보다 오래 걸리는 요청은 어느 코드에 있는지 스택을 떠 둔다 (1배 · 3배 · 6배 · 10배, 그 뒤로 10배마다. 0 이면 끔)
 //   WATCHING_DEBUG=1  어떤 클래스를 고쳤는지 표준 에러에 적는다
 //
 // 만들기: sh build.sh  (watching-agent.jar 가 다시 만들어진다)
@@ -35,6 +39,7 @@ import java.util.regex.*;
 import javax.management.*;
 import watching.rt.Gate;
 import watching.rt.Hooks;
+import watching.rt.ReqInfo;
 
 public class WatchingAgent {
   static volatile String url;
@@ -57,9 +62,12 @@ public class WatchingAgent {
   }
 
   // 에이전트에서 무슨 일이 생겨도 애플리케이션은 그대로 떠야 한다
+  static Instrumentation INS;
+  static String agentV = "";
   static synchronized void start(Instrumentation inst) {
     if (started) return;
     started = true;
+    INS = inst;
     try {
       // 수집 서버를 두 대로 운영하면 쉼표로 여럿 적을 수 있다. 수집 서버가 짝의 주소를 알려 주기도 한다
       for (String u : conf("WATCHING_URL", "watching.url", "http://127.0.0.1:7700").split(",")) { u = u.trim().replaceAll("/$", ""); if (!u.isEmpty()) URLS.add(u); }
@@ -79,6 +87,9 @@ public class WatchingAgent {
       Gate.lost = confLong("WATCHING_CONTROL_LOST_MS", "watching.control.lost", 300000, 1000);
       Hooks.rumLink = !"0".equals(conf("WATCHING_RUM_LINK", "watching.rum.link", "1"));
       Hooks.clientIp = !"0".equals(conf("WATCHING_CLIENT_IP", "watching.client.ip", "1"));
+      ReqInfo.on = !"0".equals(conf("WATCHING_HTTP_DETAIL", "watching.http.detail", "1"));
+      ReqInfo.body = "1".equals(conf("WATCHING_HTTP_BODY", "watching.http.body", "0"));
+      ReqInfo.more = conf("WATCHING_HTTP_MASK", "watching.http.mask", "").trim().split("\\s*,\\s*");
       logs = !"0".equals(conf("WATCHING_LOGS", "watching.logs", "1"));
       if (logs) WatchingLogs.install();
       Thread t = new Thread(WatchingAgent::loop, "watching-agent");
@@ -186,6 +197,10 @@ public class WatchingAgent {
     if (!base.getPackages().contains(ASM)) return "이 JDK(" + System.getProperty("java.version") + ")에는 바이트코드를 고치는 내부 도구가 없습니다 (JDK 9~23 에서 됩니다)";
     ClassLoader mine = WatchingAgent.class.getClassLoader();
     java.security.CodeSource cs = WatchingAgent.class.getProtectionDomain().getCodeSource();
+    try (InputStream in = cs.getLocation().openStream()) { // 에이전트의 버전 (파일의 지문)
+      java.security.MessageDigest md = java.security.MessageDigest.getInstance("SHA-1"); byte[] b = new byte[65536]; int n; while ((n = in.read(b)) > 0) md.update(b, 0, n);
+      byte[] d = md.digest(); agentV = String.format("%02x%02x%02x%02x", d[0], d[1], d[2], d[3]).substring(0, 7);
+    } catch (Throwable e) { }
     File jar = cs == null || cs.getLocation() == null ? null : new File(cs.getLocation().toURI());
     if (mine == null || jar == null || !jar.isFile()) return "에이전트 jar 파일의 위치를 알 수 없습니다";
     // 1) JDK 안의 ASM 을 이 에이전트만 쓸 수 있게 연다
@@ -204,10 +219,13 @@ public class WatchingAgent {
     // 3) 변환기 등록
     boolean debug = "1".equals(conf("WATCHING_DEBUG", "watching.debug", "0"));
     Hooks.sqlRaw = "1".equals(conf("WATCHING_SQL_RAW", "watching.sql.raw", "0"));
+    Hooks.sqlParams = "1".equals(conf("WATCHING_SQL_PARAMS", "watching.sql.params", "0"));
+    Hooks.stackMs = "0".equals(conf("WATCHING_STACK_MS", "watching.stack.ms", "1000")) ? 0 : confLong("WATCHING_STACK_MS", "watching.stack.ms", 1000, 100);
     String methods = conf("WATCHING_METHODS", "watching.methods", "").trim(), skip = conf("WATCHING_METHODS_IGNORE", "watching.methods.ignore", "").trim();
     WatchingWeaver.methods = !methods.equals("0");
     if (!methods.isEmpty() && !methods.equals("0") && !methods.equals("1") && !methods.equals("auto")) WatchingWeaver.only = WatchingWeaver.patterns(methods);
     if (!skip.isEmpty()) WatchingWeaver.ignore = WatchingWeaver.patterns(skip);
+    WatchingWeaver.mq = !"0".equals(conf("WATCHING_MQ", "watching.mq", "1"));
     WatchingWeaver.home = WatchingWeaver.homeOf(System.getProperty("sun.java.command"));
     WatchingWeaver.install(inst, debug);
     // 이미 읽힌 클래스는 고칠 수 없다 (실행 중에 붙인 경우). 그런 대상이 있으면 알려 준다.
@@ -337,7 +355,21 @@ public class WatchingAgent {
     long[] dead = null;
     try { dead = th.findDeadlockedThreads(); } catch (Throwable e) { }
     long max = heap.getMax() > 0 ? heap.getMax() : heap.getCommitted();
-    s.append(",\"rt\":{\"lang\":\"java\",\"heap\":").append(heap.getUsed()).append(",\"heapTotal\":").append(heap.getCommitted()).append(",\"heapMax\":").append(max)
+    // 스레드가 지금 무엇을 하는지 (개수만), 메모리 구역마다의 사용량, 열어 둔 파일 · 소켓 수
+    int run = 0, blocked = 0, wait = 0;
+    try { for (ThreadInfo i : th.getThreadInfo(th.getAllThreadIds())) { if (i == null) continue; Thread.State x = i.getThreadState(); if (x == Thread.State.RUNNABLE) run++; else if (x == Thread.State.BLOCKED) blocked++; else wait++; } } catch (Throwable e) { }
+    StringBuilder areas = new StringBuilder();
+    try {
+      for (java.lang.management.MemoryPoolMXBean p : ManagementFactory.getMemoryPoolMXBeans()) {
+        MemoryUsage u = p.getUsage(); if (u == null) continue;
+        if (areas.length() > 0) areas.append(',');
+        areas.append("{\"name\":").append(q(p.getName())).append(",\"used\":").append(u.getUsed()).append(",\"max\":").append(u.getMax() > 0 ? u.getMax() : u.getCommitted()).append(",\"heap\":").append(p.getType() == java.lang.management.MemoryType.HEAP ? 1 : 0).append(",\"fixed\":").append(u.getMax() > 0 ? 1 : 0).append('}');
+      }
+    } catch (Throwable e) { }
+    long fds = -1;
+    try { fds = ((Number) ManagementFactory.getPlatformMBeanServer().getAttribute(new ObjectName("java.lang:type=OperatingSystem"), "OpenFileDescriptorCount")).longValue(); } catch (Throwable e) { }
+    s.append(",\"agentV\":").append(q(agentV));
+    s.append(",\"rt\":{\"lang\":\"java\",\"run\":").append(run).append(",\"blocked\":").append(blocked).append(",\"waitN\":").append(wait).append(",\"areas\":[").append(areas).append("]").append(fds >= 0 ? ",\"fds\":" + fds : "").append(",\"heap\":").append(heap.getUsed()).append(",\"heapTotal\":").append(heap.getCommitted()).append(",\"heapMax\":").append(max)
       .append(",\"rss\":").append(heap.getCommitted() + non.getCommitted()).append(",\"nonHeap\":").append(non.getUsed())
       .append(",\"gcN\":").append(dN).append(",\"gcMs\":").append(dMs).append(",\"cpu\":").append(String.format(Locale.ROOT, "%.2f", cpu))
       .append(",\"threads\":").append(th.getThreadCount()).append(",\"threadsPeak\":").append(th.getPeakThreadCount()).append(",\"daemon\":").append(th.getDaemonThreadCount())
@@ -388,10 +420,12 @@ public class WatchingAgent {
     Matcher m = CMD.matcher(back);
     while (m.find()) {
       final String id = m.group(1), kind = m.group(2);
+      Matcher mq = Pattern.compile("\"q\":\"([\\w.$]{1,120})\"").matcher(m.group());
+      final String word = mq.find() ? mq.group(1) : "";
       Thread t = new Thread(() -> {
         String body;
         try {
-          body = "\"ok\":true,\"result\":" + run(kind);
+          body = "\"ok\":true,\"result\":" + run(kind, word);
         } catch (Throwable e) {
           body = "\"ok\":false,\"error\":" + q(String.valueOf(e.getMessage() == null ? e : e.getMessage()));
         }
@@ -402,7 +436,73 @@ public class WatchingAgent {
     }
   }
 
-  static String run(String kind) throws Exception {
+  // ---------- 실행 환경 ----------
+  static final Pattern ENV_SECRET = Pattern.compile("pass(?!ive|enger|age|es\\b)|passwd|pwd|(^|[_.\\-])pw$|passphrase|secret|token|credential|authoriz|(^|[_.\\-])auth$|(api|access|private|encrypt\\w*|sign\\w*|master|account|storage|license|_|-|\\.)key$|^key$|jwt|cookie|session_?id|dsn$|salt$|webhook|access_?key|private_?key", Pattern.CASE_INSENSITIVE);
+  static final Pattern LOGIN = Pattern.compile("([a-z][\\w+.\\-]*://)([^/@\\s\"']*)@", Pattern.CASE_INSENSITIVE), JWT = Pattern.compile("eyJ[\\w-]{8,}\\.[\\w-]{8,}(?:\\.[\\w-]*)?");
+  static final Pattern KVS = Pattern.compile("\\b([\\w.\\-]*(?:pass(?:word|wd)?|pwd|secret|token|api[-_]?key|accountkey|sharedaccesskey)[\\w.\\-]*\\s*[=:]\\s*)(\"[^\"]*\"|'[^']*'|[^\\s;&,\"']+)", Pattern.CASE_INSENSITIVE);
+  static String envSafe(String k, String v) {
+    if (v == null || v.isEmpty()) return "";
+    if (k.matches("(?i)(old)?pwd") && v.matches("(/|[A-Za-z]:[\\\\/]).*")) return v; // 지금 폴더
+    if (ENV_SECRET.matcher(k).find()) return "***";
+    // 이름으로는 모르지만 무작위 키처럼 생긴 값 (글자와 숫자가 섞인 20자 넘는 한 덩어리). 커밋 번호처럼 남겨도 되는 것은 이름으로 가려낸다
+    if (v.matches("[A-Za-z0-9+=_-]{20,}") && v.matches(".*\\d.*\\d.*\\d.*") && v.matches(".*[A-Za-z].*[A-Za-z].*") && !k.toLowerCase(Locale.ROOT).matches(".*(sha|commit|revision|digest|hash|version|build|image|host|name|region|zone|node|pod|_id$|\\.id$).*")) return "***";
+    if (v.length() > 2000) v = v.substring(0, 2000);
+    return JWT.matcher(KVS.matcher(LOGIN.matcher(v).replaceAll("$1***@")).replaceAll("$1***")).replaceAll("***");
+  }
+  static void pairs(StringBuilder s, Map<String, String> m) {
+    boolean first = true;
+    for (Map.Entry<String, String> e : new java.util.TreeMap<>(m).entrySet()) { if (!first) s.append(','); first = false; s.append('[').append(q(e.getKey())).append(',').append(q(envSafe(e.getKey(), e.getValue()))).append(']'); }
+  }
+  // 클래스가 들어 있는 jar 의 이름 (Spring Boot 처럼 jar 안에 든 jar 이면 안쪽 이름)
+  static final Pattern JAR = Pattern.compile("([^/\\\\!]+\\.(?:jar|war|zip))(?:!/?|/)?$|([^/\\\\!]+)/?!?/?$");
+  static String jarOf(Class<?> c) {
+    try {
+      java.security.ProtectionDomain pd = c.getProtectionDomain();
+      if (pd == null || pd.getCodeSource() == null || pd.getCodeSource().getLocation() == null) return null;
+      String u = pd.getCodeSource().getLocation().toString();
+      Matcher m = Pattern.compile("([^/\\\\!]+\\.jar)").matcher(u);
+      String last = null; while (m.find()) last = m.group(1);
+      if (u.contains("/classes") && !u.endsWith(".jar") && !u.endsWith(".jar!/")) return "(이 애플리케이션의 클래스)";
+      return last != null ? java.net.URLDecoder.decode(last, "UTF-8") : "(이 애플리케이션의 클래스)";
+    } catch (Throwable e) { return null; }
+  }
+
+  static String run(String kind, String word) throws Exception {
+    if (kind.equals("env")) {
+      StringBuilder s = new StringBuilder("{\"env\":[");
+      pairs(s, System.getenv());
+      Map<String, String> props = new HashMap<>();
+      java.util.Properties sp = System.getProperties();
+      for (String n : sp.stringPropertyNames()) if (!n.equals("java.class.path") && !n.equals("line.separator") && !n.equals("sun.java.command")) props.put(n, sp.getProperty(n));
+      s.append("],\"props\":["); pairs(s, props);
+      s.append("],\"args\":[");
+      boolean first = true;
+      for (String a : ManagementFactory.getRuntimeMXBean().getInputArguments()) { int i = a.indexOf('='); if (!first) s.append(','); first = false; s.append(q(i > 0 ? a.substring(0, i + 1) + envSafe(a.substring(0, i), a.substring(i + 1)) : a)); }
+      s.append("],\"libs\":[");
+      // 실제로 불러온 클래스가 어느 jar 에서 왔는지 센다: 적어 둔 목록이 아니라 정말 쓰이는 것이 나온다
+      java.util.TreeMap<String, int[]> libs = new java.util.TreeMap<>();
+      if (INS != null) for (Class<?> c : INS.getAllLoadedClasses()) { if (c.isArray()) continue; String j = jarOf(c); if (j != null && !j.startsWith("watching-agent")) libs.computeIfAbsent(j, x -> new int[1])[0]++; }
+      first = true;
+      for (Map.Entry<String, int[]> e : libs.entrySet()) {
+        Matcher m = Pattern.compile("^(.+?)-(\\d[\\w.\\-+]*)\\.jar$").matcher(e.getKey());
+        boolean v = m.matches();
+        if (!first) s.append(','); first = false;
+        s.append('[').append(q(v ? m.group(1) : e.getKey())).append(',').append(q(v ? m.group(2) : "")).append(',').append(e.getValue()[0]).append(']');
+      }
+      return s.append("]}").toString();
+    }
+    if (kind.equals("class")) { // 클래스가 어느 jar 에서, 무엇이 불러왔는지: 같은 클래스가 두 벌이거나 버전이 엉켰을 때 본다
+      StringBuilder s = new StringBuilder("{\"list\":[");
+      String low = word.toLowerCase(Locale.ROOT); int n = 0, all = 0;
+      if (INS != null) for (Class<?> c : INS.getAllLoadedClasses()) {
+        if (c.isArray() || !c.getName().toLowerCase(Locale.ROOT).contains(low)) continue;
+        all++; if (n >= 200) continue;
+        String j = jarOf(c); ClassLoader l = c.getClassLoader();
+        if (n++ > 0) s.append(',');
+        s.append("{\"name\":").append(q(c.getName())).append(",\"jar\":").append(q(j == null ? "(JDK)" : j)).append(",\"loader\":").append(q(l == null ? "bootstrap" : l.getClass().getName())).append('}');
+      }
+      return s.append("],\"total\":").append(all).append(",\"q\":").append(q(word)).append('}').toString();
+    }
     if (kind.equals("threads")) {
       ThreadMXBean th = ManagementFactory.getThreadMXBean();
       Map<Long, String> names = new HashMap<>();
@@ -415,6 +515,8 @@ public class WatchingAgent {
         if (!first) s.append(",");
         first = false;
         s.append("{\"name\":").append(q(i.getThreadName())).append(",\"state\":").append(q(i.getThreadState().name()));
+        long cpuNs = -1; try { cpuNs = th.getThreadCpuTime(i.getThreadId()); } catch (Throwable e) { }
+        s.append(",\"id\":").append(i.getThreadId()).append(",\"daemon\":").append(i.isDaemon()).append(",\"cpuMs\":").append(cpuNs < 0 ? -1 : cpuNs / 1000000).append(",\"blockedN\":").append(i.getBlockedCount()).append(",\"waitedN\":").append(i.getWaitedCount());
         if (i.getLockName() != null) s.append(",\"lock\":").append(q(i.getLockName()));
         if (i.getLockOwnerName() != null) s.append(",\"owner\":").append(q(i.getLockOwnerName()));
         s.append(",\"stack\":[");

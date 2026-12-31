@@ -1,6 +1,6 @@
 // 함께 쓰는 상태: 대상 목록과 대상별 최근 데이터(메모리), 프로젝트, 계정별 권한, 화면으로 보내는 실시간 연결.
 const crypto = require('node:crypto');
-const { badName } = require('./clean');
+const { badName, slimSample } = require('./clean');
 
 module.exports = function createCore(S) {
   const { project, RETENTION_MS, storage } = S;
@@ -93,9 +93,12 @@ module.exports = function createCore(S) {
     const r = storage.loadRecent(Date.now() - RETENTION_MS);
     for (const t of r.targets) if (!badName(t.name)) targets.set(`${t.kind}:${t.name}`, { kind: t.kind, name: t.name, first: t.first, last: t.last, os: t.os || undefined, host: t.host || undefined });
     events.push(...r.events);
-    for (const m of r.samples) getOr(servers, m.agent, newServer).samples.push(m);
+    for (const m of r.samples) getOr(servers, m.agent, newServer).samples.push({ ...m, io: m.io && { ...m.io } });
+    for (const s of servers.values()) s.samples.slice(0, -1).forEach(slimSample);
     for (const st of r.stats) getOr(apps, st.name, newApp).stats.push({ t: st.t, tps: st.tps, avg: st.avg, err: st.err, active: st.active });
     for (const { name, x } of r.tx) {
+      if (!x || typeof x !== 'object') continue;
+      if (!Array.isArray(x.steps)) x.steps = []; // 저장된 한 줄이 이상해도 화면 전체가 막히지 않게
       getOr(apps, name, newApp).tx.push(x);
       txById.set(x.id, x);
       if (x && typeof x.trace === 'string' && x.trace.length === 32) restoredTraces.push([x.trace, x.id]);
@@ -121,7 +124,9 @@ module.exports = function createCore(S) {
   const scoped = (me) => !!(me && me.role !== 'admin' && me.scope && me.scope.length);
   // scope 에는 대상('app:shop-api'), 종류 전체('server:*'), 프로젝트 전체('project:<id>') 를 적을 수 있다
   const can = (me, kind, name) => { if (!scoped(me)) return true; if (me.scope.includes(`${kind}:${name}`) || me.scope.includes(`${kind}:*`)) return true; const t = targets.get(`${kind}:${name}`); return !!t && me.scope.includes(`project:${t.project || 'default'}`); };
-  const EVENT_KIND = { server: 'server', procs: 'server', stat: 'app', tx: 'app', active: 'app', topology: 'app', game: 'game', url: 'url', web: 'web', db: 'db', net: 'net', mw: 'mw', 'mw-conf': 'mw', job: 'job' };
+  const EVENT_KIND = { server: 'server', procs: 'server', stat: 'app', tx: 'app', active: 'app', topology: 'app', game: 'game', url: 'url', 'url-conf': 'url', web: 'web', db: 'db', net: 'net', mw: 'mw', 'mw-conf': 'mw', job: 'job' };
+  // 호출 관계도: 일부 대상만 보는 계정에게는 볼 수 없는 애플리케이션의 이름을 알리지 않는다 (통계 화면의 "부른 쪽" 과 같다)
+  const seeEdges = (me, edges) => (!scoped(me) ? edges : edges.map((e) => (e.kind !== 'app' || (can(me, 'app', e.from) && can(me, 'app', e.to)) ? e : { ...e, kind: 'hidden', [can(me, 'app', e.from) ? 'to' : 'from']: '볼 수 없는 애플리케이션' })));
   function broadcast(event, data) {
     const msg = `event: ${event}\ndata: ${JSON.stringify(data)}\n\n`;
     for (const res of clients) {
@@ -129,15 +134,31 @@ module.exports = function createCore(S) {
         const d = data || {};
         const tg = event === 'event' ? d.target : event === 'target' || event === 'target-gone' || event === 'meta' ? d : { kind: EVENT_KIND[event], name: d.agent || d.name };
         if (!tg || !tg.kind || !can(res.me, tg.kind, tg.name)) continue; // 모르는 종류는 보내지 않는다
+        if (event === 'topology') { if (res.backlog() <= 8e6) res.send(`event: topology\ndata: ${JSON.stringify({ ...d, edges: seeEdges(res.me, d.edges) })}\n\n`); continue; }
       }
       // 받는 쪽이 멈춰 있으면(잠든 노트북 등) 보낼 것이 끝없이 쌓인다. 8MB 를 넘으면 끊는다. 화면은 스스로 다시 연결해 처음부터 받는다
-      if (res.writableLength > 8e6) { clients.delete(res); res.destroy(); continue; }
-      res.write(msg);
+      if (res.backlog() > 8e6) { clients.delete(res); res.destroy(); continue; }
+      res.send(msg);
     }
   }
 
   // 분포도에 그릴 최소 정보만 보낸다 (상세는 클릭 시 조회).
-  const txPoint = (x) => [x.id, x.end, x.elapsed, x.error ? 1 : 0, x.service, x.sqlTime, x.apiTime];
+  // 여덟 번째 칸: 이 요청에 이어진 다른 서비스가 있는가 (받은 쪽이 먼저 끝나 먼저 도착하므로, 부른 쪽이 올 때는 대개 알고 있다)
+  const traceApps = new Map(); // 추적 번호 → 이 번호로 기록을 보낸 애플리케이션 하나. 둘 이상이면 true
+  function multi(x) {
+    if (typeof x.trace !== 'string' || !x.trace) return 0;
+    const had = traceApps.get(x.trace);
+    if (had === true) return 1;
+    if (had && had !== x.agent) { traceApps.set(x.trace, true); return 1; }
+    if (!had) { traceApps.set(x.trace, x.agent); if (traceApps.size > 60000) traceApps.delete(traceApps.keys().next().value); }
+    return x.parent ? 1 : 0;
+  }
+  // 그 뒤 칸은 요청 찾기의 줄(searchTx)과 같은 자리: 8 = 응답 코드, 15 = 어느 인스턴스 (여러 대로 돌 때만)
+  const txPoint = (x) => {
+    const p = [x.id, x.end, x.elapsed, x.error ? 1 : 0, x.service, x.sqlTime, x.apiTime, multi(x), (x.http && x.http.st) || 0], a = apps.get(x.agent);
+    if (x.inst && a && a.insts && a.insts.size > 1) p.push('', 0, 0, 0, 0, '', x.inst);
+    return p;
+  };
 
-  Object.assign(S, { sha256, projectOfKey, keyOk, foreign, setProj, targets, servers, apps, games, txById, restoredTraces, urlChecks, events, newServer, newApp, newGame, getOr, touch, prune, traceRoot, retag, clients, scoped, can, EVENT_KIND, broadcast, txPoint });
+  Object.assign(S, { sha256, projectOfKey, keyOk, foreign, setProj, targets, servers, apps, games, txById, restoredTraces, urlChecks, events, newServer, newApp, newGame, getOr, touch, prune, traceRoot, retag, clients, scoped, can, EVENT_KIND, broadcast, seeEdges, txPoint });
 };

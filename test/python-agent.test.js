@@ -126,7 +126,9 @@ test('앱의 예외 · 응답 모양 · 속도를 바꾸지 않는다: 글로 �
   // 도중에 재기를 그만둔 뒤에도 함수의 관계가 어긋나지 않는다
   const a = await hit('/after');
   const names = a.tx.steps.filter((x) => x.t === 'method').map((x) => x.name + '<' + (x.p === undefined ? '' : a.tx.steps[x.p].name));
-  assert.deepEqual(names.filter((n) => /^(outer|inner|scan|tail)/.test(n)), ['outer<app', 'inner<outer', 'scan<inner', 'tail<inner']);
+  // 함수 흐름은 Python 3.12 부터 잰다. 그 아래에서는 함수 없이 요청만 남는다
+  const flow = spawnSync(PY, ['-c', 'import sys; sys.exit(0 if sys.version_info >= (3, 12) else 1)']).status === 0;
+  assert.deepEqual(names.filter((n) => /^(outer|inner|scan|tail)/.test(n)), flow ? ['outer<app', 'inner<outer', 'scan<inner', 'tail<inner'] : []);
   assert.ok(fake.got.length);
 });
 
@@ -182,7 +184,7 @@ test('WATCHING_PROFILE=0 이면 프로파일을 보내지 않는다', { skip }, 
 
 // 실제 프레임워크: test/lib-python (가상 환경)에 Flask · requests · FastAPI · uvicorn 을 받아 두었을 때만 돈다 (받는 법: README 의 "테스트")
 const fs = require('node:fs');
-const VPY = [path.join(__dirname, 'lib-python', 'Scripts', 'python.exe'), path.join(__dirname, 'lib-python', 'bin', 'python')].find((p) => fs.existsSync(p));
+const VPY = [process.env.WATCHING_TEST_PY, path.join(__dirname, 'lib-python', 'Scripts', 'python.exe'), path.join(__dirname, 'lib-python', 'bin', 'python')].find((p) => p && fs.existsSync(p));
 const has = (mods) => !!VPY && spawnSync(VPY, ['-c', 'import ' + mods]).status === 0;
 
 test('실제 Flask + requests: 요청 하나를 한 번만, 경로 · SQL · 외부 호출 · 예외를 기록한다', { skip: !has('flask, requests') && 'test/lib-python 에 Flask · requests 가 없습니다' }, async () => {

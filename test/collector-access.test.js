@@ -164,3 +164,50 @@ test('잘못 적은 권한 범위는 저장하지 않는다 (조용히 버리면
   assert.equal((await set([])).status, 200);
   assert.ok((await c.snapshot(v)).targets.length > 1);
 });
+
+test('볼 수 있는 DB 라면 세션 되짚기와 문장 추이도 열리고, 남의 서버의 네트워크 카드는 막힌다', async () => {
+  await c.ingest({ type: 'db', agent: 'db-mine', engine: 'postgresql', version: '16', dbname: 'shop', dbhost: 'pg', m: { conn: 1, maxConn: 10 }, sessions: [] });
+  const v = await c.user('viewer', ['db:db-mine', 'server:sv-a']);
+  for (const p of ['/api/db/db-mine', '/api/db/db-mine/snap?at=' + Date.now(), '/api/db/db-mine/stmt?k=abc', '/api/server/sv-a/nics']) assert.equal((await c.get(p, v)).status, 200, p);
+  for (const p of ['/api/db/other/stmt?k=abc', '/api/server/sv-b/nics']) assert.equal((await c.get(p, v)).status, 403, p);
+  const last = (await c.snapshot(v)).dbs['db-mine'].last;
+  assert.deepEqual([last.dbname, last.dbhost], ['shop', 'pg']);
+});
+
+test('네트워크 카드별 추이: 10초마다 적는 값으로 카드마다 따로 나온다', async () => {
+  const nics = [{ name: 'eth0', rx: 1000, tx: 200, rp: 1, tp: 1, err: 0, drop: 0, mbps: 1000 }, { name: 'eth1', rx: 5, tx: 6, rp: 0, tp: 0, err: 1, drop: 2, mbps: 100 }];
+  await c.ingest(sample('nic-sv', { nics }));
+  const r = await until(async () => { const j = (await c.get('/api/server/nic-sv/nics')).json; return j.nics.eth0 ? j : null; });
+  assert.deepEqual(r.nics.eth0[0].slice(1), [1000, 200, 0]);
+  assert.deepEqual(r.nics.eth1[0].slice(1), [5, 6, 3]);
+  assert.deepEqual((await c.get('/api/server/none/nics')).json.nics, {});
+});
+
+test('호출 관계도: 일부 대상만 보는 계정에는 볼 수 없는 애플리케이션의 이름이 나오지 않는다', async () => {
+  const id = 'aabbccddeeff', t = Date.now();
+  await c.ingest({ type: 'app', agent: 'map-front', active: [], tx: [tx({ id, start: t - 60, end: t, elapsed: 60, trace: 'f'.repeat(32), steps: [{ t: 'api', name: 'POST /pay', target: 'pay-host:80', off: 1, el: 40, err: null }, { t: 'api', kind: 'redis', name: 'Redis GET cart:?', target: 'cache:6379', off: 45, el: 1, err: null }] })] });
+  await c.ingest({ type: 'app', agent: 'map-secret', active: [], tx: [tx({ start: t - 40, end: t - 10, elapsed: 30, trace: 'f'.repeat(32), parent: id + '0', service: 'POST /pay' })] });
+  const now = async (as, app) => (await c.snapshot(as)).apps[app].topology;
+  const full = await until(async () => { const l = await now(c.admin, 'map-front'); return l.some((e) => e.to === 'map-secret') ? l : null; }, 9000, 300);
+  assert.ok(full, '받는 주소가 어느 애플리케이션인지 알게 되면 그 이름으로 보인다');
+  assert.ok(full.some((e) => e.kind === 'redis' && e.to === 'cache:6379'));
+  for (const [mine, other] of [['map-front', 'map-secret'], ['map-secret', 'map-front']]) {
+    const v = await c.user('viewer', ['app:' + mine]);
+    const seen = JSON.stringify(await now(v, mine));
+    assert.ok(seen.includes('hidden') && !seen.includes(other), seen);
+    const past = await until(async () => { const r = (await c.get(`/api/app/${mine}/map?from=${t - 120000}&to=${t + 120000}`, v)).json.edges; return r.some((e) => e.kind === 'hidden') ? r : null; }, 9000, 300);
+    assert.ok(past && !JSON.stringify(past).includes(other), JSON.stringify(past));
+    assert.equal((await c.get(`/api/app/${other}/map`, v)).status, 403);
+  }
+});
+
+test('감사 기록: 거절된 변경은 실패로, 된 변경은 성공으로 남는다', async () => {
+  assert.equal((await c.post('/api/diag', {})).status, 400);
+  assert.equal((await c.post('/api/projects', { name: '감사 시험' })).status, 200);
+  const { rows } = (await c.get('/api/audit')).json;
+  const no = rows.find((r) => r.action === '원격 진단 실행'), yes = rows.find((r) => r.action === '프로젝트 추가' && r.detail === '감사 시험');
+  assert.equal(no.ok, 0);
+  assert.ok(!no.detail.includes('undefined'), no.detail);
+  assert.equal(yes.ok, 1);
+  assert.equal((await c.get('/api/audit-verify')).json.ok, true);
+});

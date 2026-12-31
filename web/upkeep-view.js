@@ -133,6 +133,7 @@
       `<label style="${field}">이름표 · 화면과 알림에 이 이름으로 나옵니다. 비우면 원래 이름을 씁니다<input class="inp" name="alias" maxlength="60" value="${esc(m.alias || '')}" placeholder="예: 주문 서버 1호기" data-first></label>
        <label style="${field}">묶음 · 같은 묶음끼리 골라 볼 수 있습니다<input class="inp" name="group" maxlength="30" list="metaGroups" value="${esc(m.group || '')}" placeholder="예: 운영, 개발" autocomplete="off"><datalist id="metaGroups">${groups.map((g) => `<option value="${esc(g)}"></option>`).join('')}</datalist></label>
        <label style="${field}">담당 · 알림에 함께 적힙니다<input class="inp" name="owner" maxlength="60" value="${esc(m.owner || '')}" placeholder="예: 인프라팀 홍길동 (내선 1234)"></label>
+       ${t.kind === 'app' ? `<label style="${field}">만족도(Apdex) 기준 시간 ms · 이 시간 안에 응답하면 "만족"으로 셉니다<input class="inp" name="apdex" type="number" min="50" max="60000" value="${m.apdex || 500}"></label>` : ''}
        <label style="${field}">메모 · 문제가 났을 때 볼 내용<textarea class="inp" name="memo" maxlength="500" rows="3" placeholder="예: 재시작은 배포 담당에게 먼저 알릴 것">${esc(m.memo || '')}</textarea></label>`);
     if (!v) return;
     const r = await postJson('/api/target-meta', { kind: t.kind, name: t.name, ...v });
@@ -197,7 +198,7 @@
           ? `<table style="margin-top:10px"><thead><tr><th class="fit">뜬 시각</th><th>파일</th><th class="num">크기</th></tr></thead><tbody>${s.backups.map((b) => `<tr><td class="fit">${esc(when(b.t))}</td><td class="mono">${esc(b.file)}</td><td class="num">${fmtBytes(b.size)}</td></tr>`).join('')}</tbody></table>`
           : `<div class="empty" style="margin-top:10px">아직 백업이 없습니다. ${s.backup.on ? `매일 ${s.backup.hour}시에 자동으로 뜹니다. 지금 떠 두려면 "지금 백업"을 누르세요.` : ''}</div>`}
         <div class="note" style="margin-top:10px;line-height:1.7">백업 폴더: <span class="mono">${esc(s.backupDir)}</span> · 디스크가 고장 나도 남도록 다른 디스크로 옮기려면 <span class="mono">WATCHING_BACKUP_DIR</span> 로 정합니다.<br>
-          되살리기: <span id="bkHaNote"></span>수집 서버를 끄고 → 백업 파일을 <span class="mono">collector/data/watching.db</span> 로 복사하고(옆의 <span class="mono">-wal</span> · <span class="mono">-shm</span> 파일은 지움) → 같은 이름의 <span class="mono">.project.json</span> 을 <span class="mono">collector/project.json</span> 으로 복사한 뒤 → 다시 켭니다.${lastOk ? '' : ''}</div></div>` +
+          되살리기: <span id="bkHaNote"></span>수집 서버를 끄고 → 설치 폴더에서 <span class="mono">node collector/restore.js ${esc(lastOk ? lastOk.file : '<파일 이름>')}</span> → 다시 켭니다. 백업이 깨지지 않았는지 먼저 확인하고, 지금까지 쓰던 기록은 지우지 않고 옆에 남겨 둡니다.</div></div>` +
 
       `<div class="panel"><h2>HTTPS 인증서 만료 알림 <span class="note">인증서가 만료되면 에이전트와 방문자가 접속하지 못합니다. 미리 알려 줍니다</span></h2>
         <div class="quick"><span class="note">만료</span><input class="inp" id="sysCertDays" type="number" min="1" max="90" value="${s.cert.days}" style="width:80px" aria-label="며칠 전부터 알릴지"><span class="note">일 전부터 알립니다 (3일 전부터는 "심각")</span>

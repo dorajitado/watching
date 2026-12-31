@@ -89,6 +89,7 @@
   var post = function (body, keep) { return nativeFetch(endpoint, { method: 'POST', body: body, mode: 'no-cors', keepalive: keep, headers: { 'content-type': 'text/plain' } }); };
   function flush() {
     if (!queue.length) return;
+    queue.forEach(timing);
     var all = queue, conn = navigator.connection || {};
     var head = { sid: sid, vid: vid, ret: returning, user: user, ref: ref, rel: release, tz: tz, net: conn.effectiveType || '', ua: navigator.userAgent, w: screen.width, h: screen.height, vw: window.innerWidth, vh: window.innerHeight, lang: navigator.language, events: [] };
     queue = [];
@@ -183,6 +184,11 @@
     if (document.visibilityState !== 'hidden') return;
     sendPage(); sendVitals(); flush();
   });
+  // 화면을 떠나면서 끊긴 호출은 실패가 아니다: 떠나는 중인지 적어 둔다 (떠나기를 취소하면 다시 센다)
+  var leaving = 0;
+  window.addEventListener('beforeunload', function () { leaving = Date.now(); });
+  window.addEventListener('pageshow', function () { leaving = 0; });
+  window.addEventListener('pagehide', function () { leaving = Date.now(); });
   window.addEventListener('pagehide', function () { sendPage(); sendVitals(); flush(); });
 
   // 주소만 바뀌는 화면 전환 (SPA): 새 화면으로 센다. 로딩 시간은 없다.
@@ -237,14 +243,38 @@
     try {
       var u = new URL(url, location.href);
       if (u.origin === base && (u.pathname === '/rum' || u.pathname === '/browser.js')) return null; // 자기 자신
-      return { name: (u.origin === location.origin ? '' : u.host) + shape(u.pathname), trace: u.origin !== location.origin && traceOrigins.indexOf(u.origin) >= 0, same: u.origin === location.origin };
+      return { href: u.href.split('#')[0], name: (u.origin === location.origin ? '' : u.host) + shape(u.pathname), trace: u.origin !== location.origin && traceOrigins.indexOf(u.origin) >= 0, same: u.origin === location.origin };
     } catch (e) { return null; }
   }
   function sendAjax(method, tg, status, t0, trace, failed) {
+    var href = tg.href;
+    if (failed && leaving && Date.now() - leaving < 5000) return;
     var nm = String(method || 'GET').toUpperCase() + ' ' + tg.name;
     var okay = !failed && status > 0 && status < 400;
     crumb(okay ? 'ajax' : 'ajaxFail', nm + ' → ' + (status || '응답 없음'));
-    push({ type: 'ajax', name: nm, status: status, ms: Math.round(performance.now() - t0), ok: okay, trace: trace || '' });
+    var ev = { type: 'ajax', name: nm, status: status, ms: Math.round(performance.now() - t0), ok: okay, trace: trace || '' };
+    push(ev);
+    if (href) waiting.push([ev, href, t0]);
+    if (waiting.length > 200) waiting.shift();
+  }
+  // 호출 한 번이 어디에 시간을 썼는지(연결 · 서버 · 받기)와 받은 크기: 브라우저가 재어 둔 것을 보낼 때 꺼내 붙인다.
+  // 다른 주소의 서버가 Timing-Allow-Origin 으로 허락하지 않으면 브라우저가 0 으로만 알려 주므로 붙이지 않는다
+  var waiting = [];
+  function timing(ev) {
+    if (ev.type !== 'ajax') return;
+    for (var i = 0; i < waiting.length; i++) {
+      if (waiting[i][0] !== ev) continue;
+      var w = waiting.splice(i, 1)[0];
+      try {
+        var list = performance.getEntriesByName(w[1], 'resource'), best = null;
+        for (var k = 0; k < list.length; k++) if (list[k].startTime >= w[2] - 2 && (!best || list[k].startTime < best.startTime)) best = list[k];
+        if (!best || !best.responseStart) return;
+        var r = Math.round;
+        ev.ph = [r(best.requestStart - best.startTime), r(best.responseStart - best.requestStart), r(best.responseEnd - best.responseStart)];
+        ev.size = best.encodedBodySize || 0; ev.raw = best.decodedBodySize || 0; ev.cached = best.transferSize === 0 && best.decodedBodySize > 0;
+      } catch (e) {}
+      return;
+    }
   }
   // 서버의 에이전트가 응답에 적어 준 요청 번호 (Server-Timing: watching;desc="…")
   function linkOf(v) { var m = /(?:^|,)\s*watching;desc="?([0-9a-f]{8,32})/.exec(v || ''); return m ? m[1] : ''; }
@@ -272,12 +302,22 @@
       var t0 = performance.now();
       return nativeFetch.apply(this, args).then(
         function (res) { var id = trace; if (tg.same) try { id = linkOf(res.headers.get('server-timing')); } catch (e) {} sendAjax(method, tg, res.status, t0, id, false); return res; },
-        function (err) { sendAjax(method, tg, 0, t0, trace, true); throw err; }
+        function (err) { if (!(err && err.name === 'AbortError')) sendAjax(method, tg, 0, t0, trace, true); throw err; } // 앱이 스스로 취소한 것도 실패가 아니다
       );
     };
   }
   // ---------- 누른 것 (버튼 · 링크) · 사용자 · 직접 남기는 일 ----------
   var actionCount = 0;
+  // 같은 곳을 1초 안에 세 번 넘게 누름: 눌러도 아무 일이 없어 답답해한 자리다
+  var taps = [], ragedAt = 0;
+  function rage(e, label) {
+    var now = Date.now();
+    taps = taps.filter(function (t) { return now - t[0] < 1000 && t[3] === label && Math.abs(t[1] - e.clientX) < 30 && Math.abs(t[2] - e.clientY) < 30; });
+    taps.push([now, e.clientX, e.clientY, label]);
+    if (taps.length < 3 || now - ragedAt < 3000) return;
+    ragedAt = now; taps = [];
+    action('rage', label || '(누를 수 없는 곳)');
+  }
   function action(kind, name) {
     name = String(name || '').replace(/\s+/g, ' ').trim().slice(0, 80);
     if (!name || actionCount++ >= 300) return;
@@ -287,7 +327,8 @@
   if (me.getAttribute('data-actions') !== 'off') {
     document.addEventListener('click', function (e) {
       var el = e.target && e.target.closest ? e.target.closest('button, a, [role="button"], input, select, textarea, summary, label') : null;
-      if (!el) return;
+      // 칸을 채우거나 글을 고르느라 여러 번 누르는 것은 답답해서가 아니다
+      if (!el) { var bt = e.target && e.target.closest && e.target.closest('p, article, pre, table, canvas, video, svg'); if (!bt) rage(e, ''); return; }
       var tag = el.tagName.toLowerCase();
       var label;
       // 입력 칸은 내용을 읽지 않는다: 칸의 이름만
@@ -299,6 +340,8 @@
         label = el.getAttribute('aria-label') || el.getAttribute('data-watch-name') || (el.innerText || el.textContent || '').trim() || el.title || el.id || tag;
       }
       action('click', label);
+      // 수량 올리기(+)처럼 여러 번 누르라고 만든 단추는 뺀다
+      if (!/^(input|select|textarea|label)$/.test(tag) && !/^[+\-−＋<>‹›«»◀▶▲▼]$|더하기|빼기|늘리|줄이|이전|다음|next|prev|plus|minus/i.test(String(label || '').trim())) rage(e, label);
     }, true);
   }
   // ---------- 화면 다시 보기 (옵션): 켜져 있을 때만 녹화 스크립트를 따로 받아 온다 ----------
@@ -336,8 +379,11 @@
         var trace = '';
         if (w.tg.trace) { trace = rid(); try { xhr.setRequestHeader('x-watching-rum', trace); } catch (e) { trace = ''; } }
         // 같은 XHR 을 여러 번 쓰는 페이지가 있다: 한 번 끝나면 듣기를 그만둔다 (안 그러면 다음 호출이 두 번, 세 번으로 세어진다)
+        var dropped = false, onAbort = function () { dropped = true; };
+        xhr.addEventListener('abort', onAbort);
         xhr.addEventListener('loadend', function done() {
-          xhr.removeEventListener('loadend', done);
+          xhr.removeEventListener('loadend', done); xhr.removeEventListener('abort', onAbort);
+          if (dropped) return;
           var id = trace;
           if (w.tg.same) try { if (/(^|\n)server-timing:/i.test(xhr.getAllResponseHeaders() || '')) id = linkOf(xhr.getResponseHeader('server-timing')); } catch (e) {}
           sendAjax(w.method, w.tg, xhr.status, t0, id, xhr.status === 0);

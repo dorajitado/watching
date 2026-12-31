@@ -112,3 +112,22 @@ test('Java 에이전트: 실행 중인 메서드를 찾아내고, 연결을 기�
     await fake.close(); fs.rmSync(out, { recursive: true, force: true });
   }
 });
+
+test('프로파일의 이름: 내 코드 · Node 자체 · 모니터링 에이전트를 가려 적는다', async () => {
+
+
+  const fake = await fakeCollector();
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'w-prof-')), file = path.join(dir, 'app.js');
+  fs.writeFileSync(file, "const http = require('http');\nfunction mine() { let x = 0; for (let i = 0; i < 3e6; i++) x += Math.sqrt(i); return x; }\nconst s = http.createServer((q, r) => { mine(); r.end('ok'); }).listen(0, () => setInterval(() => http.get({ port: s.address().port }, (r) => r.resume()), 15));\n");
+  const child = spawn(process.execPath, ['--require', path.join(__dirname, '..', 'agent', 'auto.js'), file], { env: { ...process.env, WATCHING_URL: fake.url, WATCHING_KEY: 'k', WATCHING_APP: 'prof', WATCHING_PROFILE_EVERY_MS: '5000', WATCHING_PROFILE_SEC: '1' }, stdio: 'ignore' });
+  try {
+    let p;
+    for (let i = 0; i < 80 && !(p = fake.got.find((m) => m.type === 'profile')); i++) await new Promise((r) => setTimeout(r, 250));
+    assert.ok(p, '프로파일이 오지 않았습니다');
+    const names = [...new Set(p.stacks.flatMap(([f]) => f))];
+    assert.ok(names.some((n) => /^mine \(.*app\.js:2\)$/.test(n)), names.join('\n'));
+    const own = names.filter((n) => /(auto|tracer|methods)\.js:/.test(n));
+    assert.ok(own.length && own.every((n) => n.includes('(watching:')), own.join('\n'));
+    assert.ok(!names.some((n) => /\((process|internal|undici)\//.test(n)), names.join('\n'));
+  } finally { child.kill(); await fake.close(); fs.rmSync(dir, { recursive: true, force: true }); }
+});

@@ -1,14 +1,43 @@
 // "내 대시보드"(보고 싶은 그래프만 골라 한 화면에 모으기)와 "보고서"(기간 요약 · 인쇄 · 정기 메일).
 (() => {
   const admin = () => typeof ME !== 'undefined' && ME && ME.role === 'admin';
-  const METRIC = {
+  const BASE = {
     server: { cpu: ['CPU 사용률', '%', 100], mem: ['메모리 사용률', '%', 100], rx: ['네트워크 수신', 'KB/s'], tx: ['네트워크 송신', 'KB/s'], gpu: ['GPU 사용률', '%', 100] },
     app: { tps: ['초당 요청', '건/초'], avg: ['평균 응답시간', 'ms'], err: ['에러 수', '건'] },
     url: { ms: ['응답시간', 'ms'], up: ['접속 성공률', '%', 100] },
     web: { pv: ['페이지 보기 (1분당)', '회'], load: ['페이지 로딩 시간', 'ms'], err: ['화면 에러 (1분당)', '건'], ajaxAvg: ['서버 호출 평균', 'ms'] },
   };
-  const val = (w, r) => (r[w.metric] == null ? null : (w.metric === 'rx' || w.metric === 'tx') ? r[w.metric] / 1024 : r[w.metric]);
-  const show = (v, unit) => (v == null ? '–' : unit === 'ms' ? fmtMs(v) : `${v >= 100 ? v.toFixed(0) : v.toFixed(1)}${unit === '%' ? '%' : ' ' + unit}`);
+  // 지표 탐색과 같은 목록을 쓴다: [이름, 단위, 위쪽 끝, 값을 꺼내는 법, 어디서]
+  const METRIC = {};
+  for (const [k, m] of Object.entries(BASE)) METRIC[k] = Object.fromEntries(Object.entries(m).map(([n, d]) => [n, [d[0], d[1], d[2]]]));
+  const learn = () => { if (!window.XM || learn.done) return; learn.done = 1; for (const [k, m] of Object.entries(window.XM.METRIC)) { METRIC[k] = METRIC[k] || {}; for (const [n, d] of Object.entries(m)) METRIC[k][n] = [d[0], d[1], d[1] === '%' ? 100 : undefined, d[2], d[3]]; } };
+  // 그래프가 아닌 칸
+  const BLOCK = { alerts: ['최근 알림', '알림 기록', ''], states: ['대상 상태 한눈에', '전체 현황', ''], slowReq: ['느린 요청', '', 'app'], sqlTop: ['시간을 많이 쓴 SQL', '', 'app'], errTop: ['많이 난 에러', '', 'app'], note: ['메모', '', ''] };
+  const val0 = (w, r) => (r[w.metric] == null ? null : (w.metric === 'rx' || w.metric === 'tx') ? r[w.metric] / 1024 : r[w.metric]);
+  const show = (v, unit) => (v == null ? '–' : unit === 'ms' ? fmtMs(v) : `${v >= 100 || Number.isInteger(+v.toFixed(2)) ? v.toFixed(0) : v.toFixed(1)}${unit === '%' ? '%' : ' ' + unit}`);
+
+  const val = (w, r) => { const m = METRIC[w.kind][w.metric]; return m[3] ? m[3](r) : val0(w, r); };
+  const srcOf = (w, p) => { const m = METRIC[w.kind][w.metric]; return m[4] && window.XM ? window.XM.SRC[m[4]](w, p) : `/api/history?kind=${w.kind}&name=${encodeURIComponent(w.name)}&from=${p.from}&to=${p.to}`; };
+  const bHead = (w) => `${esc(BLOCK[w.block][0])}${w.name ? ` <span class="note">${esc(w.name)}</span>` : ''}`;
+  const none = (t) => `<div class="empty">${t}</div>`;
+  async function fillBlock(w, el, p) {
+    const app = w.name && encodeURIComponent(w.name), get = (u) => fetch(u).then((r) => (r.ok ? r.json() : null)).catch(() => null);
+    let h = '';
+    if (w.block === 'note') h = `<div style="white-space:pre-wrap;line-height:1.6">${esc(w.text || '') || '<span class="note">편집에서 내용을 적어 주세요</span>'}</div>`;
+    if (w.block === 'states') {
+      const rank = { critical: 0, serious: 1, off: 2, warning: 3, idle: 4, ok: 5 }, all = [...D.targets.values()].map((t) => { const s = health(t) || {}; return { t, s: { level: s.level || s[0], text: s.text || (s.reasons || []).join(' · ') || s[1] } }; }), n = (k) => all.filter((x) => k.includes(x.s.level)).length;
+      const badOnes = all.filter((x) => rank[x.s.level] < 4).sort((a, b) => rank[a.s.level] - rank[b.s.level]);
+      h = `<div style="display:flex;gap:18px;margin-bottom:8px"><span class="st critical">✕ 심각 ${n(['critical', 'serious'])}</span>${n(['off']) ? `<span class="st off">– 연결 끊김 ${n(['off'])}</span>` : ''}<span class="st warning">! 확인 ${n(['warning'])}</span><span class="st ok">✓ 정상 ${n(['ok'])}</span>${n(['idle']) ? `<span class="note">대기 ${n(['idle'])}</span>` : ''}</div>` + (badOnes.length ? `<table class="rules"><tbody>${badOnes.slice(0, 8).map((x) => `<tr class="click" data-bgo="${esc(x.t.kind)}:${esc(x.t.name)}"><td><b>${esc(x.t.name)}</b> <span class="note">${KIND[x.t.kind]}</span></td><td><span class="st ${x.s.level}">${esc(x.s.text || '')}</span></td></tr>`).join('')}</tbody></table>${badOnes.length > 8 ? `<div class="note">외 ${badOnes.length - 8}곳</div>` : ''}` : '<div class="note">문제가 있는 대상이 없습니다</div>');
+    }
+    if (w.block === 'alerts') { const r = await get('/api/events?limit=60'), l = ((r && (r.rows || r.list || r.events || r)) || []).map((e) => ({ ...e, tkind: e.tkind || (e.target && e.target.kind), tname: e.tname || (e.target && e.target.name) })).filter((e) => e.t >= p.from && e.t <= p.to).slice(0, 8); h = l.length ? `<table class="rules"><tbody>${l.map((e) => `<tr${e.tname ? ` class="click" data-bgo="${esc(e.tkind)}:${esc(e.tname)}"` : ''}><td class="fit note">${fmtStamp(e.t)}</td><td><span class="st ${esc(e.level === 'resolved' ? 'ok' : e.level)}">${e.level === 'resolved' || e.level === 'ok' ? '✓' : e.level === 'critical' ? '✕' : '!'}</span> ${esc(e.title)}</td><td class="note">${esc(e.tname || '')}</td></tr>`).join('')}</tbody></table>` : none('이 기간에는 알림이 없습니다'); }
+    if (w.block === 'slowReq') { const r = await get(`/api/app/${app}/tx?sort=slow&limit=8&from=${p.from}&to=${p.to}`), l = ((r && r.rows) || []).map((x) => (Array.isArray(x) ? { id: x[0], end: x[1], elapsed: x[2], error: x[3], service: x[4] } : x)); h = l.length ? `<table class="rules"><tbody>${l.map((x) => `<tr class="click" data-btx="${esc(x.id)}"><td class="fit note">${fmtStamp(x.end || x.t_end || x.t)}</td><td class="mono">${esc(x.service)}</td><td class="num">${fmtMs(x.elapsed)}</td><td class="fit">${x.error ? '<span class="st critical">✕ 실패</span>' : ''}</td></tr>`).join('')}</tbody></table>` : none('이 기간에 요청이 없습니다'); }
+    if (w.block === 'sqlTop' || w.block === 'errTop') {
+      const r = await get(`/api/app/${app}/stats?from=${p.from}&to=${p.to}`);
+      if (w.block === 'sqlTop') { const l = ((r && r.sqls) || []).slice().sort((a, b) => b.total - a.total).slice(0, 6); h = l.length ? `<table class="rules"><tbody>${l.map((x) => `<tr><td class="mono" style="white-space:normal;overflow-wrap:anywhere;max-width:0;width:70%">${esc(String(x.sql).slice(0, 140))}</td><td class="num">${x.count.toLocaleString()}번</td><td class="num">${fmtMs(x.total / x.count)}</td></tr>`).join('')}</tbody></table>` : none('이 기간에 SQL 이 없습니다'); }
+      else { const l = ((r && r.errors) || []).slice(0, 6); h = l.length ? `<table class="rules"><tbody>${l.map((x) => `<tr><td style="white-space:normal;overflow-wrap:anywhere">${esc(String(x.message || x.error || x.name).slice(0, 160))}</td><td class="num">${x.count}건</td></tr>`).join('')}</tbody></table>` : none('이 기간에 에러가 없습니다'); }
+    }
+    el.innerHTML = h;
+  }
 
   // ================= 내 대시보드 =================
   // boards = 모두가 함께 보는 대시보드(관리자가 고침), mine = 나만 보는 대시보드(누구나 자기 것을 만들고 고침)
@@ -33,6 +62,7 @@
     for (const d of draws) { const i = charts.indexOf(d); if (i >= 0) charts.splice(i, 1); }
     draws = [];
     if (!boards) return;
+    learn();
     const b = board();
     const all = [...D.targets.values()].filter((t) => METRIC[t.kind]);
     if (!b) {
@@ -51,12 +81,13 @@
         <label class="note">대상 <select class="inp" id="bdTarget">${all.map((t) => `<option value="${t.kind}:${esc(t.name)}">${KIND[t.kind]} · ${esc(t.name)}</option>`).join('')}</select></label>
         <label class="note">무엇을 <select class="inp" id="bdMetric"></select></label>
         <label class="note">모양 <select class="inp" id="bdType"><option value="line">그래프 (시간에 따른 변화)</option><option value="num">숫자 (지금 값을 크게)</option></select></label>
-        <button class="btn primary" data-bd="add">추가</button><span class="note">칸을 끌어다 놓으면 순서가 바뀝니다</span><span style="flex:1"></span><button class="btn" data-bd="del">이 대시보드 지우기</button></div></div>` : '') +
+        <button class="btn primary" data-bd="add">추가</button>
+        <label class="note" style="margin-left:14px">목록 · 메모 칸 <select class="inp" id="bdBlock">${Object.entries(BLOCK).map(([k, v]) => `<option value="${k}">${v[0]}${v[2] ? ' (위에서 고른 애플리케이션)' : ''}</option>`).join('')}</select></label><button class="btn" data-bd="addblock">넣기</button><span class="note">칸을 끌어다 놓으면 순서가 바뀝니다</span><span style="flex:1"></span><button class="btn" data-bd="del">이 대시보드 지우기</button></div></div>` : '') +
       (b.widgets.length
-        ? `<div class="row c2">${b.widgets.map((w, i) => { const m = METRIC[w.kind][w.metric]; const gone = !D.targets.has(`${w.kind}:${w.name}`); return `<div class="panel bdW" data-w="${i}"${editing ? ' draggable="true"' : ''}${w.wide ? ' style="grid-column:1/-1"' : ''}><h2><a href="#" data-bd="go" data-i="${i}" style="color:inherit;text-decoration:none"><b>${esc(w.name)}</b> · ${m[0]}</a> <span class="note">${m[1]}${gone ? ' · 지금은 없는 대상' : ''}</span><span style="float:right;display:flex;gap:6px;align-items:center">${w.type === 'num' ? '' : `<b class="bdNow" data-i="${i}">–</b>`}${editing ? `<button class="chip" data-bd="wide" data-i="${i}" title="가로로 넓게">${w.wide ? '좁게' : '넓게'}</button><button class="chip" data-bd="up" data-i="${i}" title="앞으로 옮기기" ${i ? '' : 'disabled'}>←</button><button class="chip" data-bd="rm" data-i="${i}" title="이 그래프 빼기">✕</button>` : ''}</span></h2>${w.type === 'num' ? `<div class="bdNum" data-i="${i}" style="padding:6px 0 2px"><div style="font-size:34px;font-weight:700;line-height:1.1" class="bdBig">–</div><div class="note bdSub" style="margin-top:4px">기록을 불러오는 중</div></div>` : `<canvas class="line" id="bdC${i}"></canvas>`}</div>`; }).join('')}</div>`
+        ? `<div class="row c2">${b.widgets.map((w, i) => { if (w.block) return blockBox(b, w, i); const m = METRIC[w.kind][w.metric]; const gone = !D.targets.has(`${w.kind}:${w.name}`); return `<div class="panel bdW" data-w="${i}"${editing ? ' draggable="true"' : ''}${w.wide ? ' style="grid-column:1/-1"' : ''}><h2><a href="#" data-bd="go" data-i="${i}" style="color:inherit;text-decoration:none"><b>${esc(w.name)}</b> · ${m[0]}</a> <span class="note">${m[1]}${gone ? ' · 지금은 없는 대상' : ''}</span><span style="float:right;display:flex;gap:6px;align-items:center">${w.type === 'num' ? '' : `<b class="bdNow" data-i="${i}">–</b>`}${editing ? `<button class="chip" data-bd="wide" data-i="${i}" title="가로로 넓게">${w.wide ? '좁게' : '넓게'}</button><button class="chip" data-bd="up" data-i="${i}" title="앞으로 옮기기" ${i ? '' : 'disabled'}>←</button><button class="chip" data-bd="rm" data-i="${i}" title="이 그래프 빼기">✕</button>` : ''}</span></h2>${w.type === 'num' ? `<div class="bdNum" data-i="${i}" style="padding:6px 0 2px"><div style="font-size:34px;font-weight:700;line-height:1.1" class="bdBig">–</div><div class="note bdSub" style="margin-top:4px">기록을 불러오는 중</div></div>` : `<canvas class="line" id="bdC${i}"></canvas>`}</div>`; }).join('')}</div>`
         : `<div class="empty">아직 그래프가 없습니다.${admin() ? ' "편집"을 누르고 대상과 지표를 골라 추가하세요.' : ''}</div>`);
     b.widgets.forEach((w, i) => {
-      if (w.type === 'num') return;
+      if (w.type === 'num' || w.block) return;
       const m = METRIC[w.kind][w.metric];
       lineChart(`bdC${i}`, () => (data[i] || []), { own: () => ({ from: span.from, to: span.to, past: true }), max: m[2], min: m[2] ? undefined : w.metric === 'avg' || w.metric === 'ms' || w.metric === 'load' || w.metric === 'ajaxAvg' ? 100 : 5, fmt: (v) => v.toFixed(0), tip: (v) => show(v, m[1]) });
       draws.push(charts[charts.length - 1]);
@@ -65,6 +96,7 @@
     if (editing) fillMetric();
     refresh();
   }
+  const blockBox = (b, w, i) => `<div class="panel bdW" data-w="${i}"${editing ? ' draggable="true"' : ''}${w.wide ? ' style="grid-column:1/-1"' : ''}><h2>${bHead(w)}${editing ? `<span class="tools"><button class="chip" data-bd="wide" data-i="${i}">${w.wide ? '좁게' : '넓게'}</button>${i ? `<button class="chip" data-bd="up" data-i="${i}">앞으로</button>` : ''}${w.block === 'note' ? `<button class="chip" data-bd="memo" data-i="${i}">내용 고치기</button>` : ''}<button class="chip" data-bd="rm" data-i="${i}">빼기</button></span>` : ''}</h2><div class="bdBlk" data-i="${i}"><div class="note">불러오는 중…</div></div></div>`;
   function fillMetric() {
     const t = $('bdTarget'), m = $('bdMetric');
     if (!t || !m || !t.value) return;
@@ -74,12 +106,15 @@
   async function refresh() {
     const b = board();
     if (!b || !showing('boards')) return;
-    const same = still(() => b.widgets.map((w) => w.kind + w.name + w.metric));
+    const same = still(() => b.widgets.map((w) => w.kind + w.name + (w.metric || w.block)));
     const p = period();
-    const rows = await Promise.all(b.widgets.map((w) => fetch(`/api/history?kind=${w.kind}&name=${encodeURIComponent(w.name)}&from=${p.from}&to=${p.to}`).then((r) => (r.ok ? r.json() : [])).catch(() => [])));
+    document.querySelectorAll('#boardsBox .bdBlk').forEach((el) => { const w = b.widgets[Number(el.dataset.i)]; if (w && w.block) fillBlock(w, el, p); });
+    // 같은 대상의 지표 여러 개는 한 번만 불러온다
+    const once = new Map(), pull = (u) => { if (!once.has(u)) once.set(u, fetch(u).then((r) => (r.ok ? r.json() : [])).then((x) => (Array.isArray(x) ? x : x && Array.isArray(x.rows) ? x.rows : [])).catch(() => [])); return once.get(u); };
+    const rows = await Promise.all(b.widgets.map((w) => (w.block ? [] : pull(srcOf(w, p)))));
     if (board() !== b || !same()) return;
     span = p;
-    data = rows.map((list, i) => (Array.isArray(list) ? list : []).map((r) => ({ t: r.t, v: val(b.widgets[i], r) })).filter((d) => d.v != null));
+    data = rows.map((list, i) => (Array.isArray(list) ? list : []).map((r) => ({ t: r.t, v: val(b.widgets[i], r) })).filter((d) => d.v != null && isFinite(d.v)));
     document.querySelectorAll('#boardsBox .bdNow').forEach((n) => { const i = Number(n.dataset.i), w = b.widgets[i], last = (data[i] || []).at(-1); n.textContent = last ? show(last.v, METRIC[w.kind][w.metric][1]) : '기록 없음'; });
     // 숫자 칸: 지금 값을 크게, 아래에 이 기간의 평균과 최고
     document.querySelectorAll('#boardsBox .bdNum').forEach((n) => {
@@ -109,6 +144,11 @@
     if (e.target.id === 'bdTarget') fillMetric();
     if (e.target.id === 'bdName') { const b = board(); if (!canEdit(b)) return; b.name = e.target.value.trim().slice(0, 40) || b.name; const c = document.querySelector('#boardsBox [data-bd="open"][aria-pressed="true"]'); if (c) c.firstChild.textContent = b.name; /* 여기서 다시 그리면 이어서 누른 "추가"가 사라진다 */ return save(isMine(b)).then((ok) => { if (!ok) render(); }); }
   });
+  document.addEventListener('click', (e) => {
+    const g = e.target.closest('#boardsBox [data-bgo]'), x = e.target.closest('#boardsBox [data-btx]');
+    if (g && !editing) { const [k, ...r] = g.dataset.bgo.split(':'); if (D.targets.has(g.dataset.bgo)) go(k, r.join(':'), MENUS[k][0][0]); }
+    if (x && !editing) { const row = x; fetch('/api/tx/' + encodeURIComponent(row.dataset.btx)).then((r) => (r.ok ? r.json() : null)).then((t) => { if (t) openDrawer([[t.id, t.end, t.elapsed, t.error ? 1 : 0, t.service, t.sqlTime, t.apiTime]], '느린 요청'); else tell('이 요청의 상세는 보관 기간이 지났습니다'); }); }
+  });
   document.addEventListener('click', async (e) => {
     const a = e.target.closest('#boardsBox [data-bd]');
     if (!a) return;
@@ -137,6 +177,13 @@
       const [kind, ...rest] = $('bdTarget').value.split(':');
       if (b.widgets.length >= 24) return tell('그래프는 한 대시보드에 24개까지 넣을 수 있습니다.');
       b.widgets.push({ kind, name: rest.join(':'), metric: $('bdMetric').value, type: $('bdType').value === 'num' ? 'num' : 'line' });
+    } else if (act === 'addblock') {
+      if (b.widgets.length >= 24) return tell('칸은 한 대시보드에 24개까지 넣을 수 있습니다.');
+      const k = $('bdBlock').value, nw = { block: k };
+      if (BLOCK[k][2]) { const [kind, ...rest] = ($('bdTarget').value || '').split(':'); if (kind !== 'app') return tell('이 칸은 애플리케이션의 것입니다. 왼쪽 "대상"에서 애플리케이션을 먼저 골라 주세요.'); nw.name = rest.join(':'); nw.kind = 'app'; }
+      if (k === 'note') { const t = await askConfirm('대시보드를 보는 사람에게 남길 말을 적습니다. 예: 담당자 연락처, 장애 때 먼저 볼 것', { title: '메모', ok: '넣기', input: { label: '내용', value: '', max: 1000 } }); if (!t) return; nw.text = t; }
+      b.widgets.push(nw);
+    } else if (act === 'memo') { const t = await askConfirm('', { title: '메모 고치기', ok: '저장', input: { label: '내용', value: b.widgets[i].text || '', max: 1000 } }); if (!t) return; b.widgets[i].text = t;
     } else if (act === 'rm') b.widgets.splice(i, 1);
     else if (act === 'up') b.widgets.splice(i - 1, 0, b.widgets.splice(i, 1)[0]);
     else if (act === 'wide') b.widgets[i].wide = !b.widgets[i].wide;
@@ -151,11 +198,14 @@
   let rp = 'd';
   const rpRange = () => { const now = Date.now(), mid = new Date(new Date().setHours(0, 0, 0, 0)).getTime(); return rp === 'y' ? [mid - 86400000, mid] : [now - (rp === 'w' ? 7 : rp === 'm' ? 30 : 1) * 86400000, now]; };
   // 숫자뿐인 열은 자릿수를 견주기 쉽게 오른쪽으로 맞춘다
-  const isNum = (c) => /^[!\s]*(1초에 )?[\d.,]+\s*[a-zA-Z%가-힣]*( \/ [\d.,]+\s*%?)?( 한도 \d+| · 최장 .*)?$/.test(String(c).replace(/<[^>]*>/g, '').trim());
+  const isNum = (c) => /^–$|^[!\s]*(1초에 )?[\d.,]+\s*[a-zA-Z%가-힣]*( \/ [\d.,]+\s*%?)?( 한도 \d+| · 최장 .*)?$/.test(String(c).replace(/<[^>]*>/g, '').trim());
   const tbl = (heads, rows) => { const r = heads.map((_, i) => (i > 0 && rows.every((x) => isNum(x[i])) ? ' class="r"' : '')); return `<table class="rules"><thead><tr>${heads.map((h, i) => `<th${r[i]}>${h}</th>`).join('')}</tr></thead><tbody>${rows.map((x) => `<tr>${x.map((c, i) => `<td${r[i]}>${c}</td>`).join('')}</tr>`).join('')}</tbody></table>`; };
   const sec = (title, note, body) => (body ? `<div class="panel" style="margin-top:10px"><h2>${title} <span class="note">${note}</span></h2>${body}</div>` : '');
   const st = (t) => { const d = new Date(t); return `${d.getMonth() + 1}월 ${d.getDate()}일 ${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`; };
   const bad = (on, text) => (on ? `<span class="st warning">! ${text}</span>` : text);
+  // 앞의 같은 기간과 견준 변화 (5% 안쪽은 같은 것으로 본다). up = 늘면 나쁜 값인지
+  const diff = (now, was, up) => { if (!was || now == null) return ''; const p = Math.round((now / was - 1) * 100); return Math.abs(p) < 5 ? '' : ` <span class="note" style="white-space:nowrap${up && p >= 30 ? ';color:var(--crit-ink)' : ''}" title="앞의 같은 기간보다">${p > 0 ? '▲' : '▼'}${Math.abs(p)}%</span>`; };
+  const barsOf = (rows, k, step, color, unit) => { const m = Math.max(1, ...rows.map((r) => r[k] || 0)), lab = (t) => { const d = new Date(t); return step >= 86400000 ? `${d.getMonth() + 1}/${d.getDate()}` : `${d.getDate()}일 ${d.getHours()}시`; }; return `<div><div style="display:flex;align-items:flex-end;gap:2px;height:80px">${rows.map((r) => `<div title="${lab(r.t)} · ${k === 'avg' ? fmtMs(r[k] || 0) : (r[k] || 0).toLocaleString() + unit}" style="flex:1;height:${r[k] ? Math.max(2, (r[k] / m) * 100) : 1}%;background:${r[k] ? color : 'var(--line)'};border-radius:2px 2px 0 0"></div>`).join('')}</div><div class="note" style="display:flex;justify-content:space-between"><span>${lab(rows[0].t)}</span><span>${k === 'avg' ? '가장 느릴 때' : '가장 많을 때'} ${k === 'avg' ? fmtMs(m) : m.toLocaleString() + unit}</span><span>${lab(rows.at(-1).t)}</span></div></div>`; };
   async function loadReport() {
     const el = $('reportBox');
     const [from, to] = rpRange(), want = rp;
@@ -171,7 +221,10 @@
       `<div class="noprint" style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;margin-bottom:10px">${PERIODS.map(([k, l]) => `<button class="chip" data-rp="${k}" aria-pressed="${rp === k}">${l}</button>`).join('')}<span style="flex:1"></span>${admin() ? `<button class="btn" data-rpact="send" ${r.mailReady ? '' : 'disabled title="알림 설정에서 메일을 먼저 설정하세요"'}>지금 메일로 보내기</button>` : ''}<span class="note" id="rpMsg"></span></div>` +
       `<div class="verdict"><b>${st(r.from)} ~ ${st(r.to)}</b> · ${r.verdict.ok ? '<span class="st ok">✓ 큰 문제 없이 지나갔습니다</span>' : '<span class="st warning">! 확인이 필요한 일이 있었습니다</span>'}${r.verdict.worst.length ? ' — ' + r.verdict.worst.map(esc).join(' · ') : ''}</div>` +
       `<div class="row kpis" style="margin-top:10px">${kpiTiles([['살펴본 대상', n, '개', `서버 ${r.servers.length} · 앱 ${r.apps.length} · DB ${r.dbs.length} · URL ${r.urls.length}`], ['처리한 요청', Math.round(reqs).toLocaleString(), '건', '애플리케이션 전체'], ['에러율', reqs ? ((errs / reqs) * 100).toFixed(2) : '0', '%', `에러 ${Math.round(errs).toLocaleString()}건`, reqs && errs / reqs >= 0.05 ? 'warning' : undefined], ['알림', r.alerts.total, '건', `심각 ${r.alerts.by.critical || 0} · 경고 ${r.alerts.by.serious || 0} · 주의 ${r.alerts.by.warning || 0}`, r.alerts.by.critical ? 'critical' : undefined]])}</div>` +
-      sec('애플리케이션', '요청을 얼마나 처리했고 얼마나 빨랐는지', r.apps.length && tbl(['이름', '요청 수', '평균 응답', '에러율', '가장 바쁠 때'], r.apps.map((a) => [`<b>${esc(a.name)}</b>`, Math.round(a.n).toLocaleString(), fmtMs(a.avg || 0), bad(a.errRate >= 5, a.errRate.toFixed(2) + '%'), `1초에 ${Math.round(a.peak)}건`]))) +
+      (r.trend && r.trend.rows.some((x) => x.n || x.alerts) ? `<div class="panel" style="margin-top:10px"><h2>${r.trend.step >= 86400000 ? '날짜별' : '시간별'} 추이 <span class="note">막대에 마우스를 올리면 값이 나옵니다</span></h2><div class="row c2" style="margin:0"><div><div class="note">요청 수</div>${barsOf(r.trend.rows, 'n', r.trend.step, 'var(--blue)', '건')}</div><div><div class="note">평균 응답시간</div>${barsOf(r.trend.rows, 'avg', r.trend.step, 'var(--blue)', '')}</div><div><div class="note">실패한 요청</div>${barsOf(r.trend.rows, 'err', r.trend.step, 'var(--crit)', '건')}</div><div><div class="note">알림</div>${barsOf(r.trend.rows, 'alerts', r.trend.step, 'var(--crit)', '건')}</div></div></div>` : '') +
+      sec('시간을 많이 쓴 기능', '요청 수 × 걸린 시간이 큰 순서', r.services && r.services.length && tbl(['애플리케이션', '기능', '요청 수', '평균', '앞 기간 평균', '가장 길게', '실패'], r.services.map((s) => [esc(s.app), `<span class="mono">${esc(s.service)}</span>`, Math.round(s.n).toLocaleString(), fmtMs(s.avg) + diff(s.avg, s.prevAvg, true), s.prevAvg ? fmtMs(s.prevAvg) : '–', fmtMs(s.mx), bad(s.errRate >= 5, s.errRate.toFixed(1) + '%')]))) +
+      sec('방문자가 겪은 화면 에러', '많이 난 순서', r.webErrs && r.webErrs.length && tbl(['사이트', '에러', '횟수', '방문'], r.webErrs.map((x) => [esc(x.app), esc(x.name), x.n + '건', x.sids + '곳']))) +
+      sec('애플리케이션', '요청을 얼마나 처리했고 얼마나 빨랐는지', r.apps.length && tbl(['이름', '요청 수', '평균 응답', '에러율', '가장 바쁠 때'], r.apps.map((a) => [`<b>${esc(a.name)}</b>`, Math.round(a.n).toLocaleString() + diff(a.n, a.prev && a.prev.n), fmtMs(a.avg || 0) + diff(a.avg, a.prev && a.prev.avg, true), bad(a.errRate >= 5, a.errRate.toFixed(2) + '%'), `1초에 ${Math.round(a.peak)}건`]))) +
       sec('서버', '자원을 얼마나 썼는지', r.servers.length && tbl(['이름', '데이터가 온 시간', 'CPU 평균 / 최고', '메모리 평균 / 최고'], r.servers.map((s) => [`<b>${esc(s.name)}</b>`, bad(s.cover < 95, s.cover.toFixed(0) + '%'), `${s.cpu.toFixed(0)}% / ${s.cpuMax.toFixed(0)}%`, `${s.mem.toFixed(0)}% / ${s.memMax.toFixed(0)}%`]))) +
       sec('데이터베이스', '접속 · 느린 쿼리 · 락', r.dbs.length && tbl(['이름', '접속 수 평균 / 최고', '초당 트랜잭션', '느린 쿼리', '락 대기 최고'], r.dbs.map((d) => [`<b>${esc(d.name)}</b>`, `${d.conn.toFixed(0)} / ${d.connMax}${d.lim ? ` <span class="note">한도 ${d.lim}</span>` : ''}`, (d.tps || 0).toFixed(1), bad(d.slow > 0, `${d.slow}번${d.slow ? ' · 최장 ' + fmtMs(d.slowMax) : ''}`), bad(d.waitMax > 0, d.waitMax + '개')]))) +
       sec('URL', '밖에서 접속이 됐는지', r.urls.length && tbl(['이름', '접속 성공률', '평균 응답', '실패'], r.urls.map((u) => [`<b>${esc(u.name)}</b>`, bad(u.up < 99, u.up.toFixed(2) + '%'), fmtMs(u.ms || 0), u.fail + '번']))) +

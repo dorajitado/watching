@@ -104,6 +104,7 @@ function calc(spec, id, data, st, now, by) {
 // 이미 구한 값들로 만드는 값. a · b 가 하나라도 없으면 없음(null)이다.
 function derive(spec, get) {
   if (spec.pct) { const [a, b] = spec.pct.map(get); return a == null || b == null || !(b > 0) ? null : (a / b) * 100; }
+  if (spec.per) { const [a, b] = spec.per.map(get); return a == null || b == null || !(b > 0) ? null : (a / b) * (spec.mul || 1); } // a 를 b 로 나눈 값 (예: 걸린 시간 ÷ 횟수 = 평균)
   if (spec.minus) { const [a, b] = spec.minus.map(get); return a == null || b == null ? null : Math.max(0, a - b); }
   if (spec.plus) { const a = spec.plus.map(get); return a.some((x) => x == null) ? null : AGG.sum(a); }
   return undefined;

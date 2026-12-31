@@ -8,7 +8,11 @@
 기록하는 것
   - 들어오는 요청: WSGI(Flask · Django · wsgiref), ASGI(FastAPI · Starlette), http.server
   - SQL: sqlite3, PyMySQL, psycopg2, psycopg(3 · 비동기 포함), asyncpg, aiomysql   (문장의 값은 ? 로 가린다)
-  - 밖으로 나가는 호출: http.client 위에서 도는 것 모두 (urllib · requests · urllib3)
+  - 밖으로 나가는 호출: http.client 위에서 도는 것 모두 (urllib · requests · urllib3), httpx, aiohttp
+  - Redis(redis-py · 비동기와 묶음 포함), MongoDB(pymongo · 비동기 포함): 명령과 키의 모양 · 컬렉션만 (값은 남기지 않는다)
+  - 메시지 보내기: RabbitMQ(pika), Kafka(kafka-python · confluent-kafka), Celery   (추적 번호를 메시지 머리글에 실어 보낸다)
+  - 메시지 받기 = 요청 한 건: pika 의 basic_consume · consume, kafka-python 의 for 문, Celery 의 작업
+    (직접 poll 하는 방식은 어디까지가 메시지 하나의 처리인지 알 수 없어 세지 않는다)
   - 함수 흐름: 내 코드의 함수가 어떤 순서로 불렸고 얼마나 걸렸는지 (Python 3.12 이상)
   - 처리 중 예외, 런타임 지표(메모리 · CPU · 스레드), 상시 프로파일(스레드가 머문 코드)
 
@@ -19,12 +23,16 @@
   WATCHING_CA    수집 서버가 자체 서명 인증서를 쓸 때 그 인증서 파일
   WATCHING_RELEASE  배포 버전
   WATCHING_PROFILE=0  상시 프로파일 끄기
+  WATCHING_SQL_PARAMS=1  SQL 의 ? 자리에 넣은 값도 기록 (개인정보가 들어 있을 수 있어 기본은 끔)
+  WATCHING_SQL_RAW=1     SQL 원문을 그대로 기록 (기본은 값을 ? 로 가린 모양만)
+  WATCHING_STACK_MS=1000 이보다 오래 걸리는 요청은 어느 코드에 있는지 스택을 떠 둔다 (1배 · 3배 · 6배 · 10배, 그 뒤로 10배마다. 0 이면 끔)
   WATCHING_LOGS=0     로그(logging · print) 보내지 않기
   WATCHING_METHODS    함수 흐름을 잴 범위. 비워 두면 내 코드 전부, shop.*,shop.cart.build 처럼 직접 정할 수도 있다. 0 이면 끔
   WATCHING_METHODS_IGNORE  함수 흐름에서 뺄 것 (같은 모양)
 """
 import collections
 import contextvars
+import copy
 import functools
 import gc
 import json
@@ -58,12 +66,91 @@ def _now():
 
 
 # ---------------------------------------------------------------- 요청 · 구간
+def _task_now():
+    """지금 이 코드가 비동기(asyncio) 작업 안에서 도는가"""
+    aio = sys.modules.get('asyncio')
+    try:
+        return aio.current_task() if aio else None
+    except RuntimeError:
+        return None
+
+
+# 오래 걸리는 요청이 지금 코드의 어디에 있는지 스택을 떠 둔다 (액티브 스택).
+# WATCHING_STACK_MS(기본 1000): 이 시간의 1배 · 3배 · 6배 · 10배, 그 뒤로는 10배마다 20번까지. 0 이면 끈다
+def _stack_due(n):
+    return ((1, 3, 6, 10)[n] if n < 4 else (n - 2) * 10) * CFG.get('stack_ms', 1000)
+
+
+def _frame_lines(f, out):
+    while f is not None and len(out) < 50:
+        p = f.f_code.co_filename.replace('\\', '/')
+        if not p.lower().startswith(_OWN):
+            i = p.lower().rfind('site-packages/')
+            out.append('%s(%s:%d)' % (getattr(f.f_code, 'co_qualname', f.f_code.co_name), p[i + 14:] if i >= 0 else _rel(p), f.f_lineno or 0))
+        f = f.f_back
+
+
+def _active_row(t, s, now):
+    r = {'id': t.id, 'service': t.service, 'elapsed': now - t.start, 'start': t.start, 'step': '%s: %s' % (s['t'], str(s['name'])[:2000]) if s else '', 'sqlCount': t.sql_count, 'apiCount': t.api_count}
+    if s and s['t'] != 'method' and s.get('target'):
+        r['on'] = s['target']
+    if t.ip:
+        r['ip'] = t.ip
+    if t.fwd:
+        r['fwd'] = t.fwd
+    if t.parent or t.out:
+        r['trace'] = t.trace
+    if t.stk:
+        r['stk'] = t.stk[-1]
+    return r
+
+
+def _sample_stacks(now):
+    if not CFG.get('stack_ms', 1000):
+        return
+    frames = None
+    for t in list(_active.values()):
+        off = now - t.start
+        if t.stack_at >= 20 or off < _stack_due(t.stack_at):
+            continue
+        lines = []
+        try:
+            if t.task is not None:  # 기다리는 비동기 함수들을 안쪽부터
+                c, chain = t.task.get_coro(), []
+                while c is not None and len(chain) < 60:
+                    f = getattr(c, 'cr_frame', None) or getattr(c, 'gi_frame', None) or getattr(c, 'ag_frame', None)
+                    if f is not None:
+                        chain.append(f)
+                    c = getattr(c, 'cr_await', None) or getattr(c, 'gi_yieldfrom', None) or getattr(c, 'ag_await', None)
+                for f in reversed(chain):
+                    p = f.f_code.co_filename.replace('\\', '/')
+                    if not p.lower().startswith(_OWN):
+                        i = p.lower().rfind('site-packages/')
+                        lines.append('%s(%s:%d)' % (getattr(f.f_code, 'co_qualname', f.f_code.co_name), p[i + 14:] if i >= 0 else _rel(p), f.f_lineno or 0))
+            else:
+                if frames is None:
+                    frames = sys._current_frames()
+                _frame_lines(frames.get(t.thread), lines)
+            if lines and not t.over:
+                cur = t.current
+                t.stk.append({'off': off, 'st': 'WAITING' if cur else 'RUNNABLE', 's': '\n'.join(lines[:50])})
+        except Exception:
+            pass
+        while t.stack_at < 20 and off >= _stack_due(t.stack_at):
+            t.stack_at += 1
+
+
 class Tx(object):
-    __slots__ = ('id', 'trace', 'parent', 'out', 'rum', 'service', 'start', 't0', 'steps', 'current', 'sql_ns', 'sql_count', 'api_ns', 'more', 'sql_depth', 'api_depth', 'status', 'thread', 'exc', 'calls', 'top', 'last_err', 'errs', 'fn', 'ip', 'fwd', 'leave', 'over')
+    __slots__ = ('cpu0', 'task', 'dbc', 'dbc_n', 'api_count', 'stk', 'stack_at', 'http', 'id', 'trace', 'parent', 'out', 'rum', 'service', 'start', 't0', 'steps', 'current', 'sql_ns', 'sql_count', 'api_ns', 'more', 'sql_depth', 'api_depth', 'status', 'thread', 'exc', 'calls', 'top', 'last_err', 'errs', 'fn', 'ip', 'fwd', 'leave', 'over')
 
     def __init__(self, service, traceparent=None, rum=None):
-        self.ip = self.fwd = self.leave = None
+        self.ip = self.fwd = self.leave = self.http = None
         self.over = False
+        self.dbc = 0.0  # DB 연결을 받기까지 기다린 시간
+        self.dbc_n = self.api_count = self.stack_at = 0
+        self.stk = []
+        self.task = _task_now()
+        self.cpu0 = time.thread_time() if self.task is None else None  # 비동기 앱은 요청 여럿이 스레드 하나를 나눠 써서 요청 하나의 CPU 를 잴 수 없다
         m = re.match(r'^00-([0-9a-f]{32})-([0-9a-f]{16})-', str(traceparent or '').strip().lower())
         self.id = _hex(6)
         self.trace = m.group(1) if m else _hex(16)
@@ -188,6 +275,8 @@ def _fn_return(code, offset, value):
 def _fn_unwind(code, offset, error):
     if id(code) in _own:
         _fn_end(code, error)
+    if _cut:
+        _loop_failed(code, error)
 
 
 def _fn_seen(code):
@@ -286,7 +375,197 @@ _ID = re.compile(r'^(\d+|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F-]{22,}|[0-9a-f
 def route(path):
     """/products/17 과 /products/18 을 같은 이름으로 묶는다. ? 뒤는 버린다."""
     p = (path or '/').split('?')[0].split('#')[0]
-    return '/'.join(':id' if _ID.match(s) else s for s in p.split('/'))[:200] or '/'
+    # 뒤쪽 조건: /reset-password/8f3a99bc 처럼 비밀을 뜻하는 칸 뒤의 번호. 기능 이름에 남으면 안 되고, 요청마다 달라 기능이 끝없이 늘어난다
+    a = p.split('/')
+    return '/'.join(':id' if _ID.match(s) or (i and _token(a[i - 1], s)) else s for i, s in enumerate(a))[:200] or '/'
+
+
+# ---------------------------------------------------------------- 요청 정보
+# 들어온 요청의 실제 주소 · 넘어온 값 · 헤더 · 응답 코드. 비밀번호 · 토큰 · 쿠키처럼 남기면 안 되는 값은 가려서 보낸다
+# (규칙은 Node.js 에이전트의 reqinfo.js 와 같다). 가리는 일은 요청이 아니라 보내는 스레드에서 한다.
+#   WATCHING_HTTP_DETAIL=0   남기지 않는다
+#   WATCHING_HTTP_BODY=1     보낸 본문(폼 · JSON)의 값도 남긴다 (기본은 끔)
+#   WATCHING_HTTP_MASK=a,b   더 가릴 값의 이름
+_MASK = '***'
+_KEEP = ('host', 'user-agent', 'referer', 'origin', 'content-type', 'content-length', 'accept', 'accept-language', 'accept-encoding',
+         'x-requested-with', 'x-request-id', 'x-correlation-id', 'x-forwarded-proto', 'x-forwarded-host', 'if-none-match', 'range', 'cache-control')
+_HIDE = ('authorization', 'cookie', 'x-api-key')
+_SECRET = re.compile(r'(?<!com)(?<!by)(?<!tres)(?<!sur)pass$|passphrase|passcode|pw$|pwd|passwd|password|secret|token|credential|authoriz|^auth$|authkey|api-?key|access-?key|private-?key|signature|^sig$|session|^sid$|cookie|csrf|xsrf|jwt|bearer|otp|^pin$|pincode|cvc|cvv|card-?(?:no|num)|account-?(?:no|num)|ssn|jumin|resident|주민|비밀번호|비번|카드번호|계좌', re.I)
+_PERSON = re.compile(r'e-?mail|phone|mobile|^tel$|birth|이메일|전화|휴대폰|생년월일', re.I)
+_SHAPES = [re.compile(p, re.A | re.I) for p in (
+    r'eyJ[\w-]{8,}\.[\w-]{8,}(?:\.[\w-]*)?',
+    r'[\w.+-]{1,64}(?:@|%40)[\w-]{1,63}(?:\.[\w-]{2,63}){1,4}',
+    r'(?<!\d)\d{6}-[1-8]\d{6}(?!\d)',
+    r'(?<!\d)(?:\d{4}[- ]){3}\d{3,4}(?!\d)|(?<!\d)\d{15,16}(?!\d)',
+    r'(?<!\d)01[016789][- ]?\d{3,4}[- ]?\d{4}(?!\d)')]
+_BODY_MAX = 65536
+
+
+def _secret(k):
+    k = str(k)
+    if not k:
+        return False
+    flat = re.sub(r'[_.\[\]]', '-', k)
+    return bool(_SECRET.search(flat) or _SECRET.search(flat.replace('-', '')) or _PERSON.search(flat)) or k.lower() in CFG.get('http_mask', ())
+
+
+def _token(prev, s):
+    return len(s) >= 8 and re.search(r'[0-9]', s) is not None and _secret(prev)
+
+
+# 가릴 모양이 하나라도 들어 있을 수 있는 글인가 (대부분은 아니므로 먼저 한 번만 본다)
+_MAYBE = re.compile(r'eyJ|@|%40|[0-9]{6}|[0-9]{4}[- ][0-9]{4}|01[0-9][- ]?[0-9]')
+
+
+def _mask_text(v):
+    v = str(v)[:8000]
+    if not _MAYBE.search(v):
+        return v
+    for p in _SHAPES:
+        v = p.sub(_MASK, v)
+    return v
+
+
+def _plain(s):
+    from urllib.parse import unquote_plus
+    return unquote_plus(s)
+
+
+def _mask_query(q):
+    out = []
+    for kv in q.split('&')[:100]:
+        k, eq, v = kv.partition('=')
+        out.append(_mask_text(kv) if not eq else k + '=' + (_MASK if _secret(_plain(k)) else _mask_text(v)))
+    return '&'.join(out)
+
+
+def _mask_url(u):
+    u = str(u or '')[:8000].split('#')[0]
+    u = re.sub(r'^([a-zA-Z][a-zA-Z0-9+.-]*://)[^/?#@]*@', r'\1', u)
+    path, mark, q = u.partition('?')
+    s = path.split('/')
+    path = '/'.join(_MASK if i and _token(s[i - 1], x) else x for i, x in enumerate(s))
+    return (_mask_text(path) + (mark and '?' + _mask_query(q)))[:2000]
+
+
+def _mask_value(v, depth=0):
+    if v is None or isinstance(v, (int, float, bool)):
+        return v
+    if isinstance(v, str):
+        return _mask_text(v[:500] + '…' if len(v) > 500 else v)
+    if depth > 5:
+        return '…'
+    if isinstance(v, dict):
+        return {str(k): _MASK if _secret(k) else _mask_value(x, depth + 1) for k, x in list(v.items())[:100]}
+    if isinstance(v, (list, tuple)):
+        return [_mask_value(x, depth + 1) for x in v[:50]]
+    return None
+
+
+def _body_text(ctype, buf, size):
+    ctype = str(ctype or '').lower()
+    if not size:
+        return None
+    if size > len(buf):
+        return '({:,}바이트 · 커서 값은 남기지 않습니다)'.format(size)
+    if re.search(r'[/+]json', ctype):
+        try:
+            s = json.dumps(_mask_value(json.loads(bytes(buf).decode('utf-8'))), ensure_ascii=False)
+            return s[:4000] + '…' if len(s) > 4000 else s
+        except Exception:
+            return '({:,}바이트 · JSON 으로 읽을 수 없습니다)'.format(size)
+    if 'x-www-form-urlencoded' in ctype:
+        return _mask_query(bytes(buf).decode('utf-8', 'replace'))[:4000]
+    return '({:,}바이트{})'.format(size, ' · ' + ctype.split(';')[0][:60] if ctype else '')
+
+
+class _Http(object):
+    """요청 하나의 정보. 요청을 처리하는 동안에는 집어 두기만 한다."""
+    __slots__ = ('method', 'url', 'h', 'st', 'out', 'buf', 'size')
+
+    def __init__(self, method, url, get):
+        self.method, self.url, self.st, self.out, self.buf, self.size = method, url, 0, {}, None, 0
+        self.h = [(k, get(k)) for k in _KEEP + _HIDE]
+        if CFG.get('http_body'):
+            self.buf = bytearray()
+
+    def feed(self, b):
+        if self.buf is not None and b:
+            self.size += len(b)
+            if self.size <= _BODY_MAX:
+                self.buf += b
+
+    def answer(self, status, headers):
+        self.st = status
+        for k, v in headers:
+            k = (k.decode('latin-1') if isinstance(k, bytes) else str(k)).lower()
+            if k in ('content-type', 'content-length', 'location'):
+                self.out[k] = v.decode('latin-1') if isinstance(v, bytes) else str(v)
+
+    def clean(self):
+        o = {'m': str(self.method)[:16], 'url': _mask_url(self.url)}
+        if self.st:
+            o['st'] = self.st
+        if self.out.get('content-type'):
+            o['rt'] = self.out['content-type'][:120]
+        if str(self.out.get('content-length') or '').isdigit():
+            o['rl'] = int(self.out['content-length'])
+        if self.out.get('location'):
+            o['to'] = _mask_url(self.out['location'])
+        o['h'] = {k: _MASK if k in _HIDE else (_mask_url(v) if k in ('referer', 'origin') else _mask_text(v))[:500] for k, v in self.h if v}
+        if self.buf is not None and self.size:
+            o['body'] = _body_text(dict(self.h).get('content-type'), self.buf, self.size)
+        return o
+
+
+def _http(tx, method, url, get):
+    if CFG.get('http', True):
+        try:
+            tx.http = _Http(method, url, get)
+        except Exception:
+            pass
+
+
+class _Input(object):
+    """WSGI 의 본문 읽는 곳을 감싸, 애플리케이션이 읽는 것을 지나가며 베낀다 (WATCHING_HTTP_BODY=1 일 때만)"""
+
+    def __init__(self, raw, http):
+        self._raw, self._http = raw, http
+
+    def read(self, *a):
+        b = self._raw.read(*a)
+        self._http.feed(b)
+        return b
+
+    def readline(self, *a):
+        b = self._raw.readline(*a)
+        self._http.feed(b)
+        return b
+
+    def read1(self, *a):
+        b = self._raw.read1(*a)
+        self._http.feed(b)
+        return b
+
+    def readinto(self, buf):
+        n = self._raw.readinto(buf)  # 없으면 원래대로 AttributeError: 부른 쪽이 read 로 읽는다
+        if n:
+            self._http.feed(bytes(memoryview(buf)[:n]))
+        return n
+
+    def readlines(self, *a):
+        r = self._raw.readlines(*a)
+        for b in r:
+            self._http.feed(b)
+        return r
+
+    def __iter__(self):
+        for b in self._raw:
+            self._http.feed(b)
+            yield b
+
+    def __getattr__(self, name):
+        return getattr(self._raw, name)
 
 
 def begin_tx(service, traceparent=None, rum=None, ip=None, fwd=None, leave=None):
@@ -397,9 +676,10 @@ def end_tx(tx, token, error=None):
     try:
         _tx_var.reset(token)
     except Exception:
-        _tx_var.set(None)
+        if _tx_var.get() is tx:  # 다른 흐름에서 끝났을 때, 그 흐름이 처리하던 요청은 건드리지 않는다
+            _tx_var.set(None)
     if tx.over:  # 답을 다 보냈을 때 이미 적었다
-        return
+        return None
     tx.over = True
     end = _now()
     if error is None and tx.status >= 500:
@@ -409,8 +689,14 @@ def end_tx(tx, token, error=None):
         error = 'HTTP %d%s' % (tx.status, ' · ' + cause if cause else '')
     rec = {
         'id': tx.id, 'service': tx.service, 'start': tx.start, 'end': end, 'elapsed': max(0, end - tx.start), 'error': error,
-        'sqlTime': round(tx.sql_ns), 'sqlCount': tx.sql_count, 'apiTime': round(tx.api_ns), 'steps': tx.steps,
+        'sqlTime': round(tx.sql_ns), 'sqlCount': tx.sql_count, 'apiTime': round(tx.api_ns), 'apiCount': tx.api_count, 'steps': tx.steps,
     }
+    if tx.dbc_n:
+        rec['dbc'], rec['dbcN'] = round(tx.dbc, 2), tx.dbc_n
+    if tx.stk:
+        rec['stk'] = tx.stk
+    if tx.cpu0 is not None and threading.get_ident() == tx.thread:
+        rec['cpu'] = round((time.thread_time() - tx.cpu0) * 1000, 2)
     if tx.parent or tx.out:
         rec['trace'] = tx.trace
     if tx.parent:
@@ -421,6 +707,8 @@ def end_tx(tx, token, error=None):
         rec['ip'] = tx.ip
     if tx.fwd:
         rec['fwd'] = tx.fwd
+    if tx.http is not None:
+        rec['http'] = tx.http  # 보낼 때 가려서 바꾼다
     with _lock:
         _active.pop(tx.id, None)
         _finished.append(rec)
@@ -428,11 +716,12 @@ def end_tx(tx, token, error=None):
         if len(_finished) > MAX_HELD:
             _lost += len(_finished) - MAX_HELD
             del _finished[:len(_finished) - MAX_HELD]
+    return rec
 
 
 def _err_text(e):
     try:
-        return ('%s: %s' % (type(e).__name__, e))[:500]
+        return ('%s: %s' % (type(e).__name__, _safe_text(e, str(e))))[:500]
     except Exception:  # __str__ 이 고장 난 예외도 있다
         return type(e).__name__
 
@@ -445,6 +734,8 @@ def _stack_text(e):
     except Exception:
         frames = []
     for f in reversed(frames):
+        if f.filename == __file__:  # 에이전트가 감싸며 생긴 줄은 사용자의 코드가 아니다
+            continue
         p = f.filename.replace('\\', '/')
         i = p.lower().rfind('site-packages/')
         rows.append('    at %s (%s:%d:1)' % (f.name, p[i:] if i >= 0 else p, f.lineno or 0))
@@ -516,17 +807,18 @@ class Step(object):
         if rec is None:
             return
         ms = (time.perf_counter() - self._t0) * 1000
-        rec['el'] = int(round(ms))
+        rec['el'] = round(ms, 2)
         if self.kind == 'sql':
             tx.sql_ns += ms
             tx.sql_count += 1
         else:
             tx.api_ns += ms
+            tx.api_count += 1
         tx.current = self._outer
         if exc is not None:
             rec['err'] = _err_text(exc)
             tx.last_err = exc
-            rec['stack'] = ''.join(traceback.format_exception(type(exc), exc, exc.__traceback__))[-3000:]
+            rec['stack'] = _stack_text(exc)
 
     def __enter__(self):
         return self.start()
@@ -590,9 +882,71 @@ def shape(sql, dq_is_string=True):
     return re.sub(r'\s+', ' ', ''.join(out)).strip()[:4000]
 
 
-def _sql_call(target, sql, fn, cursor=None, dq=True):
+def _params(v):
+    """? 자리에 넣은 값 (WATCHING_SQL_PARAMS=1 일 때만)"""
+    if isinstance(v, dict):
+        v = ['%s=%s' % (k, _cell(x)) for k, x in v.items()]
+    if not isinstance(v, (list, tuple)) or not v:
+        return None
+    return [_cell(x) for x in list(v)[:30]]
+
+
+def _cell(x):
+    if x is None or isinstance(x, (bool, int, float)):
+        return x if not isinstance(x, float) or x == x and abs(x) != float('inf') else str(x)
+    if isinstance(x, (bytes, bytearray, memoryview)):
+        return '(이진 자료 %d바이트)' % len(x)
+    if isinstance(x, (list, tuple, dict)) and len(x) > 50:
+        return '(%d개)' % len(x)
+    return str(x)[:200]
+
+
+def _note_sql(rec, sql, a, many=False):
+    if rec is None:
+        return
+    try:
+        if CFG.get('sql_raw'):
+            rec['raw'] = str(sql)[:8000]
+        if CFG.get('sql_params') and a:
+            v = a[0]
+            if many and isinstance(v, (list, tuple)) and v:
+                v = v[0]
+            p = _params(v)
+            if p:
+                rec['params'] = p
+    except Exception:
+        pass
+
+
+def _timed_connect(target, fn):
+    """요청을 처리하다가 DB 에 새로 접속하는 데 걸린 시간"""
+    tx = _tx_var.get()
+    if tx is None or tx.over or tx.sql_depth:
+        return fn()
+    t0, err = time.perf_counter(), None
+    try:
+        return fn()
+    except BaseException as e:
+        err = e
+        raise
+    finally:
+        ms = (time.perf_counter() - t0) * 1000
+        tx.dbc += ms
+        tx.dbc_n += 1
+        if (ms >= 1 or err is not None) and len(tx.steps) < MAX_STEPS:
+            rec = {'t': 'conn', 'name': 'DB 접속', 'target': target, 'off': max(0, int((t0 - tx.t0) * 1000)), 'el': round(ms, 2), 'err': _err_text(err) if err is not None else None}
+            up = _fn_top(tx)
+            if up.i >= 0:
+                rec['p'] = up.i
+            up.kids += 1
+            up.last = None
+            tx.steps.append(rec)
+
+
+def _sql_call(target, sql, fn, cursor=None, dq=True, a=None, many=False):
     st = Step('sql', shape(sql, dq), target)
     rec = st.start()
+    _note_sql(rec, sql, a, many)
     try:
         r = fn()
     except BaseException as e:
@@ -649,9 +1003,10 @@ def _status_rows(r):
     return -1
 
 
-async def _sql_acall(target, sql, fn, cursor=None, dq=True):
+async def _sql_acall(target, sql, fn, cursor=None, dq=True, a=None, many=False):
     st = AStep('sql', shape(sql, dq), target)
     rec = st.start()
+    _note_sql(rec, sql, a, many)
     try:
         r = await fn()
     except BaseException as e:
@@ -682,10 +1037,10 @@ def _patch_sqlite3(mod):
 
         class Cursor(mod.Cursor):
             def execute(self, sql, *a, **k):
-                return _sql_call(self.connection._watching_target, sql, lambda: mod.Cursor.execute(self, sql, *a, **k), self)
+                return _sql_call(self.connection._watching_target, sql, lambda: mod.Cursor.execute(self, sql, *a, **k), self, a=a or tuple(k.values()))
 
             def executemany(self, sql, *a, **k):
-                return _sql_call(self.connection._watching_target, sql, lambda: mod.Cursor.executemany(self, sql, *a, **k), self)
+                return _sql_call(self.connection._watching_target, sql, lambda: mod.Cursor.executemany(self, sql, *a, **k), self, a=a or tuple(k.values()), many=True)
 
             def executescript(self, sql, *a, **k):
                 return _sql_call(self.connection._watching_target, sql, lambda: mod.Cursor.executescript(self, sql, *a, **k), self)
@@ -697,10 +1052,10 @@ def _patch_sqlite3(mod):
                 return base.cursor(self, factory or Cursor, *a, **k)
 
             def execute(self, sql, *a, **k):
-                return _sql_call(self._watching_target, sql, lambda: base.execute(self, sql, *a, **k))
+                return _sql_call(self._watching_target, sql, lambda: base.execute(self, sql, *a, **k), a=a or tuple(k.values()))
 
             def executemany(self, sql, *a, **k):
-                return _sql_call(self._watching_target, sql, lambda: base.executemany(self, sql, *a, **k))
+                return _sql_call(self._watching_target, sql, lambda: base.executemany(self, sql, *a, **k), a=a or tuple(k.values()), many=True)
 
             def executescript(self, sql, *a, **k):
                 return _sql_call(self._watching_target, sql, lambda: base.executescript(self, sql, *a, **k))
@@ -738,8 +1093,24 @@ def _patch_pymysql_cursors(mod):
             db = db.decode('utf-8', 'replace')
         return '%s@%s' % (db or 'mysql', getattr(c, 'host', None) or 'localhost')
 
-    C.execute = lambda self, query, *a, **k: _sql_call(target(self), query, lambda: ex(self, query, *a, **k), self)
-    C.executemany = lambda self, query, *a, **k: _sql_call(target(self), query, lambda: exm(self, query, *a, **k), self)
+    C.execute = lambda self, query, *a, **k: _sql_call(target(self), query, lambda: ex(self, query, *a, **k), self, a=a or tuple(k.values()))
+    C.executemany = lambda self, query, *a, **k: _sql_call(target(self), query, lambda: exm(self, query, *a, **k), self, a=a or tuple(k.values()), many=True)
+
+
+def _patch_pymysql_conn(mod):
+    C = mod.Connection
+    if getattr(C, '_watching_conn', False):
+        return
+    C._watching_conn = True
+    real = C.connect
+
+    @functools.wraps(real)
+    def connect(self, *a, **k):
+        db = getattr(self, 'db', None)
+        if isinstance(db, bytes):
+            db = db.decode('utf-8', 'replace')
+        return _timed_connect('%s@%s' % (db or 'mysql', getattr(self, 'host', None) or 'localhost'), lambda: real(self, *a, **k))
+    C.connect = connect
 
 
 def _pg_target(conn):
@@ -766,21 +1137,32 @@ def _patch_psycopg2(mod):
         if base not in made:
             class Cursor(base):
                 def execute(self, query, *a, **k):
-                    return _sql_call(_pg_target(self.connection), _sql_text(query), lambda: base.execute(self, query, *a, **k), self, False)
+                    return _sql_call(_pg_target(self.connection), _sql_text(query), lambda: base.execute(self, query, *a, **k), self, False, a=a or tuple(k.values()))
 
                 def executemany(self, query, *a, **k):
-                    return _sql_call(_pg_target(self.connection), _sql_text(query), lambda: base.executemany(self, query, *a, **k), self, False)
+                    return _sql_call(_pg_target(self.connection), _sql_text(query), lambda: base.executemany(self, query, *a, **k), self, False, a=a or tuple(k.values()), many=True)
             made[base] = Cursor
         return made[base]
 
     def connect(*a, **k):
         k['cursor_factory'] = traced(k.get('cursor_factory') or ext.cursor)
-        return real_connect(*a, **k)
+        return _timed_connect('%s@%s' % (k.get('dbname') or k.get('database') or 'postgres', k.get('host') or 'localhost'), lambda: real_connect(*a, **k))
 
     mod.connect = connect
 
 
 def _patch_psycopg3(mod):
+    base = getattr(mod, 'Connection', None)
+    if base is not None and not getattr(base, '_watching', False) and isinstance(base.__dict__.get('connect'), classmethod):
+        base._watching = True
+        real = base.__dict__['connect'].__func__
+
+        @functools.wraps(real)
+        def connect(cls, *a, **k):
+            return _timed_connect('%s@%s' % (k.get('dbname') or 'postgres', k.get('host') or 'localhost'), lambda: real(cls, *a, **k))
+        base.connect = classmethod(connect)
+        if getattr(mod, 'connect', None) is not None:
+            mod.connect = base.connect
     for name in ('Cursor', 'ClientCursor'):
         C = getattr(mod, name, None)
         if C is None or getattr(C, '_watching', False):
@@ -789,8 +1171,8 @@ def _patch_psycopg3(mod):
 
         def wrap(C=C):
             ex, exm = C.execute, C.executemany
-            C.execute = lambda self, query, *a, **k: _sql_call(_pg_target(self.connection), _sql_text(query), lambda: ex(self, query, *a, **k), self, False)
-            C.executemany = lambda self, query, *a, **k: _sql_call(_pg_target(self.connection), _sql_text(query), lambda: exm(self, query, *a, **k), self, False)
+            C.execute = lambda self, query, *a, **k: _sql_call(_pg_target(self.connection), _sql_text(query), lambda: ex(self, query, *a, **k), self, False, a=a or tuple(k.values()))
+            C.executemany = lambda self, query, *a, **k: _sql_call(_pg_target(self.connection), _sql_text(query), lambda: exm(self, query, *a, **k), self, False, a=a or tuple(k.values()), many=True)
         wrap()
     for name in ('AsyncCursor', 'AsyncClientCursor'):
         C = getattr(mod, name, None)
@@ -802,16 +1184,19 @@ def _patch_psycopg3(mod):
                 _wrap_method(C, m, _async_sql(lambda self: _pg_target(self.connection), None, True, False))
 
 
-def _async_sql(target, text, use_cursor, dq):
-    """async 로 된 SQL 실행 메서드를 감싼다. text 가 없으면 첫 인자가 문장이다."""
+def _async_sql(target, text, use_cursor, dq, flat=False):
+    """async 로 된 SQL 실행 메서드를 감싼다. text 가 없으면 첫 인자가 문장이다. flat 이면 넣을 값이 묶음이 아니라 인자로 하나씩 온다 (asyncpg)."""
     def make(orig):
         async def call(self, *a, **k):
             try:
                 q = text(self) if text else (a[0] if a else k.get('query', ''))
                 t = target(self)
+                v = a if text else a[1:]
+                many = orig.__name__ == 'executemany'
+                v = (list(v),) if flat and not many else v or tuple(k.values())
             except Exception:
                 return await orig(self, *a, **k)
-            return await _sql_acall(t, _sql_text(q), lambda: orig(self, *a, **k), self if use_cursor else None, dq)
+            return await _sql_acall(t, _sql_text(q), lambda: orig(self, *a, **k), self if use_cursor else None, dq, v, many)
         return call
     return make
 
@@ -829,9 +1214,9 @@ def _patch_asyncpg(mod):
 
     for m in ('execute', 'executemany', 'fetch', 'fetchrow', 'fetchval', 'fetchmany'):
         if m in Connection.__dict__:
-            _wrap_method(Connection, m, _async_sql(target, None, False, False))
+            _wrap_method(Connection, m, _async_sql(target, None, False, False, True))
         if m in PreparedStatement.__dict__:  # SQLAlchemy 는 준비해 둔 문장으로 실행한다
-            _wrap_method(PreparedStatement, m, _async_sql(lambda st: target(st._connection), lambda st: st._query, False, False))
+            _wrap_method(PreparedStatement, m, _async_sql(lambda st: target(st._connection), lambda st: st._query, False, False, True))
 
     def make_prepare(orig):  # 틀린 문장은 준비하다 실패한다. 그때만 구간으로 남긴다
         async def prepare(self, query, *a, **k):
@@ -863,7 +1248,10 @@ def _patch_aiomysql_cursors(mod):
 def _trace_header(st, rec):
     tx = st.tx
     tx.out = True
-    return '00-%s-%s%04x-01' % (tx.trace, tx.id, max(0, tx.steps.index(rec)) if rec in tx.steps else 0)
+    i = len(tx.steps) - 1
+    while i > 0 and tx.steps[i] is not rec:  # 내용이 같은 구간이 여럿일 수 있어(되풀이해 보내는 메시지) 같은 객체로 찾는다
+        i -= 1
+    return '00-%s-%s%04x-01' % (tx.trace, tx.id, max(0, i))
 
 
 def _api_done(rec, status):
@@ -1051,6 +1439,617 @@ def _patch_urllib3(mod):
         C.connect = make(C.__dict__['connect'])
 
 
+# ---------------------------------------------------------------- Redis · MongoDB · RabbitMQ · Kafka
+# 부른 것은 외부 호출('api') 구간에 kind 를 붙여 남긴다. 메시지에는 traceparent 머리글을 실어, 받는 쪽의 요청과 이어지게 한다.
+# 값 · 검색 조건 · 문서 · 메시지 본문은 남기지 않는다. Redis 는 키의 모양만 남긴다 (user:1042 → user:?)
+def _key_shape(k):
+    """키에 섞인 사용자 정보(번호 · 메일 주소 · 세션 값)를 가린다. 다른 언어의 에이전트와 같은 규칙이다."""
+    s = (bytes(k).decode('utf-8', 'replace') if isinstance(k, (bytes, bytearray, memoryview)) else str(k))[:400]
+    s = re.sub(r'[^:/|]*@[^:/|]*', '?', s)
+    s = re.sub(r'(?i)[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}', '?', s)
+    s = re.sub(r'[^:/|.\-_]{12,}', lambda m: '?' if len(m.group()) >= 20 or re.search('[0-9]', m.group()) else m.group(), s)
+    s = re.sub(r'(?i)[0-9a-f]{8,}', '?', s)
+    return re.sub(r'\?+', '?', re.sub('[0-9]+', '?', s))[:80]
+
+
+_REDIS_QUIET = frozenset('AUTH HELLO SELECT CLIENT INFO READONLY QUIT ASKING SUBSCRIBE PSUBSCRIBE SSUBSCRIBE UNSUBSCRIBE PUNSUBSCRIBE SUNSUBSCRIBE MONITOR'.split())
+_REDIS_NOKEY = frozenset('SCAN ECHO XREAD XREADGROUP WAIT SCRIPT FUNCTION CONFIG ACL PING COMMAND CLUSTER LATENCY SLOWLOG DEBUG MODULE'.split())
+_REDIS_EVAL = frozenset('EVAL EVALSHA EVAL_RO EVALSHA_RO FCALL FCALL_RO'.split())
+
+
+def _redis_name(args):
+    """명령과 인자 → 'Redis GET user:?'. 남기지 않을 명령이면 None"""
+    first = args[0].decode('utf-8', 'replace') if isinstance(args[0], bytes) else str(args[0])
+    words = first[:400].split()  # 'MEMORY USAGE' 처럼 두 마디를 한 인자로 주기도 한다
+    cmd, rest = words[0].upper()[:40], words[1:] + list(args[1:4])
+    if cmd in _REDIS_QUIET:
+        return None
+    if cmd in _REDIS_EVAL:  # 첫 인자는 스크립트라 남기지 않는다
+        return 'Redis %s %s' % (cmd, _key_shape(rest[2])) if len(rest) > 2 and str(rest[1]) != '0' else 'Redis ' + cmd
+    k = rest[0] if rest and cmd not in _REDIS_NOKEY else None
+    if isinstance(k, (list, tuple)):
+        k = k[0] if k else None
+    return 'Redis %s %s' % (cmd, _key_shape(k)) if isinstance(k, (str, bytes, bytearray, memoryview, int, float)) else 'Redis ' + cmd
+
+
+def _safe_text(e, text):
+    """Redis · MongoDB 의 예외 문구에는 넣으려던 값이 들어 있다. 그 부분을 뺀다."""
+    mod = next((c.__module__ for c in type(e).__mro__ if c.__module__.startswith(('redis.', 'bson', 'pymongo'))), '')
+    if 'dup key: ' in text:  # 다른 라이브러리(mongoengine 등)가 문구를 옮겨 담은 것
+        text = re.sub(r'(?s)dup key: .*', 'dup key: ?', text)
+    if mod.startswith('redis.'):
+        text = re.sub(r'(?s)^(Command # \d+) \(.*\) (of pipeline caused error)', r'\1 \2', text)
+        return re.sub(r'(?s)(with args beginning with:).*', r'\1 ?', text)
+    if mod.startswith('bson'):
+        return '문서를 BSON 으로 바꾸지 못했습니다'
+    if mod.startswith('pymongo'):
+        d = getattr(e, 'details', None)
+        d = d if isinstance(d, dict) else {}
+        bad = (d.get('writeErrors') or [None])[0]
+        code = bad.get('code') if isinstance(bad, dict) else getattr(e, 'code', None) or d.get('code')
+        if bad or type(e).__name__ in ('DuplicateKeyError', 'WriteError'):
+            return _mongo_write(code)
+        if code is not None or d:
+            return 'MongoDB 오류 (코드 %s%s)' % (code, ' · %s' % d['codeName'] if d.get('codeName') else '')
+    return text
+
+
+def _mongo_write(code):
+    return 'MongoDB 쓰기 실패 (코드 %s%s)' % (code, ' · 중복된 값' if code == 11000 else '')
+
+
+def _mq_open(cls, kind, read, a, k):
+    """요청 안이면 구간을 시작해 돌려준다. read(인자들) 은 (이름, 대상)"""
+    tx = _tx_var.get()
+    if tx is None or tx.over:
+        return None
+    try:
+        name, target = read(*a, **k)
+        if not name:
+            return None
+        st = cls('api', name[:200], target)
+    except Exception:
+        return None
+    rec = st.start()
+    if rec is not None:
+        rec['kind'] = kind
+    return st
+
+
+def _takes(orig, *names):
+    """감쌀 함수의 인자가 아는 순서와 같은가. 다르면(아주 오래된 버전) 손대지 않는다."""
+    if orig.__code__.co_varnames[1:1 + len(names)] != names:
+        raise TypeError('%s 의 인자가 다릅니다' % orig.__name__)
+    return orig
+
+
+def _around(kind, read):
+    """함수를 감싸 부른 것을 구간으로 남긴다. 원래 함수가 비동기면 비동기로 감싼다."""
+    def make(orig):
+        if getattr(getattr(orig, '__code__', None), 'co_flags', 0) & 0x80:
+            async def call(*a, **k):
+                st = _mq_open(AStep, kind, read, a, k)
+                if st is None:
+                    return await orig(*a, **k)
+                try:
+                    r = await orig(*a, **k)
+                except BaseException as e:
+                    st.stop(e)
+                    raise
+                st.stop()
+                return r
+        else:
+            def call(*a, **k):
+                st = _mq_open(Step, kind, read, a, k)
+                if st is None:
+                    return orig(*a, **k)
+                try:
+                    r = orig(*a, **k)
+                except BaseException as e:
+                    st.stop(e)
+                    raise
+                st.stop()
+                return r
+        return functools.wraps(orig)(call)
+    return make
+
+
+def _on_fail(kind, name, target):
+    """접속처럼 실패했을 때만 구간으로 남기는 것"""
+    def make(orig):
+        def note(a, k, t0, e):
+            tx = _tx_var.get()
+            if tx is None or tx.over or tx.api_depth or _astep_var.get():
+                return
+            try:
+                st = AStep('api', name, target(*a, **k))
+                rec = st.start()
+                if rec is not None:
+                    rec['kind'], rec['off'], st._t0 = kind, max(0, int((t0 - tx.t0) * 1000)), t0
+                st.stop(e)
+            except Exception:
+                pass
+        if getattr(getattr(orig, '__code__', None), 'co_flags', 0) & 0x80:
+            async def call(*a, **k):
+                t0 = time.perf_counter()
+                try:
+                    return await orig(*a, **k)
+                except Exception as e:
+                    note(a, k, t0, e)
+                    raise
+        else:
+            def call(*a, **k):
+                t0 = time.perf_counter()
+                try:
+                    return orig(*a, **k)
+                except Exception as e:
+                    note(a, k, t0, e)
+                    raise
+        return functools.wraps(orig)(call)
+    return make
+
+
+def _parent_of(headers):
+    """받은 메시지의 머리글(dict 또는 (이름, 값) 목록)에서 traceparent"""
+    try:
+        for k, v in headers.items() if isinstance(headers, dict) else headers or ():
+            if str(k).lower() == 'traceparent':
+                return v.decode('ascii', 'replace') if isinstance(v, bytes) else v
+    except Exception:
+        pass
+    return None
+
+
+def _until_done(st, rec):
+    """부른 뒤 나중에 끝나는 전송: 요청이 아직 처리 중이면 답을 받을 때까지로 시간을 고친다."""
+    tx, t0 = st.tx, st._t0
+
+    def done(err=None):
+        try:
+            if tx.over:
+                return
+            ms = round((time.perf_counter() - t0) * 1000, 2)
+            with _lock:
+                tx.api_ns += ms - rec['el']
+            rec['el'] = ms
+            if err is not None:
+                rec['err'] = _err_text(err) if isinstance(err, BaseException) else str(err)[:500]
+        except Exception:
+            pass
+    return done
+
+
+# ---------- 받은 메시지 하나 = 요청 한 건 ----------
+def _receive(name, headers):
+    """메시지 처리를 시작한다. 이미 다른 요청 안이면(답을 기다리는 RPC 등) 그 요청의 일로 둔다."""
+    tx = _tx_var.get()
+    return begin_tx(name[:200], _parent_of(headers)) if tx is None or tx.over else None
+
+
+_cut = {}  # 스레드 번호 → (코드, 멈춘 자리, 요청, 기록): 방금 도중에 벗어난 반복문. 예외 때문이었는지 _fn_unwind 가 알려 준다
+
+
+class _Loop(object):
+    """for 문으로 메시지를 하나씩 꺼내 처리하는 곳: 한 바퀴가 요청 한 건이다.
+    다음 것을 달라고 할 때 끝난다. 반복문을 벗어나면(break · return · 예외) 파이썬이 이 객체를 바로 치우므로 그때 끝난다."""
+
+    def __init__(self, it, read):
+        self._it, self._read, self._on = it, read, None
+
+    def __iter__(self):
+        return self
+
+    def __next__(self):
+        self._end()
+        m = next(self._it)
+        try:
+            _cut.pop(threading.get_ident(), None)
+            to = self._read(m)
+            self._on = _receive(*to) if to else None
+        except Exception:
+            pass
+        return m
+
+    def _end(self):
+        on, self._on = self._on, None
+        if on:
+            return end_tx(on[0], on[1])
+
+    def __del__(self):
+        try:
+            on = self._on
+            rec = self._end()
+            if rec is not None and threading.get_ident() == on[0].thread:
+                f = sys._getframe(1)
+                _cut[on[0].thread] = f.f_code, f.f_lasti, on[0], rec
+        except Exception:
+            pass
+
+    def __getattr__(self, k):
+        return getattr(self._it, k)
+
+
+def _loop_failed(code, error):
+    """반복문이 있던 함수가 예외로 끝났다. 그 예외가 난 자리가 반복문이 멈춘 자리와 같으면 메시지 처리의 실패다."""
+    me = threading.get_ident()
+    cut = _cut.get(me)
+    if cut is None or cut[0] is not code:
+        return
+    del _cut[me]
+    if isinstance(error, (GeneratorExit, StopIteration)):  # 앱이 만든 generator 안의 반복문을 바깥에서 닫은 것
+        return
+    tb = error.__traceback__
+    while tb is not None and tb.tb_frame.f_code is not code:
+        tb = tb.tb_next
+    if tb is None or tb.tb_lasti != cut[1]:
+        return
+    token = _tx_var.set(cut[2])
+    note_exception(error)
+    _tx_var.reset(token)
+    cut[3]['error'] = _err_text(error)
+
+
+# ---------- Redis (redis-py) ----------
+def _redis_at(c):
+    pool = getattr(c, 'connection_pool', None)
+    if pool is None:  # 클러스터
+        m = c.nodes_manager
+        n = m.default_node or next(iter(m.startup_nodes.values()))
+        return '%s:%s' % (n.host, n.port)
+    k = pool.connection_kwargs
+    return str(k['path']) if k.get('path') else '%s:%s' % (k.get('host') or getattr(pool, 'service_name', None) or 'localhost', k.get('port') or 6379)
+
+
+def _redis_many(p, *a, **k):
+    n = len(p)
+    if not n:
+        return None, None
+    multi = any(getattr(p, f, None) is True for f in ('transaction', 'is_transaction', '_transaction', 'explicit_transaction')) or 'Transaction' in type(getattr(p, '_execution_strategy', None)).__name__
+    return 'Redis %s (%d개)' % ('MULTI' if multi else 'PIPELINE', n), _redis_at(getattr(p, 'cluster_client', None) or getattr(p, '_client', None) or p)
+
+
+def _patch_redis(mod):
+    one = _around('redis', lambda c, *a, **k: (_redis_name(a), _redis_at(c)))
+    for name in ('Redis', 'RedisCluster'):
+        if hasattr(mod, name):
+            _wrap_method(getattr(mod, name), 'execute_command', one)
+    for name in ('Pipeline', 'ClusterPipeline'):  # 묶어 보내는 것은 한 줄로
+        if hasattr(mod, name):
+            _wrap_method(getattr(mod, name), 'immediate_execute_command', one)
+            _wrap_method(getattr(mod, name), 'execute', _around('redis', _redis_many))
+
+
+# ---------- MongoDB (pymongo) ----------
+# 명령 하나하나를 알려 주는 공식 길(CommandListener)의 문지기를 고친다. 이미 만들어 둔 클라이언트에도, 비동기 클라이언트에도 통한다.
+_MONGO_QUIET = frozenset('hello ismaster isMaster ping saslStart saslContinue endSessions killCursors getnonce authenticate buildInfo'.split())
+_mongo_var = contextvars.ContextVar('watching_mongo', default=None)
+
+
+def _patch_pymongo(mod):
+    L = mod._EventListeners
+    if '_watching' in L.__dict__:
+        return
+    L._watching = True
+    asked = L.__dict__['enabled_for_commands'].fget  # 애플리케이션이 직접 단 것이 있는가
+    start, success, failure = L.publish_command_start, L.publish_command_success, L.publish_command_failure
+
+    def enabled(self):
+        if asked(self):
+            return True
+        tx = _tx_var.get()
+        return tx is not None and not tx.over
+
+    def end(exc=None, err=None):
+        st = _mongo_var.get()
+        if st is None:
+            return
+        _mongo_var.set(None)
+        if err and st.rec is not None:
+            st.rec['err'] = err
+        st.stop(exc)
+
+    def publish_start(self, command, database_name, request_id, connection_id, *a, **k):
+        try:
+            tx = _tx_var.get()
+            if _mongo_var.get() is not None:  # 끝났다는 소식 없이 끊긴 것 (비동기 작업의 취소)
+                end(None, '중단됨')
+            verb = next(iter(command))
+            if tx is not None and not tx.over and not tx.api_depth and not _astep_var.get() and verb not in _MONGO_QUIET:
+                coll = command.get('collection') if verb == 'getMore' else command[verb]
+                host, port = connection_id
+                st = AStep('api', ('MongoDB %s %s%s' % (verb, database_name, '.' + coll if isinstance(coll, str) else ''))[:200], '%s:%s' % (host, port) if port else str(host))
+                rec = st._flat(tx, lambda: Step.start(st))  # 시작과 끝을 따로 알려 오므로 겹침 표시(_astep_var)는 하지 않는다
+                if rec is not None:
+                    rec['kind'] = 'mongodb'
+                _mongo_var.set(st)
+        except Exception:
+            pass
+        if asked(self):
+            start(self, command, database_name, request_id, connection_id, *a, **k)
+
+    def publish_success(self, duration, reply, command_name, *a, **k):
+        try:
+            bad = reply.get('writeErrors') if command_name in ('insert', 'update', 'delete') else None  # 쓰기 실패는 정상 응답 안에 담겨 온다
+            end(None, _mongo_write(bad[0].get('code')) if bad else None)
+        except Exception:
+            pass
+        if asked(self):
+            success(self, duration, reply, command_name, *a, **k)
+
+    def publish_failure(self, *a, **k):
+        try:
+            end(sys.exc_info()[1], 'MongoDB 오류')
+        except Exception:
+            pass
+        if asked(self):
+            failure(self, *a, **k)
+
+    L.enabled_for_commands = property(enabled, doc=L.__dict__['enabled_for_commands'].__doc__)
+    L.publish_command_start, L.publish_command_success, L.publish_command_failure = publish_start, publish_success, publish_failure
+
+
+def _patch_mongo_topology(mod):  # 서버에 닿지 못하면 명령을 보내기도 전에 실패한다
+    _wrap_method(mod.Topology, 'select_server', _on_fail('mongodb', 'MongoDB 접속', lambda t, *a, **k: '%s:%s' % sorted(t._settings.seeds)[0]))
+
+
+# ---------- RabbitMQ (pika) ----------
+def _rabbit_name(queue):  # 서버가 지어 준 이름은 접속할 때마다 다르다
+    return re.sub(r'^amq\.(gen-|rabbitmq\.reply-to).*', r'amq.\1?', str(queue or ''), flags=re.S)
+
+
+def _rabbit_send(exchange, key):
+    return 'RabbitMQ 보내기 ' + ('%s%s' % (exchange, '/' + str(key) if key else '') if exchange else _rabbit_name(key))
+
+
+def _pika_at(p):
+    p = p[0] if isinstance(p, (list, tuple)) else p
+    return '%s:%s' % (getattr(p, 'host', None) or 'localhost', getattr(p, 'port', None) or 5672)
+
+
+def _pika_publish(params):
+    def make(orig):
+        _takes(orig, 'exchange', 'routing_key', 'body', 'properties')
+
+        def basic_publish(self, exchange, routing_key, body, properties=None, *a, **k):
+            st = _mq_open(Step, 'rabbitmq', lambda: (_rabbit_send(exchange, routing_key), _pika_at(params(self))), (), {})
+            if st is None:
+                return orig(self, exchange, routing_key, body, properties, *a, **k)
+            try:
+                if st.rec is not None and _parent_of(getattr(properties, 'headers', None)) is None:
+                    p = copy.copy(properties) if properties is not None else sys.modules['pika'].spec.BasicProperties()
+                    p.headers = dict(p.headers or {}, traceparent=_trace_header(st, st.rec))
+                    properties = p
+            except Exception:
+                pass
+            try:
+                r = orig(self, exchange, routing_key, body, properties, *a, **k)
+            except BaseException as e:
+                st.stop(e)
+                raise
+            st.stop()
+            return r
+        return functools.wraps(orig)(basic_publish)
+    return make
+
+
+def _pika_consume(orig):
+    _takes(orig, 'queue', 'on_message_callback')
+
+    def basic_consume(self, queue, on_message_callback, *a, **k):
+        cb = on_message_callback
+        if not callable(cb) or str(getattr(cb, '__module__', '')).startswith('pika.'):  # pika 가 자기 안에서 넘겨주는 것
+            return orig(self, queue, cb, *a, **k)
+
+        @functools.wraps(cb, updated=())
+        def on_message(ch, method, properties, body):
+            try:
+                on = _receive('RabbitMQ 받기 ' + _rabbit_name(queue), getattr(properties, 'headers', None))
+            except Exception:
+                on = None
+            if on is None:
+                return cb(ch, method, properties, body)
+            try:
+                r = cb(ch, method, properties, body)
+            except BaseException as e:
+                note_exception(e)
+                end_tx(on[0], on[1], _err_text(e))
+                raise
+            end_tx(on[0], on[1])
+            return r
+        return orig(self, queue, on_message, *a, **k)
+    return functools.wraps(orig)(basic_consume)
+
+
+def _patch_pika_blocking(mod):
+    C = mod.BlockingChannel
+    _wrap_method(C, 'basic_publish', _pika_publish(lambda c: c.connection._impl.params))
+    _wrap_method(C, 'basic_consume', _pika_consume)
+    # for method, properties, body in channel.consume(...): 기다리다 만 것은 (None, None, None) 으로 온다
+    _wrap_method(C, 'consume', lambda orig: functools.wraps(_takes(orig, 'queue'))(lambda self, queue, *a, **k: _Loop(
+        orig(self, queue, *a, **k), lambda m: ('RabbitMQ 받기 ' + _rabbit_name(queue), getattr(m[1], 'headers', None)) if m[0] is not None else None)))
+    _wrap_method(mod.BlockingConnection, '__init__', _on_fail('rabbitmq', 'RabbitMQ 접속', lambda c, parameters=None, *a, **k: _pika_at(parameters)))
+
+
+def _patch_pika_threads(mod):  # pika 1.5 의 새 연결 (pika.Connection)
+    _wrap_method(mod.Channel, 'basic_publish', _pika_publish(lambda c: c._wrapper._connection.params))
+    _wrap_method(mod.Channel, 'basic_consume', _pika_consume)
+    _wrap_method(mod.Connection, '__init__', _on_fail('rabbitmq', 'RabbitMQ 접속', lambda c, parameters=None, *a, **k: _pika_at(parameters)))
+
+
+def _patch_pika_channel(mod):
+    _wrap_method(mod.Channel, 'basic_publish', _pika_publish(lambda c: c.connection.params))
+    _wrap_method(mod.Channel, 'basic_consume', _pika_consume)
+
+
+# ---------- Kafka (kafka-python · confluent-kafka) ----------
+def _first_server(v):
+    v = v.split(',') if isinstance(v, str) else list(v or [])
+    return str(v[0]).strip() if v else 'kafka'
+
+
+def _patch_kafka_producer(mod):
+    def make(orig):
+        _takes(orig, 'topic', 'value', 'key', 'headers')
+
+        def send(self, topic, *a, **k):
+            st = _mq_open(Step, 'kafka', lambda: ('Kafka 보내기 %s' % topic, _first_server(self.config.get('bootstrap_servers'))), (), {})
+            if st is None:
+                return orig(self, topic, *a, **k)
+            rec, done = st.rec, None
+            try:
+                if rec is not None:
+                    done = _until_done(st, rec)
+                    h = a[2] if len(a) > 2 else k.get('headers')
+                    v = self.config.get('api_version')
+                    if (h is None or isinstance(h, list)) and _parent_of(h) is None and not (isinstance(v, tuple) and v < (0, 11)):  # 0.11 보다 오래된 서버는 머리글을 모른다
+                        h = (h or []) + [('traceparent', _trace_header(st, rec).encode('ascii'))]
+                        if len(a) > 2:
+                            a = a[:2] + (h,) + a[3:]
+                        else:
+                            k['headers'] = h
+            except Exception:
+                pass
+            try:
+                f = orig(self, topic, *a, **k)
+            except BaseException as e:
+                st.stop(e)
+                raise
+            st.stop()
+            if done is not None:
+                try:
+                    f.add_callback(lambda _: done())
+                    f.add_errback(done)
+                except Exception:
+                    pass
+            return f
+        return functools.wraps(orig)(send)
+    _wrap_method(mod.KafkaProducer, 'send', make)
+
+
+def _patch_kafka_consumer(mod):
+    _wrap_method(mod.KafkaConsumer, '__iter__', lambda orig: functools.wraps(orig)(lambda self: _Loop(
+        orig(self), lambda m: ('Kafka 받기 %s' % m.topic, getattr(m, 'headers', None)))))
+
+
+def _patch_confluent(mod):
+    """C 로 만든 클래스라 고칠 수 없다. 물려받은 클래스로 바꿔 놓는다."""
+    P = mod.Producer
+    if getattr(P, '_watching', False):
+        return
+    order = ('value', 'key', 'partition', 'callback', 'on_delivery', 'timestamp', 'headers')
+
+    class Producer(P):
+        _watching = True
+
+        def __init__(self, *a, **k):
+            P.__init__(self, *a, **k)
+            try:
+                c = dict(a[0] if a else {}, **k)
+                self._watching_at = _first_server(c.get('bootstrap.servers') or c.get('metadata.broker.list'))
+            except Exception:
+                self._watching_at = 'kafka'
+
+        def produce(self, topic, *a, **k):
+            st = _mq_open(Step, 'kafka', lambda: ('Kafka 보내기 %s' % topic, self._watching_at), (), {})
+            if st is None:
+                return P.produce(self, topic, *a, **k)
+            try:
+                if st.rec is not None and not set(order[:len(a)]) & set(k):
+                    kw = dict(zip(order, a), **k)
+                    h = kw.get('headers')
+                    if (not h or isinstance(h, (dict, list))) and _parent_of(h) is None:
+                        v = _trace_header(st, st.rec)
+                        kw['headers'] = dict(h, traceparent=v) if isinstance(h, dict) else list(h or []) + [('traceparent', v)]
+                    for name in ('callback', 'on_delivery'):
+                        if callable(kw.get(name)):
+                            kw[name] = self._watching_told(kw[name], _until_done(st, st.rec))
+                    a, k = (), kw
+            except Exception:
+                pass
+            try:
+                r = P.produce(self, topic, *a, **k)
+            except BaseException as e:
+                st.stop(e)
+                raise
+            st.stop()
+            return r
+
+        @staticmethod
+        def _watching_told(cb, done):
+            def told(err, msg):
+                done(err)
+                return cb(err, msg)
+            return told
+
+    Producer.__doc__, Producer.__module__, Producer.__qualname__ = P.__doc__, P.__module__, P.__qualname__
+    Producer.produce.__doc__, Producer.produce.__qualname__ = P.produce.__doc__, 'Producer.produce'
+    mod.Producer = Producer
+    pkg = sys.modules.get('confluent_kafka')
+    if getattr(pkg, 'Producer', None) is P:
+        pkg.Producer = Producer
+
+
+# ---------- Celery (kombu) ----------
+_BROKER = {'amqp': ('rabbitmq', 'RabbitMQ', 5672), 'redis': ('redis', 'Redis', 6379)}
+
+
+def _patch_kombu(mod):
+    def make(orig):
+        _takes(orig, 'body', 'routing_key')
+
+        def publish(self, body, *a, **k):
+            kind = 'rabbitmq'
+
+            def read():
+                c = self.connection
+                nonlocal kind
+                kind, label, port = _BROKER[c.transport.driver_type]
+                ex = k.get('exchange')
+                ex = self.exchange if ex is None else ex
+                return _rabbit_send(getattr(ex, 'name', ex), (a[0] if a else k.get('routing_key')) or self.routing_key).replace('RabbitMQ', label, 1), '%s:%s' % (c.hostname or 'localhost', c.port or port)
+            st = _mq_open(Step, 'rabbitmq', read, (), {})
+            if st is None:
+                return orig(self, body, *a, **k)
+            try:
+                if st.rec is not None:
+                    st.rec['kind'] = kind
+                    if len(a) < 9 and _parent_of(k.get('headers')) is None:
+                        k['headers'] = dict(k.get('headers') or {}, traceparent=_trace_header(st, st.rec))
+            except Exception:
+                pass
+            try:
+                r = orig(self, body, *a, **k)
+            except BaseException as e:
+                st.stop(e)
+                raise
+            st.stop()
+            return r
+        return functools.wraps(orig)(publish)
+    _wrap_method(mod.Producer, 'publish', make)
+
+
+def _patch_celery(mod):
+    """작업 하나의 실행 = 요청 한 건. Celery 가 공식으로 알려 주는 신호를 쓴다."""
+    def start(task=None, **k):
+        rq = task.request
+        if getattr(rq, 'is_eager', False):  # 큐를 거치지 않고 그 자리에서 실행한 것
+            return
+        c = task.app.conf
+        url = str(c.get('broker_read_url') or c.get('broker_url') or 'amqp')
+        label = 'Redis' if re.match('redis|sentinel', url) else 'RabbitMQ' if re.match('amqp|pyamqp|librabbitmq', url) else 'Celery'
+        rq._watching = _receive('%s 받기 %s' % (label, task.name), {'traceparent': getattr(rq, 'traceparent', None)})
+
+    def fail(exception=None, **k):
+        note_exception(exception)
+
+    def stop(task=None, **k):
+        on = task.request.__dict__.pop('_watching', None)
+        if on:
+            end_tx(on[0], on[1], on[0].exc)
+    for sig, fn in ((mod.task_prerun, start), (mod.task_failure, fail), (mod.task_postrun, stop)):
+        sig.connect(fn, weak=False, dispatch_uid='watching')
+
+
 # ---------------------------------------------------------------- 들어오는 요청
 class _Body(object):
     """WSGI 응답 본문을 다 내보낸 뒤(또는 닫힐 때) 요청을 끝낸다."""
@@ -1118,7 +2117,10 @@ def wrap_wsgi(app):
         return app
 
     def traced(environ, start_response):
-        if _tx_var.get() is not None:
+        on = _tx_var.get()
+        if on is not None:  # 개발 서버(http.server)가 이미 세고 있다: 본문만 여기서 베낀다
+            if on.http is not None and on.http.buf is not None and not on.http.size and environ.get('wsgi.input') is not None and not isinstance(environ['wsgi.input'], _Input):
+                environ['wsgi.input'] = _Input(environ['wsgi.input'], on.http)
             return app(environ, start_response)
         prefix = _utf8(environ.get('SCRIPT_NAME') or '')
         method, path = environ.get('REQUEST_METHOD', 'GET'), prefix + _utf8(environ.get('PATH_INFO') or '/')
@@ -1128,11 +2130,17 @@ def wrap_wsgi(app):
             start_response('503 Service Unavailable', headers)
             return [body]
         tx, token = begin_tx('%s %s' % (method, route(path)), environ.get('HTTP_TRACEPARENT'), environ.get('HTTP_X_WATCHING_RUM'), environ.get('REMOTE_ADDR'), environ.get('HTTP_X_FORWARDED_FOR'), leave)
+        qs = environ.get('QUERY_STRING')
+        _http(tx, method, environ.get('RAW_URI') or environ.get('REQUEST_URI') or path + ('?' + qs if qs else ''), lambda k: environ.get({'content-type': 'CONTENT_TYPE', 'content-length': 'CONTENT_LENGTH'}.get(k) or 'HTTP_' + k.upper().replace('-', '_')))
+        if tx.http is not None and tx.http.buf is not None and environ.get('wsgi.input') is not None:
+            environ['wsgi.input'] = _Input(environ['wsgi.input'], tx.http)
         link = _link(tx, environ.get('HTTP_SEC_FETCH_DEST'), environ.get('HTTP_SEC_FETCH_SITE'), environ.get('HTTP_REFERER'), environ.get('HTTP_ACCEPT'))
 
         def sr(status, headers, exc_info=None):
             try:
                 tx.status = int(str(status).split(' ')[0])
+                if tx.http is not None:
+                    tx.http.answer(tx.status, headers)
                 if any(str(k).lower() == 'content-type' and str(v).startswith('text/event-stream') for k, v in headers):
                     leave_gate(tx)  # 연결을 열어 두고 소식을 흘려보내는 응답(SSE)은 처리 중인 자리로 세지 않는다
                 if link:
@@ -1208,11 +2216,26 @@ def _patch_starlette(mod):
                 await send({'type': 'http.response.body', 'body': body})
                 return None
             tx, token = begin_tx('%s %s' % (method, route(path)), headers.get('traceparent'), headers.get('x-watching-rum'), (scope.get('client') or [None])[0], headers.get('x-forwarded-for'), leave)
+            qs = (scope.get('query_string') or b'').decode('latin-1')
+            raw = (scope.get('raw_path') or b'').decode('latin-1').split('?')[0]  # path 는 이미 푼 글이라 받은 그대로가 아니다
+            if raw and prefix and not raw.startswith(prefix):
+                raw = prefix + raw
+            _http(tx, method, (raw or path) + ('?' + qs if qs else ''), headers.get)
+            if tx.http is not None and tx.http.buf is not None:
+                take = receive
+
+                async def receive():
+                    m = await take()
+                    if m.get('type') == 'http.request':
+                        tx.http.feed(m.get('body'))
+                    return m
             link = _link(tx, headers.get('sec-fetch-dest'), headers.get('sec-fetch-site'), headers.get('referer'), headers.get('accept'))
 
             async def tsend(message):
                 if message.get('type') == 'http.response.start':
                     tx.status = int(message.get('status') or 0)
+                    if tx.http is not None:
+                        tx.http.answer(tx.status, message.get('headers') or [])
                     if any(k.lower() == b'content-type' and v.startswith(b'text/event-stream') for k, v in message.get('headers') or []):
                         leave_gate(tx)  # 연결을 열어 두고 소식을 흘려보내는 응답(SSE)은 처리 중인 자리로 세지 않는다
                     if link:
@@ -1269,11 +2292,23 @@ def _patch_http_server(mod):
                         self.close_connection = True
                         return False  # 이미 답했다: 처리 함수(do_GET 등)를 부르지 않는다
                     self._watching = begin_tx('%s %s' % (self.command, route(self.path)), self.headers.get('traceparent'), self.headers.get('x-watching-rum'), self.client_address[0], self.headers.get('x-forwarded-for'), leave)
+                    _http(self._watching[0], self.command, self.path, self.headers.get)
                     self._watching_link = _link(self._watching[0], self.headers.get('sec-fetch-dest'), self.headers.get('sec-fetch-site'), self.headers.get('referer'), self.headers.get('accept'))
                 except Exception:
                     pass
             return ok
         return parse_request
+
+    def make_header(orig):
+        def send_header(self, keyword, value):
+            w = self.__dict__.get('_watching')
+            if w and w[0].http is not None:
+                try:
+                    w[0].http.answer(w[0].http.st, ((keyword, value),))
+                except Exception:
+                    pass
+            return orig(self, keyword, value)
+        return send_header
 
     def make_send(orig):
         def send_response(self, code, message=None):
@@ -1281,6 +2316,8 @@ def _patch_http_server(mod):
             if w:
                 try:
                     w[0].status = int(code)
+                    if w[0].http is not None:
+                        w[0].http.st = int(code)
                 except Exception:
                     pass
             r = orig(self, code, message)
@@ -1307,6 +2344,7 @@ def _patch_http_server(mod):
 
     _wrap_method(B, 'parse_request', make_parse)
     _wrap_method(B, 'send_response', make_send)
+    _wrap_method(B, 'send_header', make_header)
     _wrap_method(B, 'handle_one_request', make_handle)
 
 
@@ -1321,13 +2359,32 @@ PATCHES = {
     'django.core.handlers.wsgi': _patch_django,
     'starlette.applications': _patch_starlette,
     'pymysql.cursors': _patch_pymysql_cursors,
+    'pymysql.connections': _patch_pymysql_conn,
     'psycopg2': _patch_psycopg2,
     'psycopg': _patch_psycopg3,
     'asyncpg': _patch_asyncpg,
     'aiomysql.cursors': _patch_aiomysql_cursors,
     'httpx': _patch_httpx,
     'aiohttp': _patch_aiohttp,
+    'redis.client': _patch_redis,
+    'redis.cluster': _patch_redis,
+    'redis.asyncio.client': _patch_redis,
+    'redis.asyncio.cluster': _patch_redis,
+    'pymongo.monitoring': _patch_pymongo,
+    'pymongo.topology': _patch_mongo_topology,
+    'pymongo.synchronous.topology': _patch_mongo_topology,
+    'pymongo.asynchronous.topology': _patch_mongo_topology,
+    'pika.adapters.blocking_connection': _patch_pika_blocking,
+    'pika.adapters.thread_safe_connection': _patch_pika_threads,
+    'pika.channel': _patch_pika_channel,
+    'kafka.producer.kafka': _patch_kafka_producer,
+    'kafka.consumer.group': _patch_kafka_consumer,
+    'confluent_kafka.cimpl': _patch_confluent,
+    'kombu.messaging': _patch_kombu,
+    'celery.signals': _patch_celery,
 }
+# 캐시 · 문서 저장소 · 메시지 큐 (WATCHING_MQ=0 이면 끈다)
+_MQ_MODS = ('redis.', 'pymongo.', 'pika.', 'kafka.', 'confluent_kafka.', 'kombu.', 'celery.')
 
 
 def _apply(name, mod):
@@ -1412,7 +2469,120 @@ def _runtime():
     _cpu_prev[0], _cpu_prev[1] = cpu, now
     n = sum(s.get('collections', 0) for s in gc.get_stats())
     d, _gc_prev[0] = n - _gc_prev[0], n
-    return {'lang': 'python', 'rss': _rss(), 'cpu': round(pct, 1), 'threads': threading.active_count(), 'gcN': max(0, d), 'objects': len(gc.get_objects()) if CFG.get('count_objects') else 0, 'up': round(now - _T0)}
+    return {'lang': 'python', 'rss': _rss(), 'cpu': round(pct, 1), 'threads': threading.active_count(), 'fds': _fds(), 'gcN': max(0, d), 'objects': len(gc.get_objects()) if CFG.get('count_objects') else 0, 'up': round(now - _T0)}
+
+
+def _agent_v():
+    """에이전트의 버전: 파일 내용의 지문. 수집 서버가 가진 것과 다르면 화면에 "옛 버전"으로 나온다."""
+    if CFG.get('agent_v') is None:
+        try:
+            import hashlib
+            with open(os.path.realpath(__file__).replace('.pyc', '.py'), 'rb') as f:
+                CFG['agent_v'] = hashlib.sha1(f.read().replace(b'\r\n', b'\n')).hexdigest()[:7]
+        except Exception:
+            CFG['agent_v'] = ''
+    return CFG['agent_v']
+
+
+def _fds():
+    try:
+        return len(os.listdir('/proc/self/fd')) if sys.platform.startswith('linux') else None
+    except Exception:
+        return None
+
+
+# ---------------------------------------------------------------- 원격 진단 (관리자가 화면에서 시킨 것만. WATCHING_DIAG=0 이면 받지 않는다)
+_ENV_SECRET = re.compile(r'pass(?!ive|enger|age|es\b)|passwd|pwd|(^|[_.\-])pw$|passphrase|secret|token|credential|authoriz|(^|[_.\-])auth$|(api|access|private|encrypt\w*|sign\w*|master|account|storage|license|_|-|\.)key$|^key$|jwt|cookie|session_?id|dsn$|salt$|webhook|access_?key|private_?key', re.I)
+_ENV_KV = re.compile(r'''\b([\w.\-]*(?:pass(?:word|wd)?|pwd|secret|token|api[-_]?key|accountkey|sharedaccesskey)[\w.\-]*\s*[=:]\s*)("[^"]*"|'[^']*'|[^\s;&,"']+)''', re.I)
+
+
+def _env_safe(k, v):
+    v = '' if v is None else str(v)
+    if not v:
+        return ''
+    if re.match(r'(?i)(old)?pwd$', k) and re.match(r'/|[A-Za-z]:[\\/]', v):
+        return v  # 지금 폴더
+    if _ENV_SECRET.search(k):
+        return '***'
+    # 이름으로는 모르지만 무작위 키처럼 생긴 값 (글자와 숫자가 섞인 20자 넘는 한 덩어리). 커밋 번호처럼 남겨도 되는 것은 이름으로 가려낸다
+    if re.match(r'^[A-Za-z0-9+=_-]{20,}$', v) and re.search(r'\d.*\d.*\d', v) and re.search(r'[A-Za-z].*[A-Za-z]', v) and not re.search(r'sha|commit|revision|digest|hash|version|build|image|host|name|region|zone|node|pod|_id$|\.id$', k, re.I):
+        return '***'
+    v = re.sub(r'([a-z][\w+.\-]*://)([^/@\s"\']*)@', r'\1***@', v[:2000], flags=re.I)
+    return re.sub(r'eyJ[\w-]{8,}\.[\w-]{8,}(?:\.[\w-]*)?', '***', _ENV_KV.sub(r'\1***', v))
+
+
+def _diag_threads():
+    names = {t.ident: t for t in threading.enumerate()}
+    out = []
+    for ident, frame in sys._current_frames().items():
+        t = names.get(ident)
+        if t is not None and t.name.startswith('watching'):
+            continue
+        stack = []
+        while frame is not None and len(stack) < 40:
+            stack.append('%s (%s:%d)' % (frame.f_code.co_name, frame.f_code.co_filename.replace('\\', '/'), frame.f_lineno))
+            frame = frame.f_back
+        top = stack[0].split(' (')[0] if stack else ''
+        out.append({'name': t.name if t else str(ident), 'id': ident, 'daemon': bool(t and t.daemon), 'state': 'WAITING' if top in _IDLE else 'RUNNABLE', 'stack': stack})
+    return {'threads': out, 'deadlocked': []}
+
+
+def _diag_env():
+    libs = []
+    try:
+        from importlib import metadata
+        for d in metadata.distributions():
+            n = d.metadata['Name']
+            if n:
+                libs.append([n, d.version or '', 1 if n.replace('-', '_').lower() in sys.modules or n.lower() in sys.modules else 0])
+    except Exception:
+        pass
+    args = []
+    for a in (getattr(sys, 'orig_argv', None) or [sys.executable])[:50]:
+        k, eq, v = a.partition('=')
+        args.append(k + eq + _env_safe(k, v) if eq else _env_safe('', a))
+    return {'env': [[k, _env_safe(k, v)] for k, v in sorted(os.environ.items())[:500]], 'args': args, 'libs': sorted(libs, key=lambda x: x[0].lower())[:2000],
+            'props': [['sys.path', os.pathsep.join(sys.path)[:2000]], ['sys.prefix', sys.prefix], ['getfilesystemencoding', sys.getfilesystemencoding()], ['recursionlimit', str(sys.getrecursionlimit())]]}
+
+
+def _diag_histo():
+    n, size, total = {}, {}, 0
+    for i, o in enumerate(gc.get_objects()):
+        if i >= 3000000:
+            break
+        t = type(o)
+        k = '%s.%s' % (t.__module__, t.__qualname__) if t.__module__ != 'builtins' else t.__qualname__
+        try:
+            b = sys.getsizeof(o)
+        except Exception:
+            b = 0
+        n[k] = n.get(k, 0) + 1
+        size[k] = size.get(k, 0) + b
+        total += b
+    return {'classes': [{'name': k, 'count': n[k], 'bytes': size[k]} for k in sorted(size, key=size.get, reverse=True)[:40]], 'totalBytes': total}
+
+
+_diag_done = {}
+
+
+def _run_diag(cmds):
+    for c in cmds[:3]:
+        cid, kind = str(c.get('id') or ''), c.get('kind')
+        if not re.match(r'^[0-9a-f]{4,40}$', cid) or cid in _diag_done:
+            continue
+        _diag_done[cid] = 1
+        body = {'type': 'diag', 'agent': CFG['app'], 'id': cid}
+        try:
+            f = {'threads': _diag_threads, 'env': _diag_env, 'histo': _diag_histo}.get(kind)
+            if f is None:
+                raise ValueError('이 에이전트가 모르는 진단 종류: %s' % kind)
+            body.update(ok=True, result=f())
+        except Exception as e:
+            body.update(ok=False, error=str(e)[:300])
+        try:
+            _post(body)
+        except Exception:
+            pass
 
 
 def _runtime_info():
@@ -1671,6 +2841,10 @@ def _learn(text):
     if isinstance(back.get('ctl'), dict) and CFG.get('control', True):
         _ctl[0] = _Control(back['ctl'])
     CFG['active'] = back.get('active')
+    if back.get('cmd') and CFG.get('diag', True):
+        t = threading.Thread(target=_run_diag, args=(back['cmd'],), name='watching-diag')
+        t.daemon = True
+        t.start()
     for u in ((back.get('peers') or []) + [back.get('active') or ''])[:4]:
         if re.match(r'^https?://[^\s,]+$', str(u)) and u not in CFG['urls'] and len(CFG['urls']) < 6:
             CFG['urls'].append(u)
@@ -1758,8 +2932,16 @@ def _send_loop():
             with _lock:
                 batch = _finished[:2000]
                 del _finished[:len(batch)]
+            for r in batch:
+                if isinstance(r.get('http'), _Http):
+                    try:
+                        r['http'] = r['http'].clean()
+                    except Exception:
+                        del r['http']
+            _sample_stacks(_now())
+            with _lock:
                 now = _now()
-                active = [{'id': t.id, 'service': t.service, 'elapsed': now - t.start, 'step': '%s: %s' % (s['t'], s['name']) if s else ''} for t in _active.values() for s in (t.current or t.fn,)]
+                active = [_active_row(t, s, now) for t in _active.values() for s in (t.current or t.fn,)]
             msg = {'type': 'app', 'agent': CFG['app'], 'now': now, 'inst': CFG['inst'], 'host': socket.gethostname(), 'tx': batch, 'active': active}
             if CFG.get('release'):
                 msg['rel'] = CFG['release']
@@ -1768,6 +2950,7 @@ def _send_loop():
                 msg['logs'] = lines
             if tick % 5 == 0 and not _quiet():
                 msg['rt'] = _runtime()
+                msg['agentV'] = _agent_v()
                 if tick % 300 == 0 or not info_sent:
                     msg['rtInfo'] = _runtime_info()
                     info_sent = True
@@ -1874,8 +3057,15 @@ def install(entry=None):
     CFG.update({
         'urls': [u.strip().rstrip('/') for u in (env.get('WATCHING_URL') or 'http://127.0.0.1:7700').split(',') if u.strip()] or ['http://127.0.0.1:7700'],
         'client_ip': env.get('WATCHING_CLIENT_IP') != '0',
+        'http': env.get('WATCHING_HTTP_DETAIL') != '0',
+        'http_body': env.get('WATCHING_HTTP_BODY') == '1',
+        'sql_raw': env.get('WATCHING_SQL_RAW') == '1',
+        'sql_params': env.get('WATCHING_SQL_PARAMS') == '1',
+        'stack_ms': max(0, int(float(env.get('WATCHING_STACK_MS') or 0 if env.get('WATCHING_STACK_MS') is not None else 1000))),
+        'http_mask': [s.strip().lower() for s in (env.get('WATCHING_HTTP_MASK') or '').split(',') if s.strip()],
         'rum_link': env.get('WATCHING_RUM_LINK') != '0',
         'control': env.get('WATCHING_CONTROL') != '0',
+        'diag': env.get('WATCHING_DIAG') != '0',
         'control_lost': max(1.0, float(env.get('WATCHING_CONTROL_LOST_MS') or 300000) / 1000),
         'key': env.get('WATCHING_KEY', ''),
         'app': env.get('WATCHING_APP') or os.path.splitext(os.path.basename(entry))[0] or 'python-app',
@@ -1886,6 +3076,9 @@ def install(entry=None):
         'entry': entry,
     })
     CFG['url'] = CFG['urls'][0]
+    if env.get('WATCHING_MQ') == '0':
+        for name in [n for n in PATCHES if n.startswith(_MQ_MODS)]:
+            del PATCHES[name]
     for name in list(PATCHES):
         if name in sys.modules:
             _apply(name, sys.modules[name])

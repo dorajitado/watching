@@ -52,7 +52,8 @@ function collectorList(value) {
 // "이벤트 루프 지연"(한 작업이 오래 붙잡고 있어 다른 요청이 기다린 시간)을 본다.
 const perf = require('node:perf_hooks');
 const v8 = require('node:v8');
-const loopLag = perf.monitorEventLoopDelay({ resolution: 20 });
+const LAG_RES = 20; // 재는 간격(ms). 잰 값에 이 간격이 들어 있으므로 빼야 "늦어진 시간"이 된다
+const loopLag = perf.monitorEventLoopDelay({ resolution: LAG_RES });
 loopLag.enable();
 const gcAcc = { n: 0, ms: 0, major: 0 };
 try {
@@ -77,16 +78,21 @@ function runtimeSample() {
   const r = {
     lang: 'node',
     heap: m.heapUsed, heapTotal: m.heapTotal, heapMax: hs.heap_size_limit, rss: m.rss, ext: m.external,
-    lag: loopLag.mean / 1e6 || 0, lagMax: loopLag.max / 1e6 || 0, // ms
+    lag: Math.max(0, loopLag.mean / 1e6 - LAG_RES || 0), lagMax: Math.max(0, loopLag.max / 1e6 - LAG_RES || 0), // ms
     gcN: gcAcc.n, gcMs: gcAcc.ms, gcMajor: gcAcc.major,
     cpu,
     handles: typeof process._getActiveHandles === 'function' ? process._getActiveHandles().length : 0,
+    socks: sockets(),
+    areas: v8.getHeapSpaceStatistics().filter((s) => s.space_size > 0).map((s) => ({ name: s.space_name, used: s.space_used_size, max: s.space_size })),
     up: process.uptime(),
   };
   loopLag.reset();
   gcAcc.n = 0; gcAcc.ms = 0; gcAcc.major = 0;
   return r;
 }
+// 에이전트의 버전: 파일 내용의 지문. 수집 서버가 가진 것과 다르면 화면에 "옛 버전"으로 나온다
+const AGENT_V = (() => { try { const fs = require('node:fs'), h = crypto.createHash('sha1'); for (const f of ['tracer.js', 'auto.js', 'reqinfo.js', 'methods.js', 'mq.js']) { try { h.update(fs.readFileSync(require('node:path').join(__dirname, f), 'utf8').replace(/\r\n/g, '\n')); } catch { h.update('-'); } } return h.digest('hex').slice(0, 7); } catch { return ''; } })();
+const sockets = () => { try { let n = 0; for (const t of process.getActiveResourcesInfo()) if (t === 'TCPSocketWrap') n++; return n; } catch { return undefined; } };
 const runtimeInfo = () => ({ lang: 'node', version: process.version, pid: process.pid, arch: process.arch, platform: process.platform, v8: process.versions.v8, entry: process.argv[1] || '' });
 
 // ---------- 원격 진단 (스냅샷 · CPU 프로파일 · 힙 덤프) ----------
@@ -148,7 +154,33 @@ async function runDiag(cmd, activeList) {
     v8.writeHeapSnapshot(file);
     return { file, bytes: require('node:fs').statSync(file).size, tookMs: Date.now() - t0, host: os.hostname(), heapSpaces: v8.getHeapSpaceStatistics().map((s) => ({ name: s.space_name, used: s.space_used_size, size: s.space_size })) };
   }
+  if (cmd.kind === 'env') return environment();
   throw new Error('모르는 진단 종류: ' + cmd.kind);
+}
+// 실행 환경: 환경 변수 · 실행 옵션 · 불러온 라이브러리의 버전. 비밀을 뜻하는 값은 여기서 가린 뒤에 보낸다
+const ENV_SECRET = /pass(?!ive|enger|age|es\b)|passwd|pwd|(^|[_.\-])pw$|passphrase|secret|token|credential|authoriz|(^|[_.\-])auth$|(api|access|private|encrypt\w*|sign\w*|master|account|storage|license|_|-|\.)key$|^key$|jwt|cookie|session_?id|dsn$|salt$|webhook|access_?key|private_?key/i;
+// 이름으로는 모르지만 무작위 키처럼 생긴 값 (글자와 숫자가 섞인 20자 넘는 한 덩어리). 커밋 번호처럼 남겨도 되는 것은 이름으로 가려낸다
+const RANDOM = (k, v) => /^[A-Za-z0-9+=_-]{20,}$/.test(v) && /\d.*\d.*\d/.test(v) && /[A-Za-z].*[A-Za-z]/.test(v) && !/sha|commit|revision|digest|hash|version|build|image|host|name|region|zone|node|pod|_id$|\.id$/i.test(k);
+const envSafe = (k, v) => (v === '' || (/^(old)?pwd$/i.test(k) && /^(\/|[A-Za-z]:[\\/])/.test(v)) ? v : ENV_SECRET.test(k) || RANDOM(k, String(v)) ? '***' : String(v).slice(0, 2000)
+  .replace(/([a-z][\w+.\-]*:\/\/)([^/@\s"']*)@/gi, '$1***@')
+  .replace(/\b([\w.\-]*(?:pass(?:word|wd)?|pwd|secret|token|api[-_]?key|accountkey|sharedaccesskey)[\w.\-]*\s*[=:]\s*)("[^"]*"|'[^']*'|[^\s;&,"']+)/gi, '$1***')
+  .replace(/eyJ[\w-]{8,}\.[\w-]{8,}(?:\.[\w-]*)?/g, '***'));
+function environment() {
+  const fs = require('node:fs'), path = require('node:path'), libs = new Map();
+  const add = (dir, n) => {
+    if (libs.has(dir)) { libs.get(dir)[2] += n; return; }
+    let j = null; try { j = JSON.parse(fs.readFileSync(path.join(dir, 'package.json'), 'utf8')); } catch {}
+    if (j && j.name) libs.set(dir, [String(j.name), String(j.version || ''), n]);
+  };
+  for (const f of Object.keys(require.cache || {})) { const i = f.lastIndexOf('node_modules' + path.sep); if (i < 0) continue; const p = f.slice(i + 13).split(path.sep); add(f.slice(0, i + 13) + p.slice(0, p[0][0] === '@' ? 2 : 1).join(path.sep), 1); }
+  // import 로 부른 것은 위 목록에 없으므로 package.json 에 적힌 것도 본다
+  for (let d = path.dirname(process.argv[1] || process.cwd()), i = 0; i < 6; i++) {
+    let j = null; try { j = JSON.parse(fs.readFileSync(path.join(d, 'package.json'), 'utf8')); } catch {}
+    if (j) { for (const n of Object.keys(j.dependencies || {}).slice(0, 500)) add(path.join(d, 'node_modules', ...n.split('/')), 0); break; }
+    const up = path.dirname(d); if (up === d) break; d = up;
+  }
+  const arg = (a) => { const i = a.indexOf('='); return i > 0 ? a.slice(0, i + 1) + envSafe(a.slice(0, i), a.slice(i + 1)) : envSafe('', a); };
+  return { env: Object.entries(process.env).sort((a, b) => (a[0] < b[0] ? -1 : 1)).slice(0, 500).map(([k, v]) => [k, envSafe(k, v || '')]), args: process.execArgv.slice(0, 50).map(arg), props: Object.entries(process.versions).map(([k, v]) => [k, String(v)]), libs: [...libs.values()].sort((a, b) => (a[0] < b[0] ? -1 : 1)).slice(0, 2000) };
 }
 
 // ---------- 상시 프로파일링 ----------
@@ -171,7 +203,9 @@ async function profileStacks(sec) {
     const parent = new Map();
     for (const n of profile.nodes) for (const c of n.children || []) parent.set(c, n.id);
     // 라이브러리 코드는 node_modules 부터 남겨, 내 코드와 구분할 수 있게 한다
-    const short = (url) => { const u = String(url || '').replace(/^file:\/\/\/?/, '').replace(/\\/g, '/'); const i = u.lastIndexOf('node_modules/'); return i >= 0 ? u.slice(i).slice(0, 90) : u.split('/').slice(-2).join('/'); };
+    // Node 자체의 코드는 node: 로, 이 에이전트의 코드는 watching: 으로 시작하게 적어 내 코드로 잘못 세지 않게 한다
+    const here = __dirname.replace(/\\/g, '/').replace(/^\//, '').toLowerCase() + '/';
+    const short = (url) => { const u = String(url || '').replace(/^file:\/\/\/?/, '').replace(/\\/g, '/'); if (u.startsWith('node:')) return u; const rel = u.replace(/^\//, ''); if (rel.toLowerCase().startsWith(here) && /^(tracer|auto|methods|mq|reqinfo|browser)\.js$|^vendor\//.test(rel.slice(here.length))) return 'watching:' + rel.slice(here.length); const i = u.lastIndexOf('node_modules/'); return i >= 0 ? u.slice(i).slice(0, 90) : u.split('/').slice(-2).join('/'); };
     const label = (n) => { const f = n.callFrame; return f.url ? `${f.functionName || '(이름 없는 함수)'} (${short(f.url)}:${f.lineNumber + 1})` : f.functionName || '(이름 없는 함수)'; };
     const paths = new Map(); // 노드 → 바깥에서 안쪽으로의 함수 이름 줄
     const pathOf = (id) => {
@@ -240,8 +274,11 @@ function noteError(tx, e) {
   if (e === tx.lastErr || rec.err) return;
   tx.lastErr = e;
   rec.err = say(e).slice(0, 2000);
-  if (e && e.stack) rec.stack = String(e.stack).slice(0, 3000);
+  if (e && e.stack) rec.stack = stackOf(e);
 }
+// 예외 스택에서 이 에이전트가 감싸며 생긴 줄은 뺀다: 사용자의 코드에 없는 파일이라 헷갈리기만 한다
+const OWN = ['tracer.js', 'auto.js', 'mq.js'].map((f) => __filename.replace(/[^\\/]+$/, f));
+const stackOf = (e) => String(e.stack).split('\n').filter((l) => !OWN.some((f) => l.includes(f))).join('\n').slice(0, 3000);
 // 예외를 한 줄로. throw null · throw undefined 처럼 아무 값이나 던질 수 있고, 글로 바꾸다 예외가 나는 값도 있다 (여기서 던지면 애플리케이션의 예외가 바뀐다)
 const say = (e) => { try { return String((e && e.message) || e); } catch { return '알 수 없는 예외'; } };
 let txOpen = 0; // 처리 중인 요청 수. 하나도 없으면 곧바로 돌려보낸다
@@ -318,13 +355,16 @@ function createTracer({ agent, collector: where = 'http://127.0.0.1:7700', key =
   const PROF_EVERY = Math.max(5000, Number(process.env.WATCHING_PROFILE_EVERY_MS) || 60000);
   const PROF_SEC = Math.min(30, Math.max(1, Number(process.env.WATCHING_PROFILE_SEC) || 5));
   if (PROF_ON) {
-    // 프로파일러는 켜는 순간 메모리를 한 번 훑느라 애플리케이션이 멈춘다 (100MB 에 50ms 쯤). 멈춘 시간의 1000배는 쉬고, 300MB 가 넘으면 뜨지 않는다.
+    // 프로파일러는 켜는 순간 메모리를 한 번 훑느라 애플리케이션이 멈춘다 (100MB 에 50ms 쯤). 멈춘 시간의 3000배는 쉬고, 300MB 가 넘으면 뜨지 않는다.
+    // 그사이 CPU 를 거의 쓰지 않았으면(코어 하나의 1% 미만) 볼 것이 없으므로 켜지 않는다.
     // 느린 요청이 몰릴 때 스스로 뜨는 것과 화면에서 직접 뜨는 것은 그대로 된다. WATCHING_PROFILE=1 이면 크기와 상관없이 뜬다.
     const HEAP_MAX = process.env.WATCHING_PROFILE === '1' ? Infinity : 300e6;
-    let quietUntil = 0, saidBig = false;
+    let quietUntil = 0, saidBig = false, cpu0 = process.cpuUsage(), at0 = performance.now();
     const timer = setInterval(() => {
       if (!isMainThread && !took) return;
-      if (performance.now() < quietUntil) return;
+      const now = performance.now(), used = process.cpuUsage(cpu0), busy = (used.user + used.system) / 1000 / Math.max(1, now - at0);
+      cpu0 = process.cpuUsage(); at0 = now;
+      if (now < quietUntil || (busy < 0.01 && process.env.WATCHING_PROFILE !== '1')) return;
       const heap = process.memoryUsage().heapUsed;
       if (heap > HEAP_MAX) {
         if (!saidBig) { saidBig = true; console.error(`[watching] 메모리를 많이 써서(${Math.round(heap / 1e6)}MB) 상시 프로파일링은 쉽니다. 켤 때마다 애플리케이션이 잠깐 멈추기 때문입니다. 그래도 켜려면 WATCHING_PROFILE=1 로 실행하세요.`); }
@@ -333,18 +373,39 @@ function createTracer({ agent, collector: where = 'http://127.0.0.1:7700', key =
       if (running.size) return; // 다른 진단(직접 뜨는 CPU 프로파일 등)이 도는 동안은 건너뛴다
       running.add('profile');
       profileStacks(Math.min(PROF_SEC, PROF_EVERY / 1000 / 2))
-        .then(({ stall, ...r }) => { quietUntil = performance.now() + stall * 1000; return send(JSON.stringify({ type: 'profile', agent, inst: INST, lang: 'node', ...r })); })
+        .then(({ stall, ...r }) => { quietUntil = performance.now() + stall * 3000; return send(JSON.stringify({ type: 'profile', agent, inst: INST, lang: 'node', ...r })); })
         .catch(() => {})
         .finally(() => running.delete('profile'));
     }, PROF_EVERY);
     if (timer.unref) timer.unref();
   }
-  const activeList = (now = Date.now()) => [...active.values()].map((t) => ({ id: t.id, service: t.service, elapsed: now - t.start, step: t.current ? `${t.current.t}: ${t.current.name}` : t.fn && t.fn.node.rec ? `method: ${t.fn.node.rec.name}` : '' }));
+  // 오래 걸리는 요청이 지금 어느 함수에서 무엇을 기다리는지 적어 둔다 (액티브 스택).
+  // Node.js 는 기다리는 동안 스레드의 스택이 비어 있으므로, 따라가고 있는 함수들을 안쪽부터 적는다.
+  // WATCHING_STACK_MS(기본 1000): 이 시간의 1배 · 3배 · 6배 · 10배, 그 뒤로는 10배마다 20번까지. 0 이면 끈다.
+  const STACK_MS = process.env.WATCHING_STACK_MS === undefined ? 1000 : Number(process.env.WATCHING_STACK_MS) || 0;
+  const stackDue = (n) => (n < 4 ? [1, 3, 6, 10][n] : (n - 2) * 10) * STACK_MS;
+  function sampleStacks(now) {
+    if (!STACK_MS) return;
+    for (const t of active.values()) {
+      const off = now - t.start;
+      if (t.stackAt >= 20 || off < stackDue(t.stackAt)) continue;
+      const lines = [], c = t.current;
+      if (c) lines.push(`[${c.t === 'sql' ? 'SQL' : c.t === 'api' ? '외부 호출' : c.t === 'conn' ? 'DB 연결' : '구간'}] ${c.target ? c.target + ' ' : ''}${String(c.name).slice(0, 300)}`);
+      for (let f = t.fn; f && lines.length < 50; f = f.up) if (f.node.rec) lines.push(`${f.node.rec.name}(${f.node.rec.src || f.node.rec.target || ''})`);
+      if (lines.length) t.stk.push({ off, st: c ? 'WAITING' : 'RUNNABLE', s: lines.join('\n') });
+      while (t.stackAt < 20 && off >= stackDue(t.stackAt)) t.stackAt++;
+    }
+  }
+  const activeList = (now = Date.now()) => [...active.values()].map((t) => ({
+    id: t.id, service: t.service, elapsed: now - t.start, start: t.start, step: t.current ? `${t.current.t}: ${String(t.current.name).slice(0, 2000)}` : t.fn && t.fn.node.rec ? `method: ${t.fn.node.rec.name}` : '',
+    on: t.current ? t.current.target || undefined : undefined, ip: t.ip, fwd: t.fwd, trace: t.parent || t.out ? t.trace : undefined, sqlCount: t.sqlCount, apiCount: t.apiCount, stk: t.stk[t.stk.length - 1],
+  }));
   let finished = []; // 아직 보내지 않은 종료 트랜잭션
 
   // HTTP 요청 하나를 트랜잭션으로 감싼다.
   // rum: 브라우저 에이전트가 요청에 실어 보낸 번호(x-watching-rum 헤더). 있으면 브라우저 화면과 이어 볼 수 있다.
   // parent: 호출한 쪽 서비스가 요청에 실어 보낸 traceparent 헤더(W3C 표준). 있으면 같은 추적 번호를 이어받는다.
+  // who.http: 끝났을 때 부르면 요청 정보(주소 · 헤더 · 응답 코드)를 돌려주는 함수 (reqinfo.js)
   // who: { ip, fwd } 접속한 쪽의 주소와 X-Forwarded-For 머리글. 어느 것이 진짜 주소인지는 수집 서버가 가린다. WATCHING_CLIENT_IP=0 이면 보내지 않는다.
   async function transaction(service, handler, rum, parent, who) {
     const up = /^00-([0-9a-f]{32})-([0-9a-f]{16})-/.exec(String(parent || '').trim().toLowerCase());
@@ -363,6 +424,9 @@ function createTracer({ agent, collector: where = 'http://127.0.0.1:7700', key =
       sqlTime: 0,
       sqlCount: 0,
       apiTime: 0,
+      apiCount: 0,
+      dbc: 0, dbcN: 0, // DB 연결을 받기까지 기다린 시간 · 횟수
+      stk: [], stackAt: 0,
       more: 0, fn: null, calls: 0, closed: false, failed: [], nodes: [], lastErr: null, top: { i: -1, kids: 0, last: null },
     };
     txOpen++;
@@ -387,14 +451,19 @@ function createTracer({ agent, collector: where = 'http://127.0.0.1:7700', key =
         rum: tx.rum,
         ip: tx.ip,
         fwd: tx.fwd,
+        http: who && who.http ? who.http() : undefined,
         service: tx.service,
         start: tx.start,
         end,
         elapsed: end - tx.start,
         error,
-        sqlTime: tx.sqlTime,
+        sqlTime: r2(tx.sqlTime),
         sqlCount: tx.sqlCount,
-        apiTime: tx.apiTime,
+        apiTime: r2(tx.apiTime),
+        apiCount: tx.apiCount,
+        dbc: tx.dbcN ? tx.dbc : undefined,
+        dbcN: tx.dbcN || undefined,
+        stk: tx.stk.length ? tx.stk : undefined,
         moreSteps: tx.more || undefined, // 500개를 넘어 남기지 못한 구간 수
         steps: tx.steps,
       });
@@ -446,6 +515,7 @@ function createTracer({ agent, collector: where = 'http://127.0.0.1:7700', key =
   // 요청 하나에 줄로 남기는 구간 수. 넘친 것은 세기만 한다 (수집 서버도 500개까지만 받는다)
   const MAX_STEPS = 500;
   // 트랜잭션 안의 한 구간. type: 'method' | 'sql' | 'api'
+  const r2 = (ms) => Math.round(ms * 100) / 100;
   async function step(type, name, target, fn) {
     const tx = als.getStore();
     // 요청이 끝난 뒤에도 도는 일(요청이 켜 둔 타이머 · 뒤에서 도는 작업)은 그 요청의 것이 아니다. 적으면 끝난 요청이 메모리에서 지워지지 않고 계속 커진다
@@ -458,21 +528,22 @@ function createTracer({ agent, collector: where = 'http://127.0.0.1:7700', key =
     if (tx.steps.length < MAX_STEPS) tx.steps.push(rec); else tx.more++;
     const outer = tx.current;
     tx.current = rec;
-    const t0 = Date.now();
+    const t0 = performance.now();
     try {
       return await fn(rec); // 구간 기록을 넘겨 행 수 같은 부가 정보를 적을 수 있게 한다
     } catch (e) {
       rec.err = say(e);
       tx.lastErr = e;
-      if (e && e.stack) rec.stack = String(e.stack).slice(0, 3000); // 어디서 난 예외인지
+      if (e && e.stack) rec.stack = stackOf(e); // 어디서 난 예외인지
       throw e;
     } finally {
-      rec.el = Date.now() - t0;
+      rec.el = r2(performance.now() - t0);
       if (type === 'sql') {
         tx.sqlTime += rec.el;
         tx.sqlCount++;
       } else if (type === 'api') {
         tx.apiTime += rec.el;
+        tx.apiCount++;
       }
       tx.current = outer;
     }
@@ -527,6 +598,7 @@ function createTracer({ agent, collector: where = 'http://127.0.0.1:7700', key =
     if (!isMainThread && !took) return; // 일꾼 스레드(worker_threads): 요청을 직접 받는 스레드만 보낸다. 아니면 같은 앱이 두 벌로 보인다
     sending = true;
     const batch = finished.splice(0, 2000);
+    sampleStacks(now);
     const payload = {
       type: 'app',
       agent,
@@ -545,7 +617,7 @@ function createTracer({ agent, collector: where = 'http://127.0.0.1:7700', key =
     const giveBack = () => { for (const [k, n] of stopped) blocked.set(k, (blocked.get(k) || 0) + n); if (payload.logs && logBuf.length < 1500) logBuf.unshift(...payload.logs); }; // 보내지 못했다: 다음에 함께 보낸다
     // 5초마다 런타임 지표와 커넥션 풀 상태를 함께 보낸다
     if (round === 0 && tick++ % 5 === 0) {
-      payload.rt = runtimeSample();
+      payload.rt = runtimeSample(); payload.agentV = AGENT_V;
       if (tick === 1 || tick % 60 === 1) payload.rtInfo = runtimeInfo();
       payload.pools = [...pools.entries()].map(([name, p]) => {
         let st = {};
@@ -632,6 +704,17 @@ function createTracer({ agent, collector: where = 'http://127.0.0.1:7700', key =
     },
     // 커넥션을 받기까지 기다린 시간(ms)을 적는다
     poolWait(name, ms) {
+      const tx = als.getStore();
+      if (tx && !tx.closed) {
+        tx.dbc += ms; tx.dbcN++;
+        if (ms >= 1) { // 기다림이 눈에 띄면 구간으로도 남긴다
+          const by = fnAls.getStore(), box = by && by.tx === tx ? by.node : tx.top;
+          const rec = { t: 'conn', name: 'DB 연결 받기', target: name, off: Math.max(0, Date.now() - tx.start - ms), el: ms, err: null };
+          if (box.i >= 0) rec.p = box.i;
+          box.kids++; box.last = null;
+          if (tx.steps.length < MAX_STEPS) tx.steps.push(rec); else tx.more++;
+        }
+      }
       const p = pools.get(name);
       if (!p) return;
       p.n++;

@@ -2,7 +2,7 @@
 (() => {
   const LV = { error: ['critical', '에러'], warn: ['warning', '경고'], info: ['', '정보'], debug: ['', '디버그'] };
   const LVC = () => ({ error: C.crit, warn: C.warn, info: C.blue, debug: C.axis });
-  const st = { q: '', lv: '', src: '', rows: [], data: null, key: '', open: new Set(), paused: false, rules: [] };
+  const st = { q: '', lv: '', src: '', rows: [], data: null, key: '', open: new Set(), paused: false, rules: [], scope: '', around: null, by: '', stat: null };
   const box = () => document.querySelector(`section[data-page="${cur.kind}-logs"] .logsBox`);
   const admin = () => typeof ME !== 'undefined' && ME && ME.role === 'admin';
   const here = () => (cur.kind === 'app' || cur.kind === 'server') && showing(`${cur.kind}-logs`);
@@ -12,19 +12,24 @@
       '<div class="verdict lgLead"></div>' +
       '<div class="panel" style="margin-top:10px">' +
       '<div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center">' +
-      '<input class="inp lgQ" type="search" placeholder="찾을 말 — 띄어 쓰면 모두 들어 있는 줄 · -낱말 은 빼고 · &quot;그대로 찾기&quot;" style="flex:1;min-width:240px">' +
+      '<input class="inp lgQ" type="search" placeholder="찾을 말 (띄어 쓰면 모두 든 줄)" aria-label="로그에서 찾기" style="flex:1;min-width:240px">' +
+      '<select class="inp lgScope" aria-label="어디에서 찾을지" style="max-width:220px"></select>' +
       '<span class="lgLv" style="display:flex;gap:6px"></span>' +
       '<select class="inp lgSrc" style="max-width:260px;display:none"></select>' +
       '<button class="chip lgPause" title="새 로그가 들어와도 목록을 움직이지 않습니다"></button>' +
       '</div>' +
+      '<div class="note" style="margin-top:6px"><b class="mono">-낱말</b> 빼고 찾기 · <b class="mono">"그대로 찾기"</b> · 항목으로 찾기 <b class="mono">status:500</b> <b class="mono">ms&gt;=1000</b> (JSON 로그, 이름=값, 웹 서버 접속 기록을 저절로 알아봅니다)</div>' +
       '<div class="lgHist" style="display:flex;align-items:flex-end;gap:2px;height:64px;margin-top:12px"></div>' +
       '<div class="lgAxis note" style="display:flex;justify-content:space-between;margin-top:2px"></div>' +
       '</div>' +
+      '<div class="panel lgFields" style="margin-top:10px" hidden></div>' +
       '<div class="panel" style="margin-top:10px"><div class="lgList"></div><div class="lgMore" style="text-align:center;margin-top:8px"></div></div>' +
       '<div class="panel" style="margin-top:10px"><h2>이 말이 로그에 나오면 알리기 <span class="note">로그 패턴 알림 · 1분 동안 다시 나오지 않으면 해소로 봅니다</span></h2><div class="lgRules"></div></div>';
     const q = el.querySelector('.lgQ');
     let timer;
     q.addEventListener('input', () => { clearTimeout(timer); timer = setTimeout(() => { st.q = q.value.trim(); load(true); }, 300); });
+    el.querySelector('.lgScope').addEventListener('change', (e) => { st.scope = e.target.value; st.src = ''; load(true); });
+    q.value = st.q;
     el.querySelector('.lgSrc').addEventListener('change', (e) => { st.src = e.target.value; load(true); });
   }
 
@@ -39,21 +44,47 @@
     if (!el) return;
     if (!el.firstChild) skeleton(el);
     const { from, to } = period();
-    const name = cur.name, kind = cur.kind, same = still(() => [st.q, st.lv, st.src]);
-    const p = new URLSearchParams({ kind, name, from, to, q: st.q, lv: st.lv, src: st.src, limit: 200 });
+    const name = cur.name, kind = cur.kind, same = still(() => [st.q, st.lv, st.src, st.scope]);
+    const p = new URLSearchParams({ kind, name, from, to, q: st.q, lv: st.lv, src: st.src, scope: st.scope, limit: 200 });
     const res = await fetch('/api/logs?' + p).catch(() => null);
     const d = res && res.ok ? await res.json() : null;
     if (!d || !same() || (!reset && st.paused)) return;
     st.data = d;
     st.rows = st.data.rows;
-    if (reset) st.open.clear();
+    if (reset) { st.open.clear(); st.around = null; }
     render();
+    if (reset && st.by) stat();
+  }
+  // 항목 하나의 값이 무엇이 많은지
+  async function stat() {
+    if (!st.data) return;
+    const { from, to } = st.data, by = st.by, same = still(() => [st.q, st.lv, st.src, st.scope, st.by]);
+    st.stat = null;
+    const r = await fetch('/api/logs?' + new URLSearchParams({ kind: cur.kind, name: cur.name, from, to, q: st.q, lv: st.lv, src: st.src, scope: st.scope, by })).then((x) => (x.ok ? x.json() : null)).catch(() => null);
+    if (!r || !same()) return;
+    st.stat = r; renderFields();
+  }
+  const quote = (v) => (/[\s"]/.test(String(v)) ? `"${String(v).replace(/"/g, '')}"` : v);
+  function addTerm(t) { const el = box(); if (!st.q.split(/\s+/).includes(t)) st.q = (st.q + ' ' + t).trim(); el.querySelector('.lgQ').value = st.q; load(true); }
+  function renderFields() {
+    const el = box() && box().querySelector('.lgFields');
+    if (!el) return;
+    const n = new Map(); for (const r of st.rows) for (const k of Object.keys(r.f || {})) n.set(k, (n.get(k) || 0) + 1);
+    if (st.by && !n.has(st.by)) n.set(st.by, 0);
+    const keys = [...n].sort((a, b) => b[1] - a[1]).slice(0, 24).map((x) => x[0]);
+    el.hidden = !keys.length;
+    if (!keys.length) return;
+    const s = st.by && st.stat, top = s && s.top.length ? s.top[0][1] : 1;
+    const html = '<h2>항목별로 보기 <span class="note">로그에 든 항목을 누르면 어떤 값이 많은지 세어 봅니다</span></h2><div class="quick">' + keys.map((k) => `<button class="chip" data-by="${esc(k)}" aria-pressed="${st.by === k}">${esc(k)}</button>`).join('') + '</div>' +
+      (!st.by ? '' : !s ? '<div class="note" style="margin-top:8px">세는 중…</div>' : `<div style="margin-top:10px"><b>${esc(s.by)}</b> <span class="note">${s.seen.toLocaleString()}줄 중 ${s.has.toLocaleString()}줄에 있음 · 서로 다른 값 ${s.kinds.toLocaleString()}가지${s.num ? ` · 평균 ${+s.num.avg.toFixed(1)} · 최대 ${+s.num.max.toFixed(1)}` : ''}${s.seen >= 20000 ? ' · 최근 2만 줄만 셌습니다' : ''} · 값을 누르면 그 줄만 봅니다</span></div>
+        <div class="lgTop">${s.top.map(([v, c]) => `<button type="button" data-term="${esc(`${s.by}:${quote(v)}`)}"><span class="mono">${esc(String(v))}</span><i><b style="width:${Math.max(1, (c / top) * 100)}%"></b></i><span class="n">${c.toLocaleString()}</span><span class="note">${((c / s.has) * 100).toFixed(c / s.has < 0.1 ? 1 : 0)}%</span></button>`).join('')}</div>`);
+    if (el.dataset.html !== html) { el.dataset.html = html; el.innerHTML = html; }
   }
   async function more() {
     const last = st.rows.at(-1);
     if (!last) return;
-    const { from, to } = st.data, same = still(() => [st.q, st.lv, st.src, st.rows.length]);
-    const p = new URLSearchParams({ kind: cur.kind, name: cur.name, from, to, q: st.q, lv: st.lv, src: st.src, limit: 200, before: last.id });
+    const { from, to } = st.data, same = still(() => [st.q, st.lv, st.src, st.scope, st.rows.length]);
+    const p = new URLSearchParams({ kind: cur.kind, name: cur.name, from, to, q: st.q, lv: st.lv, src: st.src, scope: st.scope, limit: 200, before: last.id });
     const res = await fetch('/api/logs?' + p).catch(() => null);
     const d = res && res.ok ? await res.json() : null;
     if (!d || !same()) return; // 두 번 눌러도 같은 줄이 두 번 붙지 않는다
@@ -70,7 +101,7 @@
 
   const hl = (msg) => {
     // 원래 글에서 찾은 뒤 조각마다 따로 안전하게 바꾼다 (바꾼 뒤에 찾으면 &lt; 같은 표기가 깨진다)
-    const words = (st.q.match(/"[^"]+"|\S+/g) || []).filter((w) => !w.startsWith('-')).slice(0, 6).map((w) => w.replace(/^"|"$/g, '').replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).filter(Boolean);
+    const words = (st.q.match(/"[^"]+"|\S+/g) || []).filter((w) => !w.startsWith('-') && !/^[\w.\-]+[<>]=?/.test(w)).slice(0, 6).map((w) => w.replace(/^[A-Za-z_][\w.\-]*[:=](?!\/\/)(?=.)/, '').replace(/^"|"$/g, '').replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).filter(Boolean);
     if (!words.length) return esc(msg);
     return String(msg).split(new RegExp('(' + words.join('|') + ')', 'gi')).map((p, i) => (i % 2 ? `<mark style="background:rgba(255,196,0,.35);color:inherit;border-radius:2px">${esc(p)}</mark>` : esc(p))).join('');
   };
@@ -90,7 +121,8 @@
       `<span class="note mono">${fmtStamp(r.t)}</span>` +
       `<span class="st ${cls}">${label}</span>` +
       `<span class="mono" style="${open ? 'white-space:pre-wrap;word-break:break-all' : 'overflow:hidden;text-overflow:ellipsis;white-space:nowrap'}">${open ? hl(r.msg) : brief(r.msg.split("\n")[0])}${!open && r.msg.includes("\n") ? ` <span class="note">+${r.msg.split("\n").length - 1}줄</span>` : ""}${open && r.src ? `<div class="note" style="margin-top:4px">파일: ${esc(r.src)}</div>` : ''}</span>` +
-      `<span>${withTx && r.tx ? `<button class="chip" data-tx="${r.tx}" title="이 줄을 남긴 요청의 처리 과정을 엽니다">이 줄을 남긴 요청 →</button>` : ''}</span></div>`;
+      `<span>${withTx && st.scope ? `<button class="chip" data-lgo="${r.kind}/${esc(r.name)}" title="이 대상의 로그로 갑니다">${esc(nameOf({ kind: r.kind, name: r.name }))}</button> ` : ''}${withTx && r.tx ? `<button class="chip" data-tx="${r.tx}" title="이 줄을 남긴 요청의 처리 과정을 엽니다">이 줄을 남긴 요청 →</button>` : ''}</span></div>` +
+      (open && withTx ? `<div class="lgOpen">${Object.keys(r.f || {}).length ? `<dl class="kv">${Object.entries(r.f).map(([k, v]) => `<dt>${esc(k)}</dt><dd><button class="lnk mono" data-term="${esc(`${k}:${quote(v)}`)}" title="이 값이 든 줄만 봅니다">${esc(String(v))}</button></dd>`).join('')}</dl>` : ''}<div class="quick"><button class="chip" data-around="${r.id}">앞뒤 줄 보기</button><button class="chip" data-copyline="${r.id}">이 줄 복사</button>${r.src ? `<span class="note mono">${esc(r.src)}</span>` : ''}</div></div>` : '');
   };
 
   function render() {
@@ -133,6 +165,19 @@
         ['info', 'debug', 'warn', 'error'].filter((k) => b[k]).map((k) => `<i style="display:block;height:${Math.max(2, (b[k] / peak) * 100)}%;background:${col[k]};border-radius:2px"></i>`).join('') + '</div>';
     }).join('');
     el.querySelector('.lgAxis').innerHTML = `<span>${fmtStamp(d.from)}</span><span><i style="display:inline-block;width:8px;height:8px;background:${col.error};border-radius:2px"></i> 에러 <i style="display:inline-block;width:8px;height:8px;background:${col.warn};border-radius:2px;margin-left:8px"></i> 경고 <i style="display:inline-block;width:8px;height:8px;background:${col.info};border-radius:2px;margin-left:8px"></i> 정보 · 가장 많은 구간 ${peak.toLocaleString()}줄</span><span>${fmtStamp(d.to)}</span>`;
+    const sc = el.querySelector('.lgScope'), g = metaOf({ kind: cur.kind, name: cur.name }).group;
+    const opts = `<option value="">이 대상에서</option>${g ? `<option value="group">묶음 "${esc(g)}" 전체에서</option>` : ''}<option value="all">모든 대상에서</option>`;
+    if (sc.dataset.html !== opts) { sc.dataset.html = opts; sc.innerHTML = opts; }
+    sc.value = st.scope;
+    renderFields();
+    if (d.names && d.names.length > 1) lead.innerHTML += `<div class="quick" style="margin-top:6px"><span class="note">대상별</span>${d.names.slice(0, 12).map((x) => `<button class="chip" data-lgo="${x.kind}/${esc(x.name)}">${esc(nameOf({ kind: x.kind, name: x.name }))} <b>${x.n.toLocaleString()}</b>${x.err ? ` <span class="st critical">에러 ${x.err.toLocaleString()}</span>` : ''}</button>`).join('')}</div>`;
+    if (st.around) {
+      const a = st.around;
+      el.querySelector('.lgList').innerHTML = `<div class="quick" style="margin-bottom:8px"><button class="btn" data-back="1">← 찾은 목록으로</button><span class="note"><b>${esc(nameOf({ kind: a.kind, name: a.name }))}</b>${a.src ? ' · ' + esc(a.src) : ''} 에서 그 줄의 앞뒤 ${a.rows.length - 1}줄 · 위가 먼저 남은 줄</span></div>` + a.rows.map((r) => (r.id === a.id ? '<div class="lgMark">' : '<div>') + rowHtml(r, false) + '</div>').join('');
+      el.querySelector('.lgMore').innerHTML = ''; renderRules();
+      const mk = el.querySelector('.lgMark'); if (mk && !a.seen) { a.seen = true; mk.scrollIntoView({ block: 'center' }); }
+      return;
+    }
     el.querySelector('.lgList').innerHTML = st.rows.length
       ? st.rows.map((r) => rowHtml(r, true)).join('')
       : `<div class="empty">${filtered ? '조건에 맞는 줄이 없습니다. 찾을 말을 줄이거나 기간을 넓혀 보세요.' : '아직 로그가 없습니다.'}</div>`;
@@ -187,6 +232,17 @@
     if (lv) { st.lv = lv.dataset.lv; return load(true); }
     if (e.target.closest('.lgPause')) { st.paused = !st.paused; if (!st.paused) return load(true); return render(); }
     if (e.target.closest('button[data-more]')) return more();
+    const tm = e.target.closest('[data-term]'), by = e.target.closest('[data-by]'), ar = e.target.closest('[data-around]'), cp = e.target.closest('[data-copyline]'), lgo = e.target.closest('[data-lgo]');
+    if (tm) return addTerm(tm.dataset.term);
+    if (by) { st.by = st.by === by.dataset.by ? '' : by.dataset.by; st.stat = null; renderFields(); if (st.by) stat(); return; }
+    if (lgo) { const i = lgo.dataset.lgo.indexOf('/'), q = st.q, lv = st.lv; go(lgo.dataset.lgo.slice(0, i), lgo.dataset.lgo.slice(i + 1), 'logs'); st.keep = { q, lv }; return; }
+    if (e.target.closest('[data-back]')) { st.around = null; return render(); }
+    if (cp) { const r = st.rows.find((x) => x.id === Number(cp.dataset.copyline)); if (r) navigator.clipboard.writeText(r.msg).then(() => { cp.textContent = '✓ 복사했습니다'; }, () => { cp.textContent = '복사하지 못했습니다'; }); return; }
+    if (ar) {
+      const r = await fetch('/api/log-around?id=' + ar.dataset.around).then((x) => x.json()).catch(() => null);
+      if (!r || !r.rows) return tell((r && r.error) || '앞뒤 줄을 읽지 못했습니다');
+      st.around = r; st.paused = true; return render();
+    }
     const del = e.target.closest('button[data-del]');
     if (del) return saveRules(st.rules.filter((r) => r.id !== del.dataset.del));
     if (e.target.closest('.lgRAdd')) {
@@ -216,24 +272,9 @@
   setInterval(() => {
     if (!here()) { st.key = ''; return; }
     const key = `${cur.kind}|${cur.name}|${RANGE}|${FIXED ? FIXED.from : ''}`;
-    if (key !== st.key) { st.key = key; st.q = ''; st.lv = ''; st.src = ''; st.paused = false; st.data = null; const el = box(); if (el) el.innerHTML = ''; load(true); loadRules(); }
+    if (key !== st.key) { st.key = key; st.q = st.keep ? st.keep.q : ''; st.lv = st.keep ? st.keep.lv : ''; st.keep = null; st.src = ''; st.scope = ''; st.around = null; st.by = ''; st.paused = false; st.data = null; const el = box(); if (el) el.innerHTML = ''; load(true); loadRules(); }
   }, 300);
   setInterval(() => { if (here() && !st.paused && !RANGE && !FIXED) load(false); }, 3000);
   setInterval(() => { if (here()) loadRules(); }, 10000);
 
-  // ---------- 요청 상세: 이 요청이 남긴 로그 ----------
-  window.loadTxLogs = async (x, host) => {
-    const el = host.querySelector('#txLogs');
-    if (!el) return;
-    const res = await fetch('/api/logs?tx=' + encodeURIComponent(x.id)).catch(() => null);
-    if (!res || !res.ok) return;
-    const { rows } = await res.json();
-    if (!rows.length) return;
-    const err = rows.filter((r) => r.lv === 'error').length;
-    el.innerHTML = `<h3 style="margin:14px 0 4px">이 요청이 남긴 로그 <span class="note">${rows.length}줄${err ? ` · 에러 ${err}줄` : ''} · 요청 시작부터의 시간</span></h3>` +
-      rows.map((r) => {
-        const [cls, label] = LV[r.lv] || LV.info;
-        return `<div style="display:grid;grid-template-columns:64px 44px minmax(0,1fr);gap:8px;padding:3px 0;border-top:1px solid var(--border)"><span class="note mono">+${fmtMs(Math.max(0, r.t - x.start))}</span><span class="st ${cls}">${label}</span><span class="mono" style="white-space:pre-wrap;word-break:break-all">${esc(r.msg)}</span></div>`;
-      }).join('');
-  };
 })();

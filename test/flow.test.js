@@ -119,7 +119,7 @@ function together(files, app) {
   return dir;
 }
 test('Node 함수 흐름: 에이전트 파일이 앱과 같은 폴더에 있어도 앱의 함수가 나온다', async () => {
-  const dir = together(['auto.js', 'tracer.js', 'methods.js', 'vendor/acorn.js'], path.join(FIX, 'flow'));
+  const dir = together(['auto.js', 'tracer.js', 'methods.js', 'reqinfo.js', 'mq.js', 'vendor/acorn.js'], path.join(FIX, 'flow'));
   const { body, tx } = await (await boot(process.execPath, ['--require', './auto.js', 'app.js'], {}, dir)).hit('/flow');
   assert.equal(body, '8');
   assert.equal(draw(tx), 'a -b --c --d ---c*2 --e ---d ----c*2');

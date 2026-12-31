@@ -37,7 +37,7 @@ module.exports = function createAnomaly({ storage, setAlert, targets }) {
         const base = dayRows(`app:${t.name}`, 'SELECT CAST(t / 60000 AS INTEGER) AS m, SUM(avg * tps) / NULLIF(SUM(tps), 0) AS avg, SUM(tps) / 60.0 AS tps FROM app_stats WHERE name = ? AND t >= ? AND t < ? GROUP BY m', t.name, now);
         const cur = db.prepare('SELECT SUM(avg * tps) / NULLIF(SUM(tps), 0) AS avg, SUM(tps) / 180.0 AS tps, COUNT(*) AS n FROM app_stats WHERE name = ? AND t >= ?').get(t.name, curFrom);
         let bAvg = stat(base.filter((r) => r.avg != null).map((r) => r.avg)), bTps = stat(base.map((r) => r.tps || 0));
-        const ready = bAvg && bAvg.n >= 60;
+        const ready = bAvg && bAvg.n >= 60, minutes = bAvg ? bAvg.n : 0; // 요청이 있던 1분만 센다
         const wk = weekly('SELECT wsum / NULLIF(reqs, 0) AS avg, reqs / NULLIF(secs, 0) AS tps FROM app_roll WHERE name = ? AND t >= ? AND t < ?', t.name, now);
         const basis = ready && wk.length >= 20 ? 'week' : 'day';
         if (basis === 'week') { bAvg = stat(wk.filter((r) => r.avg != null).map((r) => r.avg)) || bAvg; bTps = stat(wk.map((r) => r.tps || 0)); }
@@ -47,7 +47,7 @@ module.exports = function createAnomaly({ storage, setAlert, targets }) {
         setAlert(`anom:app:${t.name}:slow`, slow, 'warning', '평소와 다름 · 응답이 느려짐', slow ? `최근 3분 평균 ${Math.round(cur.avg)}ms — 평소(${label}) ${Math.round(bAvg.mean)}ms 의 ${(cur.avg / bAvg.mean).toFixed(1)}배` : '평소 수준으로 돌아옴', tg, true);
         setAlert(`anom:app:${t.name}:drop`, drop, 'warning', '평소와 다름 · 요청이 크게 줄어듦', drop ? `최근 3분 1초에 ${(cur.tps || 0).toFixed(1)}건 — 평소(${label}) ${bTps.mean.toFixed(1)}건` : '평소 수준으로 돌아옴', tg, true);
         if (ready) out.push({ what: '평균 응답시간', unit: 'ms', usual: bAvg.mean, sd: bAvg.sd, now: cur.avg, odd: slow }, { what: '초당 요청', unit: '건', usual: bTps.mean, sd: bTps.sd, now: cur.tps || 0, odd: drop });
-        state.set(`app:${t.name}`, { ready: !!ready, minutes: base.length, basis, label, items: out });
+        state.set(`app:${t.name}`, { ready: !!ready, minutes, basis, label, items: out });
       } else if (t.kind === 'server') {
         const base = dayRows(`server:${t.name}`, 'SELECT CAST(t / 60000 AS INTEGER) AS m, AVG(cpu) AS cpu, AVG(mem) AS mem FROM server_samples WHERE name = ? AND t >= ? AND t < ? GROUP BY m', t.name, now);
         const cur = db.prepare('SELECT AVG(cpu) AS cpu, AVG(mem) AS mem FROM server_samples WHERE name = ? AND t >= ?').get(t.name, curFrom);

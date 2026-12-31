@@ -62,6 +62,25 @@ test('OpenTelemetry: 안쪽 구간이 먼저 와도 요청이 하나로 묶인�
   assert.equal(got.length, 2, '기다리다 부모가 없으면 그것만으로 남긴다');
 });
 
+test('OpenTelemetry: Redis · MongoDB · 메시지 큐는 이름만 남기고 값은 버린다', () => {
+  const got = [];
+  const o = require('../collector/otel')({ ingest: (m) => got.push(...m.tx), waitMs: 50 });
+  const now = Date.now(), ns = (t) => String(BigInt(t) * 1000000n), at = (o2) => Object.entries(o2).map(([key, v]) => ({ key, value: typeof v === 'number' ? { intValue: String(v) } : { stringValue: v } }));
+  let n = 1;
+  const span = (name, kind, attrs, parent = '1') => ({ traceId: 'c'.repeat(32), spanId: String(++n).padStart(16, '0'), parentSpanId: parent.padStart(16, '0'), name, kind, startTimeUnixNano: ns(now - 50), endTimeUnixNano: ns(now - 40), attributes: at(attrs) });
+  const root = { ...span('POST /order', 2, { 'http.request.method': 'POST' }), spanId: '1'.padStart(16, '0'), parentSpanId: undefined, startTimeUnixNano: ns(now - 100), endTimeUnixNano: ns(now) };
+  o.traces({ resourceSpans: [{ resource: { attributes: at({ 'service.name': 'shop' }) }, scopeSpans: [{ spans: [root,
+    span('SET', 3, { 'db.system': 'redis', 'db.statement': 'SET user:1042 비밀값', 'server.address': 'cache', 'server.port': 6379 }),
+    span('find users', 3, { 'db.system': 'mongodb', 'db.operation': 'find', 'db.name': 'shop', 'db.mongodb.collection': 'users', 'db.statement': '{"mail":"비밀값"}', 'net.peer.name': 'mongo' }),
+    span('orders send', 4, { 'messaging.system': 'kafka', 'messaging.destination.name': 'orders' }),
+    span('mail send', 4, { 'messaging.system': 'rabbitmq', 'messaging.destination.name': 'mail', 'server.address': 'mq' }),
+  ] }] }] });
+  assert.equal(got.length, 1);
+  assert.deepEqual(got[0].steps.map((s) => [s.t, s.kind, s.name, s.target]).sort((a, b) => (a[1] < b[1] ? -1 : 1)), [
+    ['api', 'kafka', 'Kafka 보내기 orders', 'kafka'], ['api', 'mongodb', 'MongoDB find shop.users', 'mongo'], ['api', 'rabbitmq', 'RabbitMQ 보내기 mail', 'mq'], ['api', 'redis', 'Redis SET user:?', 'cache:6379']]);
+  assert.ok(!JSON.stringify(got).includes('비밀값'));
+});
+
 test('OpenTelemetry 지표: 여러 대의 누적값을 섞지 않고, 늘어난 양만 보내는 방식도 맞게 센다', () => {
   const o = require('../collector/otel-more')({ storage, logs: { ingest() {} }, touch() {}, txOf: () => null });
   const now = Date.now(), ns = (t) => String(BigInt(t) * 1000000n);

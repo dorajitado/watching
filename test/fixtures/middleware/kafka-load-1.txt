@@ -1,0 +1,11 @@
+kafka_brokers 1
+kafka_consumergroup_current_offset{consumergroup="gdemo",partition="0",topic="orders-demo"} 6
+kafka_consumergroup_lag{consumergroup="gdemo",partition="0",topic="orders-demo"} 0
+kafka_consumergroup_members{consumergroup="gdemo"} 1
+kafka_consumergroup_members{consumergroup="gmqa27577-topic"} 1
+kafka_topic_partition_current_offset{partition="0",topic="mqa27577-topic"} 0
+kafka_topic_partition_current_offset{partition="0",topic="orders-demo"} 6
+kafka_topic_partition_under_replicated_partition{partition="0",topic="mqa27577-topic"} 0
+kafka_topic_partition_under_replicated_partition{partition="0",topic="orders-demo"} 0
+kafka_topic_partitions{topic="mqa27577-topic"} 1
+kafka_topic_partitions{topic="orders-demo"} 1

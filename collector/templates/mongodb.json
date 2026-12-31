@@ -1,33 +1,71 @@
 {
-  "name": "MongoDB", "cat": "data", "how": "helper",
-  "desc": "접속 수 · 초당 작업 · 메모리",
-  "read": "prometheus", "port": 9216, "path": "/metrics",
+  "name": "MongoDB",
+  "cat": "data",
+  "how": "helper",
+  "desc": "접속 수 · 읽기와 쓰기 속도 · 기다리는 작업 · 캐시",
+  "read": "prometheus",
+  "port": 9216,
+  "path": "/metrics",
   "prep": {
     "text": "도우미(mongodb_exporter)를 하나 띄웁니다. 계정이 있으면 mongodb://계정:비밀번호@주소 로 적습니다",
     "code": "docker run -d --restart unless-stopped -p 9216:9216 percona/mongodb_exporter:0.53 --mongodb.uri=mongodb://<MongoDB 주소>:27017 --collector.diagnosticdata"
   },
   "up": "mongodb_up",
   "values": {
-    "conn":   { "metric": "mongodb_ss_connections", "where": { "conn_type": "current" } },
-    "ops":    { "metric": "mongodb_ss_opcounters", "calc": "rate" },
-    "mem":    { "metric": "mongodb_ss_mem_resident", "div": 1024 },
-    "net":    { "metric": "mongodb_ss_network_bytesOut", "calc": "rate", "div": 1048576 },
-    "uptime": { "metric": "mongodb_ss_uptime" }
+    "conn": { "metric": "mongodb_ss_connections", "where": {"conn_type": "current"} },
+    "ops": { "metric": "mongodb_ss_opcounters", "calc": "rate" },
+    "mem": { "metric": "mongodb_ss_mem_resident", "div": 1024 },
+    "net": { "metric": "mongodb_ss_network_bytesOut", "calc": "rate", "div": 1048576 },
+    "uptime": { "metric": "mongodb_ss_uptime" },
+    "free": { "metric": "mongodb_ss_connections", "where": {"conn_type": "available"} },
+    "all": { "plus": ["conn", "free"] },
+    "connPct": { "pct": ["conn", "all"], "title": "접속 한도 사용률", "unit": "%" },
+    "rn": { "metric": "mongodb_ss_opLatencies_ops", "where": {"op_type": "reads"}, "calc": "rate" },
+    "rt": { "metric": "mongodb_ss_opLatencies_latency", "where": {"op_type": "reads"}, "calc": "rate" },
+    "readMs": { "per": ["rt", "rn"], "mul": 0.001 },
+    "wn": { "metric": "mongodb_ss_opLatencies_ops", "where": {"op_type": "writes"}, "calc": "rate" },
+    "wt": { "metric": "mongodb_ss_opLatencies_latency", "where": {"op_type": "writes"}, "calc": "rate" },
+    "writeMs": { "per": ["wt", "wn"], "mul": 0.001 },
+    "queue": { "metric": "mongodb_ss_globalLock_currentQueue", "where": {"count_type": "total"} },
+    "cursors": { "metric": "mongodb_ss_metrics_cursor_open", "where": {"csr_type": "total"}, "title": "열린 커서", "unit": "개" },
+    "cache": { "metric": "mongodb_ss_wt_cache_bytes_currently_in_the_cache" },
+    "cacheMax": { "metric": "mongodb_ss_wt_cache_maximum_bytes_configured" },
+    "cachePct": { "pct": ["cache", "cacheMax"] }
   },
   "need": ["conn"],
   "kpis": [
     { "value": "conn", "title": "접속", "unit": "개" },
     { "value": "ops", "title": "초당 작업", "unit": "건" },
+    { "value": "readMs", "title": "읽기 평균", "unit": "ms" },
+    { "value": "writeMs", "title": "쓰기 평균", "unit": "ms" },
+    { "value": "queue", "title": "기다리는 작업", "unit": "개", "note": "잠금이 풀리기를 기다리는 수" },
+    { "value": "cachePct", "title": "캐시 사용률", "unit": "%" },
     { "value": "mem", "title": "메모리", "unit": "GB" },
     { "value": "uptime", "title": "가동 시간", "fmt": "dur" }
   ],
   "charts": [
     { "value": "conn", "title": "접속", "unit": "개" },
     { "value": "ops", "title": "초당 작업", "unit": "건/초" },
+    { "value": "readMs", "title": "읽기 평균 시간", "unit": "ms" },
+    { "value": "writeMs", "title": "쓰기 평균 시간", "unit": "ms" },
+    { "value": "queue", "title": "기다리는 작업", "unit": "개" },
+    { "value": "cachePct", "title": "캐시 사용률", "unit": "%" },
     { "value": "mem", "title": "메모리", "unit": "GB" },
     { "value": "net", "title": "보낸 양", "unit": "MB/초" }
   ],
+  "table": {
+    "title": "작업 종류별",
+    "name": "작업",
+    "by": ["legacy_op_type"],
+    "sort": "n",
+    "cols": [
+      { "id": "n", "title": "초당", "unit": "번", "metric": "mongodb_ss_opcounters", "calc": "rate" },
+      { "id": "total", "title": "켜진 뒤 모두", "unit": "번", "metric": "mongodb_ss_opcounters" }
+    ]
+  },
   "alerts": [
-    { "id": "conn", "title": "접속이 너무 많음", "value": "conn", "op": ">", "limit": 500, "for": 30, "level": "warning" }
+    { "id": "conn", "title": "접속이 너무 많음", "value": "conn", "op": ">", "limit": 500, "for": 30, "level": "warning" },
+    { "id": "connPct", "title": "접속 한도에 가까움", "value": "connPct", "op": ">", "limit": 80, "for": 30, "level": "serious", "unit": "%" },
+    { "id": "queue", "title": "작업이 밀려 있음", "value": "queue", "op": ">", "limit": 20, "for": 30, "level": "warning", "unit": "개" }
   ]
 }

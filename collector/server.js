@@ -79,10 +79,12 @@ S.releases = require('./releases')({ storage });
 S.otelMore = require('./otel-more')({ storage, logs, touch, skip: (name) => badName(name) || foreign('app', name), txOf: S.otel.txOf });
 
 // ---------- 데이터베이스 · 네트워크 장비 ----------
-const dbmon = (S.dbmon = require('./dbmon')({ storage, touch, broadcast, setAlert, held, pushEvent, checkCustom }));
+const dbmon = (S.dbmon = require('./dbmon')({ note: (...a) => S.agents.note(...a), storage, touch, broadcast, setAlert, held, pushEvent, checkCustom }));
 for (const n of dbmon.names()) if (!targets.has(`db:${n}`)) targets.set(`db:${n}`, { kind: 'db', name: n, first: Date.now(), last: 0 });
 S.profiles = require('./profiles')({ storage });
-const netmon = (S.netmon = require('./netmon')({ storage, touch, broadcast, setAlert, checkCustom }));
+S.procs = require('./procs')({ storage });
+require('./agents')(S);
+const netmon = (S.netmon = require('./netmon')({ note: (...a) => S.agents.note(...a), storage, touch, broadcast, setAlert, checkCustom }));
 for (const n of netmon.names()) if (!targets.has(`net:${n}`)) targets.set(`net:${n}`, { kind: 'net', name: n, first: Date.now(), last: 0 });
 
 // ---------- 브라우저 ----------
@@ -133,8 +135,8 @@ S.removeTarget = function removeTarget(kind, name) {
   const rows = storage.dropData(kind, name);
   storage.dropTarget(kind, name);
   targets.delete(key);
-  if (kind === 'server') servers.delete(name);
-  if (kind === 'app') { apps.delete(name); for (const [id, x] of txById) if (x && x.agent === name) txById.delete(id); rtInfo.delete(name); diagQueue.delete(name); autoDiagAt.delete(name); }
+  if (kind === 'server') { servers.delete(name); S.procs.drop(name); }
+  if (kind === 'app') { apps.delete(name); for (const [id, x] of txById) if (x && x.agent === name) txById.delete(id); rtInfo.delete(name); S.rtInsts.delete(name); diagQueue.delete(name); autoDiagAt.delete(name); }
   if (kind === 'app') { S.control.drop(name); S.stats.drop(name); }
   if (kind === 'game') games.delete(name);
   if (kind === 'web') { rum.drop(name); sourcemaps.drop(name); if (S.webFunnels && S.webFunnels[name]) { delete S.webFunnels[name]; storage.setSetting('webFunnels', S.webFunnels); } }
@@ -186,6 +188,8 @@ setInterval(() => {
 const CSP = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline' http: https:; img-src 'self' data: blob: http: https:; font-src 'self' data: http: https:; media-src 'self' data: blob: http: https:; connect-src 'self'; frame-src 'self' blob: data:; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'self'";
 const MIME = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml', '.webmanifest': 'application/manifest+json' };
 
+const webFile = require('./send').createStatic((ext) => ({ 'content-type': MIME[ext] || 'application/octet-stream', 'x-content-type-options': 'nosniff', 'referrer-policy': 'same-origin', ...(ext === '.html' ? { 'content-security-policy': CSP } : {}) }));
+
 const handler = (req, res) => {
   const url = new URL(req.url, 'http://localhost');
   // 0) 짝이 되는 수집 서버 (서로 나눈 비밀 값으로 확인한다)
@@ -203,11 +207,7 @@ const handler = (req, res) => {
   const rel = url.pathname === '/' ? 'index.html' : url.pathname.slice(1);
   const file = path.join(WEB_DIR, rel);
   if (!file.startsWith(WEB_DIR + path.sep)) return res.writeHead(403).end();
-  fs.readFile(file, (err, data) => {
-    if (err) return res.writeHead(404).end('not found');
-    res.writeHead(200, { 'content-type': MIME[path.extname(file)] || 'application/octet-stream', 'x-content-type-options': 'nosniff', 'referrer-policy': 'same-origin', ...(path.extname(file) === '.html' ? { 'content-security-policy': CSP, 'cache-control': 'no-cache' } : {}) });
-    res.end(data);
-  });
+  webFile(req, res, file);
 };
 
 // 요청 하나를 처리하다 예외가 나도 그 요청만 실패로 끝낸다

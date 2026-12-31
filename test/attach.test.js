@@ -25,7 +25,9 @@ const prepare = (name, key = c.key) => (WIN
   : spawnSync('sh', ['-c', `curl -fsSL -H "x-watching-key: ${key}" ${c.base}/attach.sh | sh -s -- --name '${name}'`], { cwd: dir, encoding: 'utf8' }));
 const clean = { ...process.env, NODE_OPTIONS: '', JAVA_TOOL_OPTIONS: '', PYTHONPATH: '' };
 
-test('준비 명령 → run 을 붙여 실행: 코드를 고치지 않은 앱의 요청이 수집 서버에 나타난다', async () => {
+// 준비 명령은 curl 로 받아 실행하는 한 줄이다. curl 이 없는 작은 이미지에서는 시험할 수 없다
+const noCurl = !WIN && spawnSync('sh', ['-c', 'command -v curl']).status !== 0 && 'curl 이 없습니다';
+test('준비 명령 → run 을 붙여 실행: 코드를 고치지 않은 앱의 요청이 수집 서버에 나타난다', { skip: noCurl }, async () => {
   const r = prepare('attach-api');
   assert.equal(r.status, 0, r.stdout + r.stderr);
   assert.ok(fs.existsSync(path.join(dir, 'watching', WIN ? 'run.cmd' : 'run')));
@@ -49,7 +51,7 @@ test('준비 명령 → run 을 붙여 실행: 코드를 고치지 않은 앱의
   }
 });
 
-test('준비 명령: 이름에 띄어쓰기나 따옴표가 있으면 만들지 않고 이유를 말한다', () => {
+test('준비 명령: 이름에 띄어쓰기나 따옴표가 있으면 만들지 않고 이유를 말한다', { skip: noCurl }, () => {
   const r = WIN
     ? spawnSync('powershell', ['-NoProfile', '-Command', `& ([scriptblock]::Create((iwr ${c.base}/attach.ps1 -UseBasicParsing).Content)) -Name 'my api' -Dir bad`], { cwd: dir, encoding: 'utf8' })
     : spawnSync('sh', ['-c', `curl -fsSL ${c.base}/attach.sh | sh -s -- --name 'my api' --dir bad`], { cwd: dir, encoding: 'utf8' });
@@ -87,7 +89,7 @@ test('env.sh: 에이전트 파일을 읽을 수 없으면 붙이지 않고 이�
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'watching-env-'));
   try {
     for (const d of ['auto', 'vendor']) fs.mkdirSync(path.join(home, d));
-    const files = ['auto.js', 'tracer.js', 'methods.js', 'vendor/acorn.js', 'watching-agent.jar', 'auto/sitecustomize.py', 'watching_agent.py'];
+    const files = ['auto.js', 'tracer.js', 'methods.js', 'reqinfo.js', 'mq.js', 'vendor/acorn.js', 'watching-agent.jar', 'auto/sitecustomize.py', 'watching_agent.py'];
     for (const f of files) fs.writeFileSync(path.join(home, f), '');
     fs.writeFileSync(path.join(home, 'watching.env'), 'WATCHING_APP=env-test\n');
     fs.writeFileSync(path.join(home, 'env.sh'), src.slice(src.indexOf("<<'ENVSH'\n") + 9, src.indexOf('\nENVSH\n') + 1));

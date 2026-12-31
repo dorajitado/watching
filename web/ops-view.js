@@ -107,8 +107,8 @@
     const a = await res.json();
     const f = (v, u) => (v == null ? '–' : u === 'ms' ? fmtMs(v) : `${v.toFixed(u === '%' ? 0 : 1)}${u}`);
     el.innerHTML = a.ready
-      ? '<b>평소와 비교</b> <span title="평소 값: 지난 4주의 같은 요일·시간대 기록이 있으면 그것을, 없으면 지난 24시간을 씁니다. 최근 3분이 거기서 크게 벗어나면 기준값 없이도 알립니다">ⓘ</span> <span class="note">' + esc(a.label || '지난 24시간') + ' 기준</span> · ' + a.items.map((i) => `${i.what} 지금 <b>${f(i.now, i.unit)}</b> / 평소 ${f(i.usual, i.unit)} ${i.odd ? '<span class="st warning">! 평소와 다름</span>' : '<span class="st ok">✓</span>'}`).join(' · ')
-      : `<b>평소와 비교</b> · 평소 값을 배우는 중입니다 — 기록이 1시간 치 쌓이면 시작합니다 (지금 ${a.minutes}분)`;
+      ? '<b>평소와 비교</b> <span title="평소 값: 지난 4주의 같은 요일·시간대 기록이 있으면 그것을, 없으면 지난 24시간을 씁니다. 최근 3분이 거기서 크게 벗어나면 기준값 없이도 알립니다">ⓘ</span> <span class="note">' + esc(a.label || '지난 24시간') + ' 기준</span> · ' + a.items.map((i) => `${i.what} 최근 3분 평균 <b>${f(i.now, i.unit)}</b> / 평소 ${f(i.usual, i.unit)} ${i.odd ? '<span class="st warning">! 평소와 다름</span>' : '<span class="st ok">✓</span>'}`).join(' · ')
+      : `<b>평소와 비교</b> · 평소 값을 배우는 중입니다 — ${cur.kind === 'app' ? '요청이 들어온 시간이 모두 합쳐 1시간이 되면' : '기록이 1시간 치 쌓이면'} 시작합니다 (지금 ${a.minutes}분)`;
   }
   setInterval(loadAnomaly, 20000);
   let anomKey = '';

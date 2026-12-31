@@ -3,6 +3,7 @@
 // DB 와 카드사 호출은 지연만 흉내 낸다.
 const http = require('node:http');
 const { createTracer } = require('../agent/tracer');
+const reqinfo = require('../agent/reqinfo');
 
 const PORT = Number(process.env.PAY_PORT || Number(process.env.DEMO_PORT || 7701) + 1);
 const tracer = createTracer({ agent: 'demo-pay', collector: process.env.WATCHING_URL || 'http://127.0.0.1:7700' });
@@ -23,9 +24,9 @@ const approve = () =>
 http
   .createServer((req, res) => {
     if (req.method !== 'POST' || req.url !== '/v1/payments') return res.writeHead(404).end();
+    const was = reqinfo.begin(req);
     tracer
-      .transaction('POST /v1/payments', approve, undefined, req.headers.traceparent)
-      .then(() => res.writeHead(200).end('approved'))
-      .catch(() => res.writeHead(504).end('timeout'));
+      .transaction('POST /v1/payments', () => approve().then(() => res.writeHead(200).end('approved'), (e) => { res.writeHead(504).end('timeout'); throw e; }), undefined, req.headers.traceparent, { ip: req.socket.remoteAddress, http: () => reqinfo.finish(req, res, was) })
+      .catch(() => {});
   })
   .listen(PORT, '127.0.0.1', () => console.log(`데모 결제 서비스 실행: http://localhost:${PORT}`));

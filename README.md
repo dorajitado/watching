@@ -67,6 +67,10 @@ npm run test:quick  # 서버를 띄우지 않는 단위 테스트만 (1초)
 | `mw-templates.test.js` | 지표 글자 읽기와 계산, 기본 템플릿 전부를 제품별 가짜 페이지로 |
 | `alert-calm.test.js` | 기준 근처에서 오르내리는 값이 알림을 되풀이하지 않는지, 울리는 중에 지운 조건과 감시 |
 | `mw-alerts.test.js` | 미들웨어 알림: 지속 시간, 사라진 것, 줄어든 것 (시계를 흉내 냄) |
+| `tx-view.test.js`, `flow-view.test.js`, `request-view.test.js` | 요청 상세 화면: 테이블 · 트리 · 멀티 트랜잭션 · SQL 에 값 채우기 |
+| `mq.test.js`, `python-messaging.test.js`, `java-messaging.test.js` | Redis · MongoDB · RabbitMQ · Kafka · Celery 추적. 아래 준비를 한 경우만 |
+| `procs.test.js`, `env-mask.test.js` | 프로세스 하나하나의 정보와 지난 시각 / 명령 · 환경 변수의 비밀 가리기 |
+| `incidents.test.js`, `logs.test.js`, `restore.test.js` | 언제 났고 언제 풀렸나 / 로그 항목으로 찾기 / 백업으로 되살리기 |
 | `middleware.test.js` | 추가 → 값 → 알림 → 해소, 권한, 직접 만든 템플릿, 재시작 뒤 유지 |
 
 ### 실제 라이브러리로 하는 테스트 (선택)
@@ -75,6 +79,8 @@ OkHttp · Apache HttpClient · Tomcat · Flask · FastAPI 로 확인하는 테�
 
 - **Java**: `test/lib-java/` 폴더에 Maven Central 의 jar 를 둡니다 — `okhttp-4.12.0`, `okio-jvm-3.6.0`, `kotlin-stdlib-1.9.10`, `okhttp-3.14.9`, `okio-1.17.2`, `httpclient-4.5.14`, `httpcore-4.4.16`, `commons-logging-1.2`, `commons-codec-1.11`, `httpclient5-5.3.1`, `httpcore5-5.2.4`, `httpcore5-h2-5.2.4`, `slf4j-api-1.7.36`, `tomcat-embed-core-10.1.31`, `jakarta.annotation-api-2.1.1`
 - **Python**: `python -m venv test/lib-python` 으로 가상 환경을 만들고 그 안에 `pip install flask requests fastapi uvicorn httpx aiohttp`
+
+- **캐시 · 메시지 큐**: Redis · RabbitMQ · MongoDB · Kafka 를 띄우고(주소는 `WATCHING_TEST_REDIS` · `_RABBIT` · `_MONGO` · `_KAFKA`), 라이브러리의 자리를 `WATCHING_TEST_MQ_LIBS`(node_modules 폴더) · `WATCHING_TEST_PY`(파이썬 실행 파일) · `WATCHING_TEST_LIBS`(jar 폴더)로 알려 줍니다. 자세한 것은 각 테스트 파일의 맨 위에 있습니다
 
 ## 애플리케이션 붙이기 (Java · Node.js · Python)
 
@@ -112,6 +118,49 @@ OkHttp · Apache HttpClient · Tomcat · Flask · FastAPI 로 확인하는 테�
 
 한계: Python 3.11 이하와 JDK 24 이상에서는 함수 흐름이 나오지 않습니다. Node.js 의 ESM(`import`) 앱은 22.15 이상이 필요합니다. Java 에서 다른 스레드로 넘긴 일(@Async, CompletableFuture)은 그 요청에 이어지지 않습니다. JDK 에 들어 있는 간이 서버(`com.sun.net.httpserver`)에서 답을 다른 스레드로 미루는 요청은 처음 스레드가 돌아온 때까지만 잽니다 (Tomcat · Jetty · Undertow 같은 서블릿 서버는 답이 나갈 때까지 잽니다).
 
+### 요청 정보: 어떤 요청이 어떻게 왔나
+
+요청 상세의 맨 위에서 실제 주소와 넘어온 값, 응답 코드, 헤더, 누가 불렀는지를 봅니다. 여러 서비스를 거친 요청은 서비스끼리 부른 모습을 그림으로 이어 보여 줍니다. 설정하지 않아도 나옵니다.
+
+비밀번호 · 토큰 · 쿠키 · 이메일 · 전화번호 · 카드번호는 **애플리케이션 안에서 `***` 로 가린 뒤에** 보냅니다. 그래도 주소에 남기면 안 되는 값이 있으면 아래 설정으로 더 가리거나 끕니다.
+
+| 환경 변수 | 뜻 |
+|---|---|
+| `WATCHING_HTTP_DETAIL=0` | 요청 정보를 남기지 않습니다 |
+| `WATCHING_HTTP_BODY=1` | 보낸 본문(폼 · JSON)의 값도 가려서 남깁니다. 개인정보가 들어 있기 쉬워 기본은 끔입니다. Java 는 폼으로 보낸 값만 남깁니다 |
+| `WATCHING_HTTP_MASK=nickname,memo` | 더 가릴 값의 이름 |
+
+### 요청 하나를 보는 화면
+
+요청 목록에서 줄을 누르면 열립니다. 탭으로 나눠 봅니다.
+
+| 탭 | 내용 |
+|---|---|
+| 한눈에 | 어디서 시간을 썼나, 가장 오래 걸린 곳, 실패한 까닭 |
+| 레코드 요약 | 이 요청에 대해 가진 값을 모두 (트랜잭션 · 스텝 · 자원 · 클라이언트 · 에이전트) |
+| 테이블 뷰 | 실행된 순서대로 한 줄씩: 시작 · 갭 · 경과 · CPU, SQL 전체와 넣은 값 |
+| 트리 뷰 | 부른 관계대로: API → 함수 → SQL → 외부 호출 → 그 서비스의 함수 |
+| 멀티 트랜잭션 | 거친 서비스를 차트 · 테이블 · 트리로. 메시지 큐로 보낸 일도 받은 쪽까지 이어짐 |
+| 액티브 스택 | 처리하는 동안 멈춰 있던 코드 자리 |
+| 메소드 · SQL · HTTP Call 요약 | 같은 것끼리 합친 횟수와 시간 |
+| 트랜잭션 로그 | 이 요청이 남긴 로그 |
+
+### SQL · 스택 · 캐시와 메시지 큐 · 진단
+
+Java · Node.js · Python 이 같은 이름을 씁니다.
+
+| 환경 변수 | 뜻 |
+|---|---|
+| `WATCHING_SQL_PARAMS=1` | SQL 의 `?` 자리에 넣은 값을 남깁니다. 개인정보가 들어 있기 쉬워 기본은 끔입니다 |
+| `WATCHING_SQL_RAW=1` | 값을 `?` 로 가리지 않은 SQL 원문을 남깁니다. 기본은 끔입니다 |
+| `WATCHING_STACK_MS=1000` | 이 시간(ms)을 넘긴 요청이 지금 멈춰 있는 코드 자리(액티브 스택)를 뜹니다. `0` 이면 끔 |
+| `WATCHING_MQ=0` | Redis · MongoDB · RabbitMQ · Kafka · Celery 를 기록하지 않습니다 |
+| `WATCHING_PROFILE=0` | 상시 프로파일링을 끕니다. 켜 두어도 앱이 거의 쉬고 있으면 뜨지 않습니다 (Node.js) |
+| `WATCHING_DIAG=0` | 화면에서 스레드 덤프 · 설정 보기 같은 진단을 실행하지 못하게 합니다 |
+
+- 캐시와 메시지 큐는 **명령과 키의 모양만** 남깁니다(`user:1042` → `user:?`). 값 · 문서 · 메시지 내용은 남기지 않습니다.
+- 메시지를 받는 쪽이 이어지는 방식: RabbitMQ 의 콜백, Spring 의 `@RabbitListener` · `@KafkaListener`, kafkajs, kafka-python 의 for 문, Celery. 직접 `poll` 을 되풀이하는 컨슈머는 메시지 하나의 처리가 어디까지인지 알 수 없어 이어지지 않습니다.
+
 ### 몰림 막기: 한꺼번에 처리할 수 정하기
 
 애플리케이션의 "몰림 막기" 메뉴에서 켭니다. 정한 수는 **프로세스 하나마다** 따로 셉니다. 프로세스가 3개이고 10건으로 정하면 모두 합쳐 30건까지 들어갑니다.
@@ -121,6 +170,17 @@ gunicorn 의 기본 방식(sync)은 프로세스 하나가 한 번에 한 건만
 ## DB · 네트워크 장비
 
 화면의 명령 한 줄이 서비스로 설치하므로 재부팅해도 저절로 다시 켜집니다 (`install.sh --db` · `--snmp`, 윈도우는 `install.ps1 -Db` · `-Snmp`). 같은 PC 에서 다른 DB 나 장비로 한 번 더 실행하면 목록에 더해지고, `--remove <이름>` 으로 하나만 뺍니다.
+
+## 보관 기간과 되살리기
+
+"관리 → 수집 서버"에서 무엇을 얼마나 둘지 고릅니다. 요청 한 건 한 건은 기본 6시간(최대 7일), 1초 단위 지표는 7일, 5분 평균은 400일, 로그는 3일입니다.
+
+백업으로 되살릴 때는 수집 서버를 끄고 실행합니다. 지금 파일은 이름을 바꿔 남겨 두므로 되돌아갈 수 있습니다.
+
+```
+node collector/restore.js          # 있는 백업 보기
+node collector/restore.js latest   # 가장 최근 백업으로
+```
 
 ## 수집 서버 두 대로 운영하기 (이중화)
 
@@ -157,6 +217,9 @@ gunicorn 의 기본 방식(sync)은 프로세스 하나가 한 번에 한 건만
 | `http-agent.js`, `http-read.js`, `http-admin.js` | 에이전트용 주소, 조회 API, 설정을 바꾸는 API |
 | `upkeep.js`, `backup-worker.js` | 수집 서버 자신을 돌보는 일: 상태 확인 주소(`/health`), 살아 있다는 신호, 백업, 인증서 만료 확인 |
 | `ha.js`, `standby.js`, `join.js`, `ha-log.js`, `ha-net.js` | 이중화: 주 서버 쪽 / 예비 서버로 돌 때 / 연결 명령 / 저장 내용 따라 적기 / 두 서버 사이의 암호화 통신 |
-| `stats.js`, `control.js` | 외부 호출 · 부른 쪽 · 접속 IP 통계 / 몰리는 요청 막기 |
+| `procs.js`, `agents.js` | 프로세스 하나하나의 정보 / 붙어 있는 에이전트와 버전 |
+| `incidents.js`, `url-probe.js`, `logfields.js` | 알림을 "언제 나서 언제 풀렸나"로 묶기 / URL 한 번 확인하기 / 로그에서 항목 뽑기 |
+| `restore.js` | 백업 파일로 되살리는 명령 |
+| `stats.js`, `control.js` | 외부 호출 · 함수 · 부른 쪽 · 접속 IP 통계 / 몰리는 요청 막기 |
 | `clean.js` | 밖에서 온 값을 다듬는 함수 |
 | `storage.js`, `auth.js`, `rum.js`, `dbmon.js` … | 저장, 로그인, 브라우저, DB 등 기능별 모듈 |

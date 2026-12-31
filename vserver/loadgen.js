@@ -1,20 +1,7 @@
-// 가상 서버 안에서 사용자와 결제사를 흉내 낸다. (모니터링 대상이 아니라 볼거리를 만드는 도구)
-//  - 가짜 결제사: 8081 포트. 60~250ms 뒤 승인, 2%는 장애(500)
-//  - 가짜 사용자: 쇼핑몰 API(8080)에 초당 6~10건 요청
-const http = require('node:http');
-
+// 가상 서버 안에서 사용자를 흉내 낸다. (모니터링 대상이 아니라 볼거리를 만드는 도구)
+// 쇼핑몰 API(8080)에 초당 6~10건 요청한다. 결제 서비스는 pay-api.js 가 따로 돈다.
 const rand = (a, b) => a + Math.random() * (b - a);
 const pick = (list) => list[Math.floor(Math.random() * list.length)];
-
-http
-  .createServer((req, res) => {
-    req.resume();
-    setTimeout(() => {
-      res.writeHead(Math.random() < 0.02 ? 500 : 200, { 'content-type': 'application/json' });
-      res.end('{"approved":true}');
-    }, rand(60, 250));
-  })
-  .listen(8081);
 
 const API = 'http://127.0.0.1:8080';
 // 웹 서버의 접속 로그처럼 파일에도 한 줄씩 남긴다 (서버 에이전트가 이 파일을 읽어 수집 서버로 보낸다)

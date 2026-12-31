@@ -25,11 +25,16 @@ public final class Hooks {
   private Hooks() { }
 
   // 계측 종류 (WatchingWeaver 가 끼워 넣는 코드의 첫 번째 인자)
-  public static final int SQL = 1, SERVLET = 2, EXCHANGE = 3, URLCONN = 4, HTTPCLIENT = 5, POOL = 6, HTTPASYNC = 7, OKHTTP = 8, OKENQ = 9, OKCHAIN = 10, APACHE4 = 11, APACHE5 = 12, URLOPEN = 13;
+  public static final int SQL = 1, SERVLET = 2, EXCHANGE = 3, URLCONN = 4, HTTPCLIENT = 5, POOL = 6, HTTPASYNC = 7, OKHTTP = 8, OKENQ = 9, OKCHAIN = 10, APACHE4 = 11, APACHE5 = 12, URLOPEN = 13, DBCONN = 14;
+  // 메시지 · 캐시 · 문서 DB (Mq). 30 부터는 인자를 모두 넘겨받는다 (enterAll)
+  public static final int JEDIS = 15, JPIPE = 16, JEXEC = 17, LETTUCE = 18, LETMANY = 19, LETFLUSH = 20, PIPEOPEN = 21, PIPECLOSE = 22, MONGOOP = 23, MONGO = 24, RABBITLISTEN = 25, KAFKAGOT = 26, JCALL = 27, JSEND = 28,
+    RABBITPUB = 30, RABBITSUB = 31, RABBITGOT = 32, KAFKASEND = 33, LETAUTO = 34;
 
   public static volatile boolean on = false; // 에이전트가 준비를 마치면 켠다
   public static volatile boolean rumLink = true; // WATCHING_RUM_LINK=0: 응답에 브라우저 화면과 잇는 번호를 적지 않는다
   public static volatile boolean clientIp = true; // WATCHING_CLIENT_IP=0: 접속한 쪽의 주소를 보내지 않는다
+  public static volatile boolean sqlParams = false; // WATCHING_SQL_PARAMS=1: SQL 의 ? 자리에 넣은 값도 기록
+  public static volatile long stackMs = 1000; // WATCHING_STACK_MS: 이보다 오래 걸리는 요청은 어디에 있는지 스택을 떠 둔다 (0 이면 끈다)
   public static volatile boolean sqlRaw = false; // WATCHING_SQL_RAW=1: SQL 원문도 함께 기록
 
   static final int MAX_STEPS = 500; // 요청 하나에 남기는 구간 수 (수집 서버도 500개까지만 받는다)
@@ -45,6 +50,8 @@ public final class Hooks {
   static final class State {
     Tx tx; // 이 스레드가 처리 중인 요청
     int sqlDepth, apiDepth; // 드라이버가 안에서 자기 메서드를 다시 부를 때 두 번 세지 않으려고
+    long rs0; // 조회 결과의 다음 줄을 읽기 시작한 시각 (0: 읽는 중이 아니다)
+    int connDepth; // 풀이 안에서 드라이버의 연결을 부를 때 두 번 세지 않으려고
     boolean busy; // 훅 안에서 부른 코드가 다시 훅으로 들어오는 것을 막는다
   }
 
@@ -58,8 +65,9 @@ public final class Hooks {
     final ArrayList<Step> steps = new ArrayList<Step>(8);
     volatile Step current;
     Object resp; // 끝날 때 상태 코드를 읽을 객체
+    ReqInfo http; // 주소 · 헤더 · 응답 코드
     Object req; // 서블릿 요청 객체 (비동기로 넘어갔는지 볼 때 쓴다)
-    boolean over; // 기록을 마쳤다 (비동기 요청은 끝나는 길이 여럿이라 한 번만 적는다)
+    volatile boolean over; // 기록을 마쳤다 (비동기 요청은 끝나는 길이 여럿이라 한 번만 적는다)
     Throwable late; // 비동기 처리 중에 컨테이너가 알려 준 예외
     boolean timedOut;
     volatile long first = -1; // 비동기로 넘어간 요청: 처음 스레드가 돌아가기까지 걸린 시간 (ns)
@@ -68,17 +76,28 @@ public final class Hooks {
     int md, mcalls;
     Step[] ms; // 깊이별로 지금 재고 있는 함수 (기록하지 않는 함수면 null)
     Step mcur, mlast; // 가장 안쪽의 기록 중인 함수 · 맨 바깥에서 마지막으로 부른 함수
+    // 이 요청이 쓴 자원
+    volatile Thread th; String thName; // 지금 처리하는 스레드
+    long cpu, mem, cpu0 = -1, mem0 = -1; // 스레드의 CPU 시간(ns) · 할당한 메모리(바이트). cpu0 · mem0: 이 스레드가 맡기 시작했을 때의 값
+    long dbcNs, fetchNs, fetchN; int dbcN, apiCount; // DB 연결을 받기까지 · 조회 결과를 읽는 데 걸린 시간과 줄 수
+    Object[] rs = new Object[8]; int rsN; // 조회 결과 객체 → 그 SQL 구간 (짝수 자리: 결과, 홀수 자리: 구간)
+    Step lastSql;
+    ArrayList<Pending> open; volatile Step wait; Mq.Lettuce lettuce; // Redis(Lettuce): 응답을 기다리는 명령들 · 마지막으로 보낸 것 · 묶음 상태
+    ArrayList<String> stacks; int stackAt; // 오래 걸리는 동안 떠 둔 스택 (JSON)
     Throwable lastErr; // 마지막으로 적은 예외. 바깥 함수를 지나가며 같은 예외를 여러 번 적지 않게 한다
     int errs;
   }
 
   static final class Step {
     String t, name, target, err, stack, raw;
-    long off, el, t0, rows = -1;
+    double el; // ms (소수 둘째 자리까지)
+    long off, t0, rows = -1;
     int status;
     int i = -1, p = -1; // 이 구간의 번호 · 이 구간을 부른 함수의 번호 (-1: 요청에서 바로)
     int mid = -1, n, kids; // 함수: 함수 번호 · 이어서 부른 횟수 · 이 함수가 부른 것의 수
     long ns; // 함수: 걸린 시간의 합
+    long fe, cu = -1, mu = -1; // 조회 결과를 읽은 시간 · 이 구간이 시작될 때까지 이 요청이 쓴 CPU(ns) · 메모리(바이트)
+    Object[] params; // ? 자리에 넣은 값
     Step up, last; // 함수: 부른 함수 · 마지막으로 부른 것
     boolean open; // HttpURLConnection: 연결만 하고(본문을 보내는 중) 아직 응답을 받지 않았다
     String tp; // 상대 서비스에 실어 보낼 추적 번호 (traceparent)
@@ -86,6 +105,8 @@ public final class Hooks {
     Pending pending; // via 3: 다른 스레드에서 응답이 올 때 마무리할 것
     Step outer;
     Object self;
+    String kind; // redis · mongodb · rabbitmq · kafka (HTTP 호출은 null)
+    boolean named, many; // 이름이 정해졌다(아니면 안에서 실제로 보내는 명령에서 얻는다) · 여러 명령의 묶음
   }
 
   static final ThreadLocal<State> TL = new ThreadLocal<State>() {
@@ -98,7 +119,7 @@ public final class Hooks {
 
   // 메서드에 들어갈 때. 돌려준 값은 나올 때 exit 에 그대로 넘어온다 (null 이면 기록하지 않는 호출)
   public static Object enter(int kind, Object self, Object a0, Object a1) {
-    if (kind == POOL) return poolsOn && self != null ? new PoolCtx(self) : null; // 풀에서 연결을 받는 시간은 요청 추적을 꺼도 잰다
+    if (kind == POOL || kind == DBCONN) return connEnter(kind, self); // 풀에서 연결을 받는 시간은 요청 추적을 꺼도 잰다
     if (!on) return null;
     try {
       State s = TL.get();
@@ -117,11 +138,24 @@ public final class Hooks {
           case OKENQ: { Object c = okEnter(s, self); if (c instanceof Step) { Step st = (Step) c; st.via = 3; st.pending = new Pending(st, s.tx); ASYNC.put(self, st.pending); } return c; }
           case OKCHAIN: { Object p = ASYNC.get(self); return p instanceof Pending && !((Pending) p).done ? p : null; } // enqueue 로 보낸 호출만 (execute 는 따로 잰다)
           case APACHE4: case APACHE5: return apacheEnter(s, kind, a0, a1);
-          default: return null;
+          default: return kind >= JEDIS ? Mq.enter(s, kind, self, a0, a1) : null;
         }
       } finally {
         s.busy = false;
       }
+    } catch (Throwable e) {
+      return null;
+    }
+  }
+
+  // 인자를 모두 넘겨받는 종류. a 의 내용을 바꾸면 원래 메서드가 바뀐 인자를 받는다 (추적 번호 싣기)
+  public static Object enterAll(int kind, Object self, Object[] a) {
+    if (!on) return null;
+    try {
+      State s = TL.get();
+      if (s.busy) return null;
+      s.busy = true;
+      try { return Mq.enterAll(s, kind, self, a); } finally { s.busy = false; }
     } catch (Throwable e) {
       return null;
     }
@@ -147,6 +181,7 @@ public final class Hooks {
       s.sqlDepth = 0;
       s.apiDepth = 0;
       s.tx = tx;
+      takeUp(tx);
       return tx;
     }
     if (kind.equals("ERROR")) { // 필터에서 거절되어 처리 함수까지 가지 못한 요청: 에러 화면의 주소가 아니라 처음 부른 주소로 적는다
@@ -178,6 +213,7 @@ public final class Hooks {
     }
     Tx tx = (Tx) txEnter(s, kind, info, resp);
     tx.req = req;
+    tx.http = ReqInfo.begin(kind, req, resp, info[0], info[1]);
     if (g instanceof Gate.Pass) tx.pass = (Gate.Pass) g;
     return tx;
   }
@@ -190,9 +226,14 @@ public final class Hooks {
     if (ctx == null) return;
     if (ctx instanceof PoolCtx) { poolExit((PoolCtx) ctx, t); return; }
     if (ctx instanceof Pending) { pendingDone((Pending) ctx, result, t); return; }
+    if (ctx instanceof Mq.Tag) { Mq.subscribed((Mq.Tag) ctx, result); return; }
     try {
       State s = TL.get();
-      if (ctx == NESTED_SQL) { if (s.sqlDepth > 0) s.sqlDepth--; return; }
+      if (ctx == NESTED_SQL) {
+        if (s.sqlDepth > 0) s.sqlDepth--;
+        if (result != null && s.tx != null && s.tx.current != null) keepRs(s.tx, result, s.tx.current); // 풀이 감싼 안쪽 결과도 같은 SQL 의 것이다
+        return;
+      }
       if (ctx == NESTED_API) { if (s.apiDepth > 0) s.apiDepth--; return; }
       boolean was = s.busy;
       s.busy = true;
@@ -211,13 +252,35 @@ public final class Hooks {
   // DB 커넥션 풀 (HikariCP · Tomcat JDBC · DBCP2): 연결을 받기까지 걸린 시간을 재고, 풀 상태는 풀 객체에 직접 물어본다 (JMX 설정이 필요 없다)
   // =====================================================================
   public static volatile boolean poolsOn = true;
-  static final class PoolCtx { final Object ds; final long t0 = System.nanoTime(); PoolCtx(Object ds) { this.ds = ds; } }
+  static final class PoolCtx { final Object ds; final boolean outer; final long t0 = System.nanoTime(); PoolCtx(Object ds, boolean outer) { this.ds = ds; this.outer = outer; } }
   static final class PoolStat { long n, fail; double sum, max; }
   static final java.util.Map<Object, PoolStat> POOLS = new java.util.WeakHashMap<Object, PoolStat>(); // 풀 객체가 버려지면 함께 사라진다
 
+  static Object connEnter(int kind, Object self) {
+    if (self == null || (kind == POOL ? !poolsOn : !on)) return null;
+    State s = TL.get();
+    if (kind == DBCONN && (s.connDepth > 0 || s.tx == null)) return null; // 풀이 부른 것이거나, 요청 밖(풀이 미리 만드는 연결)이다
+    return new PoolCtx(kind == POOL ? self : null, s.connDepth++ == 0);
+  }
+
   static void poolExit(PoolCtx c, Throwable t) {
     try {
-      double ms = (System.nanoTime() - c.t0) / 1e6;
+      long took = System.nanoTime() - c.t0;
+      State s = TL.get();
+      if (c.outer) s.connDepth = 0; else if (s.connDepth > 0) s.connDepth--;
+      Tx tx = s.tx;
+      if (tx != null && c.outer && !s.busy) {
+        tx.dbcNs += took; tx.dbcN++;
+        if (took >= 1000000L || t != null) { // 기다림이 눈에 띄면 구간으로도 남긴다
+          Step st = new Step();
+          st.t = "conn"; st.name = c.ds == null ? "DB 접속" : "DB 연결 받기"; st.target = c.ds == null ? null : poolName(c.ds);
+          st.off = Math.max(0, Math.round((c.t0 - tx.t0) / 1e6)); st.el = ms2(took);
+          if (t != null) { st.err = message(t); st.stack = stack(t); tx.lastErr = t; }
+          place(tx, st);
+        }
+      }
+      if (c.ds == null) return;
+      double ms = took / 1e6;
       synchronized (POOLS) {
         PoolStat st = POOLS.get(c.ds);
         if (st == null) { if (POOLS.size() >= 50) return; POOLS.put(c.ds, st = new PoolStat()); }
@@ -226,6 +289,7 @@ public final class Hooks {
     } catch (Throwable e) { }
   }
 
+  static String poolName(Object ds) { Object n = call(ds, "getPoolName"); return n instanceof String && !((String) n).isEmpty() ? cut((String) n, 100) : ds.getClass().getSimpleName(); }
   static Object call(Object o, String m) { try { return o == null ? null : o.getClass().getMethod(m).invoke(o); } catch (Throwable e) { return null; } }
   static int num(Object o, String m) { Object v = call(o, m); return v instanceof Number ? ((Number) v).intValue() : -1; }
   static boolean isA(Class<?> c, String name) { for (; c != null; c = c.getSuperclass()) if (c.getName().equals(name)) return true; return false; }
@@ -297,33 +361,78 @@ public final class Hooks {
     tx.id = hex(ThreadLocalRandom.current().nextLong() & 0xffffffffffffL, 12);
     tx.service = (info[0] == null ? "?" : info[0]) + " " + route(info[1]);
     tx.resp = resp;
-    String tp = info[2];
-    // 호출한 쪽 서비스가 실어 보낸 추적 번호(W3C traceparent): 00-<32자리>-<16자리>-..
-    if (tp != null) {
-      tp = tp.trim().toLowerCase();
-      if (tp.length() >= 53 && tp.startsWith("00-") && tp.charAt(35) == '-' && tp.charAt(52) == '-' && isHex(tp, 3, 35) && isHex(tp, 36, 52)) {
-        tx.trace = tp.substring(3, 35);
-        tx.parent = tp.substring(36, 52);
-      }
-    }
+    follow(tx, info[2]);
     if (info[3] != null && !info[3].isEmpty()) tx.rum = cut(info[3], 32);
     else if (rumLink && info.length > 8 && fromScript(info)) link(kind, resp, tx.id);
     if (clientIp) { tx.ip = info[4]; String f = info[5]; tx.fwd = f != null && f.length() > 300 ? f.substring(f.length() - 300) : f; }
+    return open(s, tx);
+  }
+
+  // 부른 쪽 서비스가 실어 보낸 추적 번호(W3C traceparent): 00-<32자리>-<16자리>-..
+  static void follow(Tx tx, String tp) {
+    if (tp == null) return;
+    tp = tp.trim().toLowerCase();
+    if (tp.length() >= 53 && tp.startsWith("00-") && tp.charAt(35) == '-' && tp.charAt(52) == '-' && isHex(tp, 3, 35) && isHex(tp, 36, 52)) {
+      tx.trace = tp.substring(3, 35);
+      tx.parent = tp.substring(36, 52);
+    }
+  }
+
+  // 이 스레드가 이 요청을 처리하기 시작한다
+  static Tx open(State s, Tx tx) {
+    if (tx.id == null) tx.id = hex(ThreadLocalRandom.current().nextLong() & 0xffffffffffffL, 12);
     tx.start = System.currentTimeMillis();
     tx.t0 = System.nanoTime();
     s.sqlDepth = 0;
     s.apiDepth = 0;
     s.tx = tx;
+    takeUp(tx);
     ACTIVE.put(tx, Boolean.TRUE);
     return tx;
   }
 
   static void txExit(State s, Tx tx, Throwable t) {
     if (s.tx == tx) s.tx = null;
+    leave(tx);
     s.sqlDepth = 0;
     s.apiDepth = 0;
     if (tx.kind == SERVLET && t == null && goesOn(tx)) return; // 비동기로 넘어갔다: 다 끝나면 적는다
-    finish(tx, t);
+    finish(tx, tx.kind > JEDIS ? Mq.cause(t) : t);
+  }
+
+  // 이 스레드가 요청을 맡았다 · 내려놓는다: 그 사이에 스레드가 쓴 CPU 시간과 할당한 메모리를 요청의 것으로 센다
+  static void takeUp(Tx tx) {
+    Thread th = Thread.currentThread();
+    tx.thName = th.getName();
+    tx.cpu0 = Res.cpu(); tx.mem0 = Res.mem();
+    tx.th = th;
+  }
+  static void leave(Tx tx) {
+    tx.th = null;
+    if (tx.cpu0 >= 0) { tx.cpu += Math.max(0, Res.cpu() - tx.cpu0); tx.cpu0 = -2; }
+    if (tx.mem0 >= 0) { tx.mem += Math.max(0, Res.mem() - tx.mem0); tx.mem0 = -2; }
+  }
+  // 스레드가 지금까지 쓴 CPU 시간(ns) · 할당한 메모리(바이트). 알 수 없으면 -1 (가상 스레드 · 지원하지 않는 JVM)
+  static final class Res {
+    static final java.lang.management.ThreadMXBean MX;
+    static final Object ALLOC; // com.sun.management.ThreadMXBean (없는 JVM 도 있다)
+    static {
+      java.lang.management.ThreadMXBean m = null; Object a = null;
+      try { m = java.lang.management.ManagementFactory.getThreadMXBean(); if (!m.isCurrentThreadCpuTimeSupported()) m = null; else if (!m.isThreadCpuTimeEnabled()) m.setThreadCpuTimeEnabled(true); } catch (Throwable e) { m = null; }
+      try { a = Alloc.of(); } catch (Throwable e) { }
+      MX = m; ALLOC = a;
+    }
+    static long cpu() { try { return MX == null ? -1 : MX.getCurrentThreadCpuTime(); } catch (Throwable e) { return -1; } }
+    static long mem() { try { return ALLOC == null ? -1 : Alloc.now(ALLOC); } catch (Throwable e) { return -1; } }
+  }
+  static final class Alloc {
+    static Object of() {
+      java.lang.management.ThreadMXBean m = java.lang.management.ManagementFactory.getThreadMXBean();
+      if (!(m instanceof com.sun.management.ThreadMXBean)) return null;
+      com.sun.management.ThreadMXBean x = (com.sun.management.ThreadMXBean) m;
+      return x.isThreadAllocatedMemorySupported() && x.isThreadAllocatedMemoryEnabled() ? x : null;
+    }
+    static long now(Object x) { return ((com.sun.management.ThreadMXBean) x).getThreadAllocatedBytes(Thread.currentThread().getId()); }
   }
 
   // 비동기로 넘어간 요청인가. 그러면 끝났을 때 알려 달라고 걸어 둔다
@@ -380,6 +489,8 @@ public final class Hooks {
     synchronized (tx) { if (tx.over) return; tx.over = true; }
     long ns = tx.first >= 0 && streaming(tx.resp) ? tx.first : System.nanoTime() - tx.t0;
     ACTIVE.remove(tx);
+    Mq.settle(tx);
+    tx.wait = null; tx.lettuce = null;
     if (tx.pass != null) { tx.pass.leave(); tx.pass = null; }
     tx.apiNs += tx.apiAsync.get();
     tx.elapsed = Math.round(ns / 1e6);
@@ -390,8 +501,10 @@ public final class Hooks {
       if (tx.kind == SERVLET) status = servletStatus(tx.resp);
       else if (tx.kind == EXCHANGE) status = exchangeStatus(tx.resp);
     } catch (Throwable e) { }
+    if (tx.http != null) tx.http.end(tx.kind, tx.req, tx.resp, status);
     tx.resp = null;
     tx.req = null;
+    tx.rs = null; tx.rsN = 0; tx.lastSql = null;
     if (t != null) {
       tx.error = message(t);
     } else if (status >= 500) {
@@ -427,6 +540,8 @@ public final class Hooks {
 
   // 구간을 순서대로 넣고, 어느 함수가 불렀는지 적는다
   static void place(Tx tx, Step st) {
+    if (tx.cpu0 >= 0) st.cu = tx.cpu + Math.max(0, Res.cpu() - tx.cpu0);
+    if (tx.mem0 >= 0) st.mu = tx.mem + Math.max(0, Res.mem() - tx.mem0);
     Step up = tx.mcur;
     if (up != null) { st.p = up.i; up.kids++; up.last = st; } else tx.mlast = st;
     if (tx.steps.size() < MAX_STEPS) { st.i = tx.steps.size(); tx.steps.add(st); } else tx.more++;
@@ -510,13 +625,14 @@ public final class Hooks {
   }
 
   static void stepExit(State s, Step st, Object result, Throwable t, long n) {
+    if (st.kind != null) { Mq.close(s, st, result, t); return; }
     long ns = System.nanoTime() - st.t0;
     boolean sql = "sql".equals(st.t);
     if (sql) s.sqlDepth = 0; else s.apiDepth = 0;
-    st.el = Math.round(ns / 1e6);
+    st.el = ms2(ns);
     Tx tx = s.tx;
     if (tx != null) {
-      if (sql) { tx.sqlNs += ns; tx.sqlCount++; } else tx.apiNs += ns - st.ns; // ns: 연결할 때 이미 더한 시간
+      if (sql) { tx.sqlNs += ns; tx.sqlCount++; tx.lastSql = st; } else { tx.apiNs += ns - st.ns; if (st.ns == 0) tx.apiCount++; } // ns: 연결할 때 이미 더한 시간
       tx.current = st.outer;
     }
     st.outer = null;
@@ -550,6 +666,7 @@ public final class Hooks {
       if (n >= 0) st.rows = n; // executeUpdate 가 돌려준 행 수
       else if (result instanceof int[]) { long sum = 0; for (int v : (int[]) result) if (v > 0) sum += v; st.rows = sum; } // executeBatch
       else if (result instanceof long[]) { long sum = 0; for (long v : (long[]) result) if (v > 0) sum += v; st.rows = sum; }
+      else if (result != null) { st.rows = 0; if (tx != null) keepRs(tx, result, st); } // executeQuery: 애플리케이션이 읽어 가는 줄을 센다
       return;
     }
     int code = 0;
@@ -569,6 +686,44 @@ public final class Hooks {
   // =====================================================================
 
   static final WeakMap PREPARED = new WeakMap(); // 문장 객체 → SQL
+  static final WeakMap PARAMS = new WeakMap(); // 문장 객체 → ? 자리에 넣은 값
+
+  // PreparedStatement.setXxx(번호, 값) 을 부를 때 (WATCHING_SQL_PARAMS=1 일 때만 심는다)
+  static final int MAX_PARAMS = 50;
+  public static void param(Object stmt, int i, Object v) {
+    if (!on || !sqlParams || stmt == null || i < 1 || i > MAX_PARAMS) return;
+    try {
+      Object[] a = (Object[]) PARAMS.get(stmt);
+      if (a == null || a.length < i) { a = a == null ? new Object[Math.max(i, 4)] : java.util.Arrays.copyOf(a, Math.min(MAX_PARAMS, i * 2)); PARAMS.put(stmt, a); }
+      a[i - 1] = v == null ? NULL : v instanceof Number || v instanceof Boolean ? v : v instanceof byte[] ? "(이진 자료 " + ((byte[]) v).length + "바이트)" : v instanceof java.io.InputStream || v instanceof java.io.Reader ? "(긴 자료)" : cut(String.valueOf(v), 200);
+    } catch (Throwable e) { }
+  }
+  static final Object NULL = new Object();
+
+  // 조회 결과(ResultSet)의 next(): 몇 줄을 읽었고 읽는 데 얼마나 걸렸는가
+  static void keepRs(Tx tx, Object rs, Step st) {
+    if (tx.rs == null || !"sql".equals(st.t)) return;
+    int at = (tx.rsN++ % 4) * 2; // 한꺼번에 여는 결과는 몇 개 안 된다: 최근 4개만 기억한다
+    tx.rs[at] = rs; tx.rs[at + 1] = st;
+  }
+  public static void rowStart() { if (on) { State s = TL.get(); if (s.tx != null) s.rs0 = System.nanoTime(); } }
+  public static void row(boolean got, Object rs) {
+    if (!on) return;
+    State s = TL.get();
+    if (s.rs0 == 0) return; // 감싼 결과: 안쪽에서 이미 셌다
+    long ns = System.nanoTime() - s.rs0;
+    s.rs0 = 0;
+    Tx tx = s.tx;
+    if (tx == null || s.busy || tx.rs == null) return;
+    Step st = tx.lastSql;
+    for (int i = 0; i < 8; i += 2) if (tx.rs[i] == rs) { st = (Step) tx.rs[i + 1]; break; }
+    tx.fetchNs += ns;
+    if (got) tx.fetchN++;
+    if (st == null) return;
+    st.fe += ns;
+    if (st.rows < 0) st.rows = 0;
+    if (got) st.rows++;
+  }
   static final WeakMap TARGETS = new WeakMap(); // 커넥션 객체 → Db
   static final class Db { final String name; final Sql how; Db(String name, Sql how) { this.name = name; this.how = how; } } // 접속한 DB: 이름과 문법
   static final Db UNKNOWN_DB = new Db("db", Sql.PG);
@@ -582,6 +737,7 @@ public final class Hooks {
     Db db = target(self);
     Step st = begin(s, tx, "sql", sql == null ? "(SQL 문장을 알 수 없음)" : Sql.shape(sql, db.how), db.name);
     if (sqlRaw && sql != null) st.raw = cut(sql, 8000);
+    if (sqlParams && !(a0 instanceof String)) { Object[] p = (Object[]) PARAMS.get(self); if (p != null) st.params = p.clone(); }
     s.sqlDepth = 1;
     return st;
   }
@@ -770,12 +926,14 @@ public final class Hooks {
     if (q >= 0) path = path.substring(0, q);
     int n = path.length();
     StringBuilder o = new StringBuilder(n);
-    int from = 0;
+    int from = 0, prev = 0;
     while (from <= n) {
       int to = path.indexOf('/', from);
       if (to < 0) to = n;
       if (from > 0) o.append('/');
-      if (idLike(path, from, to)) o.append(":id"); else o.append(path, from, to);
+      // 뒤쪽 조건: 비밀을 뜻하는 칸 뒤의 번호. 기능 이름에 남으면 안 되고, 요청마다 달라 기능이 끝없이 늘어난다
+      if (idLike(path, from, to) || from > 0 && to - from >= 8 && ReqInfo.after(path.substring(prev, from - 1), path.substring(from, to))) o.append(":id"); else o.append(path, from, to);
+      prev = from;
       from = to + 1;
     }
     return cut(o.toString(), 300);
@@ -945,7 +1103,7 @@ public final class Hooks {
       @Override public void accept(Object resp, Throwable ex) {
         try {
           long ns = System.nanoTime() - st.t0;
-          st.el = Math.round(ns / 1e6);
+          st.el = ms2(ns);
           if (tx != null && ns > counted) tx.apiAsync.addAndGet(ns - counted);
           if (ex != null) {
             Throwable c = ex instanceof java.util.concurrent.CompletionException && ex.getCause() != null ? ex.getCause() : ex;
@@ -985,7 +1143,8 @@ public final class Hooks {
   static final WeakMap ASYNC = new WeakMap();
   static final class Pending {
     final Step st; final Tx tx;
-    long counted = -1, ns, el; boolean done;
+    long counted = -1, ns; double el; boolean done;
+    Object[] fut; // Redis(Lettuce): 보낸 명령들
     Pending(Step st, Tx tx) { this.st = st; this.tx = tx; }
   }
   static void pendingDone(Pending p, Object resp, Throwable t) {
@@ -995,7 +1154,7 @@ public final class Hooks {
         if (p.done) return;
         p.done = true;
         p.ns = System.nanoTime() - st.t0;
-        p.el = Math.round(p.ns / 1e6);
+        p.el = ms2(p.ns);
         st.el = p.el;
         if (p.counted >= 0 && p.tx != null && p.ns > p.counted) p.tx.apiAsync.addAndGet(p.ns - p.counted); // enqueue 가 이미 돌아갔으면 남은 시간을 더한다
       }
@@ -1081,18 +1240,77 @@ public final class Hooks {
   public static long dropped() { return DROPPED.get(); }
   public static void lost(int n) { DROPPED.addAndGet(n); } // 꺼냈지만 보내지 못한 건수
 
+  // 오래 걸리는 요청이 지금 코드의 어디에 있는지 스택을 떠 둔다 (액티브 스택). 1초 · 3초 · 6초 · 10초, 그 뒤로는 10초마다 20번까지
+  static final long[] STACK_AT = { 1, 3, 6, 10 };
+  static long stackDue(int n) { return (n < STACK_AT.length ? STACK_AT[n] : (n - STACK_AT.length + 2) * 10L) * stackMs; }
+  static void stacks(long now) {
+    if (stackMs <= 0) return;
+    int left = 30; // 한 번에 뜨는 수
+    for (Tx tx : ACTIVE.keySet()) {
+      Thread th = tx.th;
+      if (th == null || tx.over || tx.stackAt >= 20 || (now - tx.t0) / 1000000L < stackDue(tx.stackAt)) continue;
+      if (left-- <= 0) return;
+      try {
+        String state = null, wait = null; StackTraceElement[] st = null;
+        java.lang.management.ThreadInfo in = Res.MX == null ? null : Res.MX.getThreadInfo(th.getId(), 80);
+        if (in != null) { st = in.getStackTrace(); state = String.valueOf(in.getThreadState()); if (in.getLockName() != null) wait = in.getLockName() + (in.getLockOwnerName() == null ? "" : " (가진 스레드: " + in.getLockOwnerName() + ")"); }
+        else { st = th.getStackTrace(); state = String.valueOf(th.getState()); }
+        long at = System.nanoTime() - tx.t0;
+        if (tx.th != th || tx.over || st == null || st.length == 0) continue; // 뜨는 사이에 요청이 끝났다
+        StringBuilder o = new StringBuilder(1024);
+        o.append("{\"off\":").append(Math.round(at / 1e6)).append(",\"st\":").append(q(state));
+        if (wait != null) o.append(",\"w\":").append(q(cut(wait, 300)));
+        o.append(",\"s\":").append(q(frames(st, 50))).append('}');
+        synchronized (tx) { if (tx.over) continue; if (tx.stacks == null) tx.stacks = new ArrayList<String>(4); tx.stacks.add(o.toString()); }
+        while (tx.stackAt < 20 && at / 1000000L >= stackDue(tx.stackAt)) tx.stackAt++;
+      } catch (Throwable e) { tx.stackAt = 20; }
+    }
+  }
+  // 스택을 글로: 에이전트가 끼운 줄은 뺀다
+  static String frames(StackTraceElement[] st, int max) {
+    StringBuilder s = new StringBuilder();
+    for (int i = 0, n = 0; i < st.length && n < max; i++) {
+      String c = st[i].getClassName(), m = st[i].getMethodName();
+      if (c.startsWith("watching.rt.")) continue;
+      if (m.endsWith("$watching")) { // 감싼 메서드: 원래 본문만 원래 이름으로 적고, 바로 밖의 껍데기는 건너뛴다
+        m = m.substring(0, m.length() - 9);
+        if (i + 1 < st.length && st[i + 1].getClassName().equals(c) && st[i + 1].getMethodName().equals(m) && st[i + 1].getLineNumber() < 0) { line(s, c, m, st[i]); n++; i++; continue; }
+      }
+      line(s, c, m, st[i]); n++;
+    }
+    return s.toString();
+  }
+  static void line(StringBuilder s, String c, String m, StackTraceElement e) {
+    if (s.length() > 0) s.append('\n');
+    s.append(c).append('.').append(m).append('(').append(e.isNativeMethod() ? "Native Method" : e.getFileName() == null ? "Unknown Source" : e.getLineNumber() < 0 ? e.getFileName() : e.getFileName() + ":" + e.getLineNumber()).append(')');
+  }
+
   // 지금 처리 중인 요청 목록 (JSON 배열의 내용)
   public static void active(StringBuilder out) {
     long now = System.nanoTime();
+    stacks(now);
     int n = 0;
     for (Tx tx : ACTIVE.keySet()) {
       if (tx.first >= 0 && streaming(tx.resp)) { finish(tx, null); continue; }
       if (n >= 500) continue;
-      Step cur = tx.current != null ? tx.current : tx.mcur;
+      Step cur = tx.current != null ? tx.current : tx.wait != null ? tx.wait : tx.mcur;
       if (n++ > 0) out.append(',');
       out.append("{\"id\":").append(q(tx.id)).append(",\"service\":").append(q(tx.service)).append(",\"elapsed\":").append(Math.max(0, Math.round((now - tx.t0) / 1e6)))
-        .append(",\"step\":").append(q(cur == null ? "" : cur.t + ": " + cut(cur.mid >= 0 ? METHODS[cur.mid].name : cur.name, 200))).append('}');
+        .append(",\"step\":").append(q(cur == null ? "" : cur.t + ": " + cut(cur.mid >= 0 ? METHODS[cur.mid].name : cur.name, 2000))).append(",\"start\":").append(tx.start);
+      if (tx.ip != null) out.append(",\"ip\":").append(q(cut(tx.ip, 64)));
+      if (tx.fwd != null) out.append(",\"fwd\":").append(q(tx.fwd));
+      if (tx.trace != null) out.append(",\"trace\":").append(q(tx.trace));
+      out.append(",\"th\":").append(q(tx.thName)).append(",\"sqlCount\":").append(tx.sqlCount).append(",\"apiCount\":").append(tx.apiCount);
+      if (cur != null && cur.target != null && cur.mid < 0) out.append(",\"on\":").append(q(cur.target));
+      synchronized (tx) { if (tx.stacks != null) out.append(",\"stk\":").append(tx.stacks.get(tx.stacks.size() - 1)); }
+      out.append('}');
     }
+  }
+
+  static double ms2(long ns) { return Math.round(ns / 1e4) / 100.0; }
+  static void used(StringBuilder o, Step s) {
+    if (s.cu >= 0) o.append(",\"cu\":").append(Math.round(s.cu / 1e4) / 100.0);
+    if (s.mu >= 0) o.append(",\"mu\":").append(s.mu / 1024);
   }
 
   static void json(StringBuilder o, Tx tx) {
@@ -1102,9 +1320,15 @@ public final class Hooks {
     if (tx.rum != null) o.append(",\"rum\":").append(q(tx.rum));
     if (tx.ip != null) o.append(",\"ip\":").append(q(cut(tx.ip, 64)));
     if (tx.fwd != null) o.append(",\"fwd\":").append(q(tx.fwd));
+    if (tx.http != null) { int at = o.length(); try { o.append(",\"http\":"); tx.http.json(o); } catch (Throwable e) { o.setLength(at); } }
     o.append(",\"service\":").append(q(tx.service)).append(",\"start\":").append(tx.start).append(",\"end\":").append(tx.end).append(",\"elapsed\":").append(tx.elapsed)
       .append(",\"error\":").append(tx.error == null ? "null" : q(cut(tx.error, 2000)))
       .append(",\"sqlTime\":").append(Math.round(tx.sqlNs / 1e6)).append(",\"sqlCount\":").append(tx.sqlCount).append(",\"apiTime\":").append(Math.round(tx.apiNs / 1e6));
+    if (tx.cpu0 != -1) o.append(",\"cpu\":").append(Math.round(tx.cpu / 1e4) / 100.0);
+    if (tx.mem0 != -1) o.append(",\"mem\":").append(tx.mem / 1024);
+    o.append(",\"apiCount\":").append(tx.apiCount).append(",\"dbcN\":").append(tx.dbcN).append(",\"dbc\":").append(Math.round(tx.dbcNs / 1e4) / 100.0)
+      .append(",\"fetchN\":").append(tx.fetchN).append(",\"fetch\":").append(Math.round(tx.fetchNs / 1e4) / 100.0).append(",\"th\":").append(q(tx.thName));
+    if (tx.stacks != null) { o.append(",\"stk\":["); for (int i = 0; i < tx.stacks.size(); i++) { if (i > 0) o.append(','); o.append(tx.stacks.get(i)); } o.append(']'); }
     if (tx.more > 0) o.append(",\"moreSteps\":").append(tx.more); // 500개를 넘어 남기지 못한 구간 수
     o.append(",\"steps\":[");
     for (int i = 0; i < tx.steps.size(); i++) {
@@ -1116,6 +1340,7 @@ public final class Hooks {
         if (m.src != null) o.append(",\"src\":").append(q(m.src));
         if (s.n > 1) o.append(",\"n\":").append(s.n);
         if (s.p >= 0) o.append(",\"p\":").append(s.p);
+        used(o, s);
         o.append(",\"err\":").append(s.err == null ? "null" : q(cut(s.err, 2000)));
         if (s.stack != null) o.append(",\"stack\":").append(q(s.stack));
         o.append('}');
@@ -1124,11 +1349,27 @@ public final class Hooks {
       o.append("{\"t\":").append(q(s.t)).append(",\"name\":").append(q(s.name));
       if (s.p >= 0) o.append(",\"p\":").append(s.p);
       if (s.target != null) o.append(",\"target\":").append(q(s.target));
+      if (s.kind != null) o.append(",\"kind\":").append(q(s.kind));
       o.append(",\"off\":").append(s.off).append(",\"el\":").append(s.el).append(",\"err\":").append(s.err == null ? "null" : q(cut(s.err, 2000)));
       if (s.stack != null) o.append(",\"stack\":").append(q(s.stack));
       if (s.rows >= 0) o.append(",\"rows\":").append(s.rows);
       if (s.status > 0) o.append(",\"status\":").append(s.status);
       if (s.raw != null) o.append(",\"raw\":").append(q(s.raw));
+      if (s.fe > 0) o.append(",\"fe\":").append(Math.round(s.fe / 1e4) / 100.0);
+      if (s.params != null) {
+        int n = s.params.length;
+        while (n > 0 && s.params[n - 1] == null) n--;
+        o.append(",\"params\":[");
+        for (int k = 0; k < n; k++) {
+          Object v = s.params[k];
+          if (k > 0) o.append(',');
+          if (v == NULL || v == null) o.append("null");
+          else if (v instanceof Boolean || v instanceof Integer || v instanceof Long || v instanceof Short || v instanceof Byte) o.append(v);
+          else o.append(q(String.valueOf(v)));
+        }
+        o.append(']');
+      }
+      used(o, s);
       o.append('}');
     }
     o.append("]}");
@@ -1139,15 +1380,16 @@ public final class Hooks {
   // =====================================================================
 
   static String message(Throwable t) {
-    String m = t.getMessage();
+    String m = Mq.mask(t, t.getMessage());
     return cut(m == null || m.isEmpty() ? t.toString() : m, 2000);
   }
 
   // 어디서 난 예외인지 (앞쪽 20줄)
   static String stack(Throwable t) {
-    StringBuilder s = new StringBuilder(t.toString());
+    String m = t.getMessage(), safe = Mq.mask(t, m);
+    StringBuilder s = new StringBuilder(m == null || m.equals(safe) ? t.toString() : t.getClass().getName() + ": " + safe);
     StackTraceElement[] st = t.getStackTrace();
-    for (int i = 0; i < st.length && i < 20 && s.length() < 3000; i++) s.append("\n    at ").append(st[i]);
+    for (int i = 0, n = 0; i < st.length && n < 20 && s.length() < 3000; i++) if (!st[i].getClassName().startsWith("watching.")) { s.append("\n    at ").append(st[i]); n++; }
     return cut(s.toString(), 3000);
   }
 

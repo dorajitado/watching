@@ -25,6 +25,7 @@
 // 쿼리 취소 · 세션 끊기를 쓰려면 PostgreSQL pg_signal_backend 역할(슈퍼유저의 세션은 슈퍼유저만 가능), MySQL CONNECTION_ADMIN(또는 SUPER) 권한이 더 필요하다.
 const fs = require('node:fs');
 const path = require('node:path');
+const AGENT_V = (() => { try { return require('node:crypto').createHash('sha1').update(require('node:fs').readFileSync(__filename, 'utf8').replace(/\r\n/g, '\n')).digest('hex').slice(0, 7); } catch { return ''; } })(); // 에이전트의 버전 (파일의 지문)
 
 let conf = {};
 try { conf = JSON.parse(fs.readFileSync(process.env.WATCHING_CONF || path.join(__dirname, 'watching.conf'), 'utf8').replace(/^\uFEFF/, '')); } catch {}
@@ -53,6 +54,7 @@ async function toCollector(path, opt) {
 const KEY = process.env.WATCHING_KEY || conf.key || '';
 const SLOW_MS = Math.max(100, Number(process.env.WATCHING_DB_SLOW_MS || conf.dbSlowMs || 1000));
 const CONTROL = process.env.WATCHING_DB_CONTROL !== '0';
+const hostOf = (u) => { try { return new URL(u).hostname.slice(0, 120); } catch { return ''; } }; // 접속한 주소. 계정 · 비밀번호는 보내지 않는다
 const LIST = (process.env.WATCHING_DBS ? process.env.WATCHING_DBS.split(/,(?=[^,=:/@]+=\s*\w+:\/\/)/) : Array.isArray(conf.dbs) ? conf.dbs : [])
   .map((s) => String(s).trim()).filter(Boolean)
   .map((s) => { const i = s.indexOf('='); return i > 0 ? { name: s.slice(0, i).trim(), url: s.slice(i + 1).trim() } : null; })
@@ -90,8 +92,8 @@ const post = (body) =>
 const cut = (s, n) => (s == null ? '' : String(s).replace(/\s+/g, ' ').trim().slice(0, n));
 const num = (v) => Number(v) || 0;
 // 문장 통계에서 이 에이전트(와 다른 모니터링 도구)가 DB 상태를 보려고 던진 조회는 뺀다
-const OWN_PG = /\bpg_stat_|\bpg_is_in_recovery\b|\bpg_database_size\b|\bpg_extension\b|\bpg_blocking_pids\b|\bpg_roles\b/i;
-const OWN_MY = /information_schema|performance_schema|`sys` ?\.|^SHOW (GLOBAL )?(STATUS|REPLICA STATUS|SLAVE STATUS)|@@`?max_connections/i;
+const OWN_PG = /\bpg_stat_|\bpg_is_in_recovery\b|\bpg_database_size\b|\bpg_extension\b|\bpg_blocking_pids\b|\bpg_roles\b|\bpg_settings\b|\bpg_locks\b|^(BEGIN|COMMIT|ROLLBACK)$|\bset statement_timeout\b/i;
+const OWN_MY = /information_schema|performance_schema|`sys` ?\.|^SHOW (GLOBAL )?(STATUS|VARIABLES|REPLICA STATUS|SLAVE STATUS)|@@`?max_connections/i;
 const Q_TIMEOUT = 8000; // DB 가 응답 없이 멈춰도 에이전트가 같이 멈추지 않게, 모든 쿼리에 시간 제한을 둔다
 const denied = (e) => /denied|permission|privilege/i.test(`${e && e.code} ${e && e.message}`);
 // 권한이 없어 실패한 조회는 매초 다시 두드리지 않고 1분 뒤에 다시 해 본다
@@ -109,19 +111,38 @@ function gate() {
 // 실행 계획은 읽기만 하는 문장에만 뜬다 (EXPLAIN 자체는 실행하지 않지만, 안전하게 한 번 더 막는다)
 const explainable = (sql) => /^\s*(select|with|insert|update|delete|values|table)\b/i.test(sql) && !/;\s*\S/.test(sql);
 
+// 사람이 볼 만한 설정만 가져온다 (비밀번호 · 경로가 든 설정은 넣지 않는다)
+const PG_PARAMS = ['max_connections', 'shared_buffers', 'effective_cache_size', 'work_mem', 'maintenance_work_mem', 'wal_buffers', 'max_wal_size', 'min_wal_size', 'checkpoint_timeout', 'checkpoint_completion_target', 'random_page_cost', 'effective_io_concurrency', 'max_worker_processes', 'max_parallel_workers', 'max_parallel_workers_per_gather', 'autovacuum', 'autovacuum_max_workers', 'autovacuum_naptime', 'autovacuum_vacuum_scale_factor', 'autovacuum_analyze_scale_factor', 'statement_timeout', 'lock_timeout', 'idle_in_transaction_session_timeout', 'deadlock_timeout', 'log_min_duration_statement', 'log_lock_waits', 'track_io_timing', 'wal_level', 'synchronous_commit', 'fsync', 'full_page_writes', 'max_replication_slots', 'max_wal_senders', 'hot_standby', 'ssl', 'timezone', 'default_transaction_isolation', 'shared_preload_libraries', 'jit', 'temp_file_limit'];
+const MY_PARAMS = ['max_connections', 'innodb_buffer_pool_size', 'innodb_buffer_pool_instances', 'innodb_log_file_size', 'innodb_redo_log_capacity', 'innodb_log_buffer_size', 'innodb_flush_log_at_trx_commit', 'sync_binlog', 'innodb_flush_method', 'innodb_io_capacity', 'innodb_io_capacity_max', 'innodb_lock_wait_timeout', 'innodb_deadlock_detect', 'innodb_print_all_deadlocks', 'innodb_file_per_table', 'innodb_read_io_threads', 'innodb_write_io_threads', 'thread_cache_size', 'table_open_cache', 'tmp_table_size', 'max_heap_table_size', 'sort_buffer_size', 'join_buffer_size', 'read_buffer_size', 'max_allowed_packet', 'wait_timeout', 'interactive_timeout', 'max_execution_time', 'slow_query_log', 'long_query_time', 'log_bin', 'binlog_format', 'binlog_expire_logs_seconds', 'gtid_mode', 'read_only', 'super_read_only', 'transaction_isolation', 'character_set_server', 'collation_server', 'time_zone', 'performance_schema', 'query_cache_size', 'query_cache_type', 'sql_mode', 'lower_case_table_names'];
+const MY_BYTES = new Set(['innodb_buffer_pool_size', 'innodb_log_file_size', 'innodb_redo_log_capacity', 'innodb_log_buffer_size', 'tmp_table_size', 'max_heap_table_size', 'sort_buffer_size', 'join_buffer_size', 'read_buffer_size', 'max_allowed_packet', 'query_cache_size']);
+const size = (b) => { const u = ['B', 'KB', 'MB', 'GB', 'TB']; let i = 0; while (b >= 1024 && i < 4) { b /= 1024; i++; } return `${Math.round(b * 10) / 10}${u[i]}`; };
+// PostgreSQL 은 "8kB 단위로 16384" 처럼 알려 준다. 읽기 쉬운 크기 · 시간으로 바꾼다
+function pgValue(v, unit) {
+  const m = /^(\d*)(B|kB|MB|GB)$/.exec(unit || ''), n = Number(v);
+  if (n < 0) return cut(v, 200);
+  if (m && Number.isFinite(n)) return size(n * (Number(m[1]) || 1) * { B: 1, kB: 1024, MB: 1048576, GB: 1073741824 }[m[2]]);
+  if (unit === 'ms' && Number.isFinite(n)) return n && n % 1000 === 0 ? `${n / 1000}초` : `${n}ms`;
+  if (unit === 's' && Number.isFinite(n)) return n && n % 60 === 0 ? `${n / 60}분` : `${n}초`;
+  if (unit === 'min') return `${v}분`;
+  return cut(v, 200) + (unit ? ` ${unit}` : '');
+}
+
 // ---------- PostgreSQL ----------
 function postgres(db) {
   const { Client } = require('pg');
   let c = null;
   let prev = null;
   let prevStmt = null;
+  let own = null; // DB 에 정해진 statement_timeout (이 접속에서 바꾸기 전의 값)
   const limits = new Set(); // 권한이 모자라 못 보는 것
   const soft = gate();
   const connect = async () => {
     if (c) return c;
-    const n = new Client({ connectionString: db.url, application_name: 'watching-db-agent', connectionTimeoutMillis: 5000, statement_timeout: 5000, query_timeout: Q_TIMEOUT });
+    const n = new Client({ connectionString: db.url, application_name: 'watching-db-agent', connectionTimeoutMillis: 5000, query_timeout: Q_TIMEOUT });
     n.on('error', () => { if (c === n) c = null; });
     try { await n.connect(); } catch (e) { n.end().catch(() => {}); throw e; } // 실패한 연결의 소켓을 남기지 않는다
+    // 에이전트 자신의 쿼리에만 시간 제한을 건다. 그 전에 DB 에 원래 정해진 값을 읽어 둔다 (설정 화면에 우리가 건 값이 나오지 않게)
+    try { [own] = (await n.query("SELECT setting, unit, source, boot_val FROM pg_settings WHERE name = 'statement_timeout'")).rows; await n.query('SET statement_timeout = 5000'); } catch (e) { n.end().catch(() => {}); throw e; }
     c = n;
     return c;
   };
@@ -141,7 +162,7 @@ function postgres(db) {
     engine: 'postgresql',
     async collect(light) {
       if (light) return { sessions: await this.sessions() };
-      const [d] = await q(`SELECT numbackends, xact_commit, xact_rollback, blks_read, blks_hit, tup_returned, tup_fetched, tup_inserted, tup_updated, tup_deleted, deadlocks, temp_bytes,
+      const [d] = await q(`SELECT numbackends, xact_commit, xact_rollback, blks_read, blks_hit, tup_returned, tup_fetched, tup_inserted, tup_updated, tup_deleted, deadlocks, temp_bytes, temp_files,
         pg_database_size(datname) AS size, current_setting('max_connections')::int AS max_conn, current_setting('server_version') AS version, datname
         FROM pg_stat_database WHERE datname = current_database()`);
       const sessions = await this.sessions();
@@ -157,7 +178,8 @@ function postgres(db) {
         m.rowsRead = (diff('tup_returned') + diff('tup_fetched')) / dt;
         m.rowsWrite = (diff('tup_inserted') + diff('tup_updated') + diff('tup_deleted')) / dt;
         m.deadlocks = diff('deadlocks');
-        m.tempBytes = diff('temp_bytes');
+        m.tempBytes = diff('temp_bytes') / dt;
+        m.tempFiles = diff('temp_files');
       }
       prev = { t: now, d };
       const [me] = await soft('role', () => q("SELECT (rolsuper OR pg_has_role(current_user, 'pg_read_all_stats', 'MEMBER')) AS ok FROM pg_roles WHERE rolname = current_user"), [{ ok: true }]);
@@ -191,12 +213,14 @@ function postgres(db) {
       const out = { tables: [], unused: [], stmts: [], stmtState: 'no-preload', notes: [] };
       const [since] = await q('SELECT EXTRACT(EPOCH FROM stats_reset) * 1000 AS t FROM pg_stat_database WHERE datname = current_database()');
       out.since = since && since.t ? num(since.t) : 0;
-      const tables = await q(`SELECT s.schemaname AS sch, s.relname AS name, GREATEST(s.n_live_tup, c.reltuples::bigint) AS n_rows, pg_total_relation_size(s.relid) AS size, pg_indexes_size(s.relid) AS idx_size,
+      const tables = await q(`SELECT s.schemaname AS sch, s.relname AS name, GREATEST(s.n_live_tup, c.reltuples::bigint) AS n_rows, s.n_tup_ins AS ins, s.n_tup_upd AS upd, s.n_tup_del AS del, EXTRACT(EPOCH FROM GREATEST(s.last_vacuum, s.last_autovacuum)) * 1000 AS vac, EXTRACT(EPOCH FROM GREATEST(s.last_analyze, s.last_autoanalyze)) * 1000 AS ana, pg_total_relation_size(s.relid) AS size, pg_indexes_size(s.relid) AS idx_size,
         s.seq_scan, s.seq_tup_read, COALESCE(s.idx_scan, 0) AS idx_scan, COALESCE(s.idx_tup_fetch, 0) AS idx_rows, s.n_dead_tup
-        FROM pg_stat_user_tables s JOIN pg_class c ON c.oid = s.relid WHERE s.schemaname !~ '^pg_(toast_)?temp' ORDER BY 4 DESC LIMIT 100`);
+        FROM pg_stat_user_tables s JOIN pg_class c ON c.oid = s.relid WHERE s.schemaname !~ '^pg_(toast_)?temp' ORDER BY size DESC LIMIT 100`);
+      out.params = await soft('params', async () => (await q('SELECT name, setting, unit, source, boot_val, pending_restart FROM pg_settings WHERE name = ANY($1)', [PG_PARAMS])).map((p) => (p.name === 'statement_timeout' && own ? { ...p, ...own } : p)).map((p) => ({ name: p.name, value: pgValue(p.setting, p.unit), set: !/^(default|override)$/.test(p.source) && p.setting !== p.boot_val, wait: !!p.pending_restart })), []);
       out.tables = tables.map((t) => ({
         name: t.sch === 'public' ? t.name : `${t.sch}.${t.name}`, rows: num(t.n_rows), size: num(t.size), idxSize: num(t.idx_size),
         seqScan: num(t.seq_scan), seqRows: num(t.seq_tup_read), idxScan: num(t.idx_scan), idxRows: num(t.idx_rows), dead: num(t.n_dead_tup),
+        ins: num(t.ins), upd: num(t.upd), del: num(t.del), vac: num(t.vac) || null, ana: num(t.ana) || null,
       }));
       // 한 번도 쓰이지 않은 인덱스 (기본 키 · 중복 방지(UNIQUE) 인덱스는 읽지 않아도 역할이 있으므로 뺀다)
       const unused = await q(`SELECT s.schemaname AS sch, s.relname AS tbl, s.indexrelname AS name, pg_relation_size(s.indexrelid) AS size
@@ -209,12 +233,12 @@ function postgres(db) {
         const pre = /pg_stat_statements/.test(e.pre || '');
         if (!num(e.ext)) out.stmtState = pre ? 'no-ext' : 'no-preload';
         else {
-          const sel = (total, avg, max) => `SELECT s.queryid::text AS id, s.query, s.calls, s.${total} AS total_ms, s.${avg} AS avg_ms, s.${max} AS max_ms, s.rows
+          const sel = (total, avg, max, dev) => `SELECT s.queryid::text AS id, s.query, s.calls, s.${total} AS total_ms, s.${avg} AS avg_ms, s.${max} AS max_ms, s.rows, s.${dev} AS dev_ms, s.shared_blks_hit AS hit, s.shared_blks_read AS disk, s.temp_blks_written AS tmp, pg_get_userbyid(s.userid) AS usr
             FROM pg_stat_statements s WHERE s.dbid = (SELECT oid FROM pg_database WHERE datname = current_database()) ORDER BY s.${total} DESC LIMIT 80`;
           let rows;
-          try { rows = await q(sel('total_exec_time', 'mean_exec_time', 'max_exec_time')); } catch (e2) {
+          try { rows = await q(sel('total_exec_time', 'mean_exec_time', 'max_exec_time', 'stddev_exec_time')); } catch (e2) {
             if (e2.lost || e2.code !== '42703') throw e2;
-            rows = await q(sel('total_time', 'mean_time', 'max_time')); // PostgreSQL 12 이하
+            rows = await q(sel('total_time', 'mean_time', 'max_time', 'stddev_time')); // PostgreSQL 12 이하
           }
           const now = Date.now();
           const cur = new Map();
@@ -223,7 +247,7 @@ function postgres(db) {
             const o = prevStmt && prevStmt.map.get(k);
             cur.set(k, { calls: num(x.calls), ms: num(x.total_ms) });
             return {
-              sql: cut(x.query, 600), calls: num(x.calls), totalMs: num(x.total_ms), avgMs: num(x.avg_ms), maxMs: num(x.max_ms), rows: num(x.rows),
+              sql: cut(x.query, 600), calls: num(x.calls), totalMs: num(x.total_ms), avgMs: num(x.avg_ms), maxMs: num(x.max_ms), rows: num(x.rows), devMs: num(x.dev_ms), disk: num(x.disk), hitPct: num(x.hit) + num(x.disk) > 0 ? (num(x.hit) / (num(x.hit) + num(x.disk))) * 100 : null, tmp: num(x.tmp), user: cut(x.usr, 60),
               dCalls: o ? Math.max(0, num(x.calls) - o.calls) : null, dMs: o ? Math.max(0, num(x.total_ms) - o.ms) : null,
             };
           });
@@ -241,9 +265,15 @@ function postgres(db) {
     async sessions() {
       const sess = await q(`SELECT pid, usename, application_name, client_addr::text AS client, state, wait_event_type, wait_event,
         EXTRACT(EPOCH FROM (now() - query_start)) * 1000 AS run_ms, EXTRACT(EPOCH FROM (now() - xact_start)) * 1000 AS xact_ms,
-        EXTRACT(EPOCH FROM query_start) * 1000 AS started, query, pg_blocking_pids(pid) AS blocked_by
+        EXTRACT(EPOCH FROM query_start) * 1000 AS started, EXTRACT(EPOCH FROM backend_start) * 1000 AS since, EXTRACT(EPOCH FROM state_change) * 1000 AS changed, datname, client_port, query, pg_blocking_pids(pid) AS blocked_by
         FROM pg_stat_activity WHERE datname = current_database() AND pid <> pg_backend_pid() AND backend_type = 'client backend'`);
+      // 무엇을 놓고 기다리나: 기다리는 세션이 있을 때만 락 목록을 본다. 행 락은 "상대의 트랜잭션이 끝나기"를 기다리는 모양이라, 함께 쥔 tuple 락에서 테이블을 찾는다
+      const stuck = sess.filter((s) => s.wait_event_type === 'Lock').map((s) => s.pid);
+      const locks = stuck.length ? await soft('pglocks', () => q(`SELECT w.pid, w.locktype, w.mode, COALESCE(w.relation, t.relation)::regclass::text AS rel, (SELECT h.mode FROM pg_locks h WHERE h.granted AND h.pid = ANY(pg_blocking_pids(w.pid)) AND h.relation = COALESCE(w.relation, t.relation) ORDER BY CASE WHEN h.mode LIKE '%Exclusive%' THEN 0 ELSE 1 END LIMIT 1) AS held
+        FROM pg_locks w LEFT JOIN LATERAL (SELECT relation FROM pg_locks t WHERE t.pid = w.pid AND t.locktype = 'tuple' LIMIT 1) t ON true WHERE NOT w.granted AND w.pid = ANY($1::int[])`, [stuck]), []) : [];
+      const lockOf = new Map(locks.map((l) => [l.pid, { kind: l.locktype === 'transactionid' || l.locktype === 'tuple' ? 'row' : cut(l.locktype, 30), mode: cut(l.mode, 40), held: cut(l.held, 40), obj: cut(l.rel, 130), index: '' }]));
       return sess.map((s) => ({
+        lock: lockOf.get(s.pid), db: cut(s.datname, 80), since: num(s.since), port: num(s.client_port) > 0 ? num(s.client_port) : 0, idleMs: s.state !== 'active' && s.changed ? Math.max(0, Date.now() - num(s.changed)) : 0,
         id: s.pid, user: s.usename || '', app: s.application_name || '', client: s.client || 'local',
         state: s.state === 'active' ? (s.wait_event_type === 'Lock' ? 'lock' : 'active') : s.state === 'idle in transaction' || s.state === 'idle in transaction (aborted)' ? 'idle-tx' : 'idle',
         wait: s.wait_event_type ? `${s.wait_event_type}: ${s.wait_event}` : '',
@@ -303,13 +333,13 @@ function mysql(db) {
   // 락 관계를 볼 수 있는 곳을 차례로 찾는다 (버전 · 권한에 따라 다르다)
   const LOCK_SQL = [
     // MySQL 8 이상
-    'SELECT r.PROCESSLIST_ID AS waiting_pid, b.PROCESSLIST_ID AS blocking_pid FROM performance_schema.data_lock_waits w JOIN performance_schema.threads r ON r.THREAD_ID = w.REQUESTING_THREAD_ID JOIN performance_schema.threads b ON b.THREAD_ID = w.BLOCKING_THREAD_ID',
-    'SELECT waiting_pid, blocking_pid FROM sys.innodb_lock_waits',
+    'SELECT r.PROCESSLIST_ID AS waiting_pid, b.PROCESSLIST_ID AS blocking_pid, rl.LOCK_TYPE AS kind, rl.LOCK_MODE AS mode, bl.LOCK_MODE AS held, rl.OBJECT_NAME AS obj, rl.INDEX_NAME AS idx FROM performance_schema.data_lock_waits w LEFT JOIN performance_schema.data_locks rl ON rl.ENGINE = w.ENGINE AND rl.ENGINE_LOCK_ID = w.REQUESTING_ENGINE_LOCK_ID LEFT JOIN performance_schema.data_locks bl ON bl.ENGINE = w.ENGINE AND bl.ENGINE_LOCK_ID = w.BLOCKING_ENGINE_LOCK_ID JOIN performance_schema.threads r ON r.THREAD_ID = w.REQUESTING_THREAD_ID JOIN performance_schema.threads b ON b.THREAD_ID = w.BLOCKING_THREAD_ID',
+    'SELECT waiting_pid, blocking_pid, locked_type AS kind, waiting_lock_mode AS mode, blocking_lock_mode AS held, locked_table AS obj, locked_index AS idx FROM sys.innodb_lock_waits',
     // MariaDB · MySQL 5.7
-    'SELECT r.trx_mysql_thread_id AS waiting_pid, b.trx_mysql_thread_id AS blocking_pid FROM information_schema.INNODB_LOCK_WAITS w JOIN information_schema.INNODB_TRX r ON r.trx_id = w.requesting_trx_id JOIN information_schema.INNODB_TRX b ON b.trx_id = w.blocking_trx_id',
+    'SELECT r.trx_mysql_thread_id AS waiting_pid, b.trx_mysql_thread_id AS blocking_pid, rl.lock_type AS kind, rl.lock_mode AS mode, bl.lock_mode AS held, rl.lock_table AS obj, rl.lock_index AS idx FROM information_schema.INNODB_LOCK_WAITS w LEFT JOIN information_schema.INNODB_LOCKS rl ON rl.lock_id = w.requested_lock_id LEFT JOIN information_schema.INNODB_LOCKS bl ON bl.lock_id = w.blocking_lock_id JOIN information_schema.INNODB_TRX r ON r.trx_id = w.requesting_trx_id JOIN information_schema.INNODB_TRX b ON b.trx_id = w.blocking_trx_id',
   ];
   // 테이블 구조 변경(DDL) 락: 기다리는 쪽(PENDING)과 같은 테이블의 락을 이미 쥔 쪽(GRANTED)
-  const MDL_SQL = `SELECT r.PROCESSLIST_ID AS waiting_pid, b.PROCESSLIST_ID AS blocking_pid FROM performance_schema.metadata_locks p
+  const MDL_SQL = `SELECT r.PROCESSLIST_ID AS waiting_pid, b.PROCESSLIST_ID AS blocking_pid, 'ddl' AS kind, p.LOCK_TYPE AS mode, g.LOCK_TYPE AS held, p.OBJECT_NAME AS obj, '' AS idx FROM performance_schema.metadata_locks p
     JOIN performance_schema.metadata_locks g ON g.OBJECT_TYPE = p.OBJECT_TYPE AND g.OBJECT_SCHEMA <=> p.OBJECT_SCHEMA AND g.OBJECT_NAME <=> p.OBJECT_NAME AND g.LOCK_STATUS = 'GRANTED' AND g.OWNER_THREAD_ID <> p.OWNER_THREAD_ID
     JOIN performance_schema.threads r ON r.THREAD_ID = p.OWNER_THREAD_ID JOIN performance_schema.threads b ON b.THREAD_ID = g.OWNER_THREAD_ID
     WHERE p.LOCK_STATUS = 'PENDING' AND p.OBJECT_TYPE = 'TABLE' LIMIT 200`;
@@ -327,9 +357,11 @@ function mysql(db) {
     engine: 'mysql',
     async collect(light) {
       if (light) return { sessions: await this.sessions() };
-      const st = Object.fromEntries((await q("SHOW GLOBAL STATUS WHERE Variable_name IN ('Threads_connected','Threads_running','Questions','Com_commit','Com_rollback','Innodb_buffer_pool_read_requests','Innodb_buffer_pool_reads','Slow_queries','Innodb_row_lock_current_waits','Innodb_rows_read','Innodb_rows_inserted','Innodb_rows_updated','Innodb_rows_deleted','Created_tmp_disk_tables')")).map((r) => [r.Variable_name, num(r.Value)]));
+      const st = Object.fromEntries((await q("SHOW GLOBAL STATUS WHERE Variable_name IN ('Threads_connected','Threads_running','Questions','Com_commit','Com_rollback','Innodb_buffer_pool_read_requests','Innodb_buffer_pool_reads','Slow_queries','Innodb_row_lock_current_waits','Innodb_rows_read','Innodb_rows_inserted','Innodb_rows_updated','Innodb_rows_deleted','Created_tmp_disk_tables','Innodb_deadlocks')")).map((r) => [r.Variable_name, num(r.Value)]));
       const [v] = await q('SELECT @@max_connections AS max_conn, @@version AS version, DATABASE() AS dbname, CONNECTION_ID() AS me');
       const [sz] = await q('SELECT COALESCE(SUM(data_length + index_length), 0) AS size FROM information_schema.tables WHERE table_schema = DATABASE()');
+      // 교착(데드락) 횟수: MariaDB 는 상태 값에, MySQL 은 InnoDB 지표 표에 있다 (PROCESS 권한이 있어야 보인다)
+      if (st.Innodb_deadlocks == null) { const [d] = await soft('dead', () => q("SELECT `COUNT` AS n FROM information_schema.INNODB_METRICS WHERE NAME = 'lock_deadlocks'"), []); if (d) st.Innodb_deadlocks = num(d.n); }
       const sessions = await this.sessions();
       const now = Date.now();
       const m = { conn: st.Threads_connected, maxConn: num(v.max_conn), size: num(sz.size), running: st.Threads_running };
@@ -344,6 +376,8 @@ function mysql(db) {
         m.rowsRead = diff('Innodb_rows_read') / dt;
         m.rowsWrite = (diff('Innodb_rows_inserted') + diff('Innodb_rows_updated') + diff('Innodb_rows_deleted')) / dt;
         m.slowLogged = diff('Slow_queries');
+        m.tempFiles = diff('Created_tmp_disk_tables');
+        if (st.Innodb_deadlocks != null) m.deadlocks = diff('Innodb_deadlocks');
       }
       prev = { t: now, st };
       return { version: `${/maria/i.test(v.version) ? 'MariaDB' : 'MySQL'} ${v.version}`, dbname: v.dbname || '', m, sessions, repl: await this.repl(sessions), limits: [...limits] };
@@ -357,10 +391,11 @@ function mysql(db) {
       const trx = await soft('trx', async () => { try { const r = await q('SELECT trx_mysql_thread_id AS id, TIMESTAMPDIFF(MICROSECOND, trx_started, NOW(6)) / 1000 AS ms FROM information_schema.INNODB_TRX'); limits.delete('process'); return r; } catch (e) { if (!e.lost) limits.add('process'); throw e; } }, []);
       const open = new Map(trx.map((t) => [num(t.id), Math.max(0, num(t.ms))]));
       const now = Date.now();
-      const blocked = new Map();
+      const blocked = new Map(), lockOf = new Map();
       for (const w of waits) {
         const a = num(w.waiting_pid), b = num(w.blocking_pid);
         if (!a || !b || a === b) continue;
+        if (!lockOf.has(a) && w.obj != null) lockOf.set(a, { kind: /^(record|row)$/i.test(w.kind) ? 'row' : cut(String(w.kind || '').toLowerCase(), 30), mode: cut(w.mode, 40), held: cut(w.held, 40), obj: cut(String(w.obj).replace(/`/g, ''), 130), index: cut(w.idx, 130) });
         const list = blocked.get(a) || [];
         if (!list.includes(b)) list.push(b);
         blocked.set(a, list);
@@ -370,6 +405,7 @@ function mysql(db) {
         const by = blocked.get(num(s.ID)) || [];
         const mdl = /metadata lock/i.test(s.STATE || '');
         return {
+          lock: by.length ? lockOf.get(num(s.ID)) : undefined, db: cut(s.DB, 80), port: num((/:(\d+)$/.exec(s.HOST || '') || [])[1]), idleMs: busy ? 0 : num(s.TIME) * 1000,
           id: num(s.ID), user: s.USER || '', app: '', client: cut(s.HOST, 60), state: by.length || (busy && mdl) ? 'lock' : busy ? 'active' : open.has(num(s.ID)) ? 'idle-tx' : 'idle',
           wait: !busy ? '' : by.length && !mdl ? 'Lock: row' : cut(s.STATE, 80), runMs: busy ? num(s.TIME) * 1000 : 0, xactMs: open.get(num(s.ID)) || 0, started: busy ? now - num(s.TIME) * 1000 : 0, sql: cut(s.INFO, 1500), blockedBy: by,
         };
@@ -406,23 +442,31 @@ function mysql(db) {
     async stats() {
       const out = { tables: [], unused: [], stmts: [], stmtState: 'denied', notes: [] };
       const [up] = await q("SHOW GLOBAL STATUS LIKE 'Uptime'");
+      out.params = await soft('params', async () => {
+        const rows = await q('SHOW GLOBAL VARIABLES WHERE Variable_name IN (?)', [MY_PARAMS]);
+        // 기본값에서 바꾼 것인지는 MySQL 8 의 variables_info 만 안다 (MariaDB · 옛 버전은 표시하지 않는다)
+        const src = await soft('varinfo', () => q('SELECT VARIABLE_NAME AS n, VARIABLE_SOURCE AS s FROM performance_schema.variables_info WHERE VARIABLE_NAME IN (?)', [MY_PARAMS]), null);
+        const by = src && new Map(src.map((x) => [x.n, x.s]));
+        return rows.map((r) => ({ name: r.Variable_name, value: MY_BYTES.has(r.Variable_name) ? size(num(r.Value)) : cut(r.Value, 200), set: by ? by.has(r.Variable_name) && by.get(r.Variable_name) !== 'COMPILED' : null, wait: false }));
+      }, []);
       out.since = up ? Date.now() - num(up.Value) * 1000 : 0;
       const tables = await q("SELECT table_name AS name, table_rows AS n_rows, data_length + index_length AS size, index_length AS idx_size FROM information_schema.tables WHERE table_schema = DATABASE() AND table_type = 'BASE TABLE' ORDER BY 3 DESC LIMIT 100");
       // 인덱스 없이 읽은 행 수(index_name 이 비어 있는 줄)와 인덱스로 읽은 행 수. performance_schema 를 볼 권한이 필요하다
       let io = null;
-      try { io = await q('SELECT OBJECT_NAME AS tbl, INDEX_NAME AS idx, COUNT_READ AS n_read, COUNT_STAR AS n_all FROM performance_schema.table_io_waits_summary_by_index_usage WHERE OBJECT_SCHEMA = DATABASE() LIMIT 5000'); } catch (e) {
+      try { io = await q('SELECT OBJECT_NAME AS tbl, INDEX_NAME AS idx, COUNT_READ AS n_read, COUNT_STAR AS n_all, COUNT_INSERT AS ins, COUNT_UPDATE AS upd, COUNT_DELETE AS del FROM performance_schema.table_io_waits_summary_by_index_usage WHERE OBJECT_SCHEMA = DATABASE() LIMIT 5000'); } catch (e) {
         if (e.lost) throw e;
         out.notes.push('usage');
       }
       const use = new Map();
       for (const r of io || []) {
-        const u = use.get(r.tbl) || { seq: 0, idx: 0 };
+        const u = use.get(r.tbl) || { seq: 0, idx: 0, ins: 0, upd: 0, del: 0 };
+        u.ins += num(r.ins); u.upd += num(r.upd); u.del += num(r.del);
         if (r.idx == null) u.seq += num(r.n_read); else u.idx += num(r.n_read);
         use.set(r.tbl, u);
       }
       out.tables = tables.map((t) => {
         const u = use.get(t.name);
-        return { name: t.name, rows: num(t.n_rows), size: num(t.size), idxSize: num(t.idx_size), seqScan: null, seqRows: u ? u.seq : null, idxScan: null, idxRows: u ? u.idx : null, dead: null };
+        return { name: t.name, rows: num(t.n_rows), size: num(t.size), idxSize: num(t.idx_size), seqScan: null, seqRows: u ? u.seq : null, idxScan: null, idxRows: u ? u.idx : null, dead: null, ins: u ? u.ins : null, upd: u ? u.upd : null, del: u ? u.del : null };
       });
       if (io) {
         // 켜진 뒤로 한 번도 쓰이지 않은 인덱스 (기본 키 · 중복 방지(UNIQUE) 인덱스는 뺀다)
@@ -436,7 +480,7 @@ function mysql(db) {
       // 문장 통계: 1초보다 짧은 쿼리까지 DB 가 직접 세어 둔 것
       try {
         const rows = await q(`SELECT DIGEST AS id, DIGEST_TEXT AS query, COUNT_STAR AS calls, SUM_TIMER_WAIT / 1e9 AS total_ms, AVG_TIMER_WAIT / 1e9 AS avg_ms, MAX_TIMER_WAIT / 1e9 AS max_ms,
-          SUM_ROWS_EXAMINED AS examined, SUM_ROWS_SENT AS sent, SUM_NO_INDEX_USED AS no_index, UNIX_TIMESTAMP(LAST_SEEN) * 1000 AS last_seen
+          SUM_ROWS_EXAMINED AS examined, SUM_ROWS_SENT AS sent, SUM_NO_INDEX_USED AS no_index, UNIX_TIMESTAMP(LAST_SEEN) * 1000 AS last_seen, SUM_ROWS_AFFECTED AS changed, SUM_LOCK_TIME / 1e9 AS lock_ms, SUM_CREATED_TMP_DISK_TABLES AS tmp, SUM_ERRORS AS errs
           FROM performance_schema.events_statements_summary_by_digest WHERE SCHEMA_NAME = DATABASE() AND DIGEST_TEXT IS NOT NULL ORDER BY SUM_TIMER_WAIT DESC LIMIT 80`);
         const now = Date.now();
         const cur = new Map();
@@ -445,7 +489,7 @@ function mysql(db) {
           const o = prevStmt && prevStmt.map.get(k);
           cur.set(k, { calls: num(x.calls), ms: num(x.total_ms) });
           return {
-            sql: cut(x.query, 600), calls: num(x.calls), totalMs: num(x.total_ms), avgMs: num(x.avg_ms), maxMs: num(x.max_ms), rows: num(x.sent), examined: num(x.examined), noIndex: num(x.no_index), last: num(x.last_seen),
+            sql: cut(x.query, 600), calls: num(x.calls), totalMs: num(x.total_ms), avgMs: num(x.avg_ms), maxMs: num(x.max_ms), rows: num(x.sent), examined: num(x.examined), noIndex: num(x.no_index), last: num(x.last_seen), changed: num(x.changed), lockMs: num(x.lock_ms), tmp: num(x.tmp), errs: num(x.errs),
             dCalls: o ? Math.max(0, num(x.calls) - o.calls) : null, dMs: o ? Math.max(0, num(x.total_ms) - o.ms) : null,
           };
         });
@@ -518,7 +562,7 @@ for (const db of LIST) {
         const old = long.get(k);
         if (old && s.runMs + 1500 < old.ms) slow.push({ ...old, t: Date.now() }); // 같은 세션이 같은 문장을 새로 시작했다 → 앞의 것은 끝난 것
         seen.add(k);
-        long.set(k, { t: s.started, ms: s.runMs, sql: s.sql, user: s.user, app: s.app, client: s.client, lock: s.state === 'lock' || (long.get(k) || {}).lock });
+        long.set(k, { t: s.started, ms: s.runMs, sql: s.sql, user: s.user, app: s.app, client: s.client, db: s.db, lock: s.state === 'lock' || (long.get(k) || {}).lock });
       }
       for (const [k, v] of long) if (!seen.has(k)) { slow.push({ ...v, t: Date.now() }); long.delete(k); } // 시각은 끝난 때 (오래 돈 쿼리가 '최근' 목록에서 빠지지 않게)
       // 대기 이벤트: 실행 중인 세션마다 "지금 무엇을 기다리나"를 센다. 기다리는 것이 없으면 일하는 중(CPU)
@@ -535,7 +579,7 @@ for (const db of LIST) {
         statsAt = Date.now();
         try { stats = await driver.stats(); } catch (e) { if (e && e.lost) throw e; stats = { error: cut(e.message || String(e), 200) }; }
       }
-      body = { type: 'db', agent: db.name, engine: driver.engine, control: CONTROL, slowMs: SLOW_MS, ...d, stats, slow: slow.splice(0, 50), waits: { ticks: waitTicks, list: [...waitAgg].sort((a, b) => b[1] - a[1]).slice(0, 30) } };
+      body = { type: 'db', agent: db.name, agentV: AGENT_V, host: require('node:os').hostname(), node: process.version, engine: driver.engine, dbhost: hostOf(db.url), control: CONTROL, slowMs: SLOW_MS, ...d, stats, slow: slow.splice(0, 50), waits: { ticks: waitTicks, list: [...waitAgg].sort((a, b) => b[1] - a[1]).slice(0, 30) } };
       waitAgg = new Map();
       waitTicks = 0;
     } catch (e) {

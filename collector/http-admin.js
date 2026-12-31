@@ -48,7 +48,12 @@ module.exports = function createAdminRoutes(S) {
       }
       if (me.role !== 'admin') return sendJson(res, 403, { error: '보기 전용 계정은 설정을 바꿀 수 없습니다' });
       if (url.pathname === '/api/control' && body.preview) return sendJson(res, 200, { html: S.control.preview(body) }); // 안내 화면 미리 보기: 아무것도 바꾸지 않는다
-      ops.request(me, req.method, url.pathname, body, req.socket.remoteAddress);
+      // 감사 기록은 결과를 보고 남긴다: 거절된 변경이 성공한 것처럼 남으면 안 된다. 답을 보내기 직전에 남기고, 답 없이 끊겼으면 끊길 때 남긴다.
+      const ip = req.socket.remoteAddress, end = res.end;
+      let noted = false;
+      const note = (ok) => { if (noted) return; noted = true; try { ops.request(me, req.method, url.pathname, body, ip, ok); } catch (e) { console.error('감사 기록을 남기지 못했습니다:', e.message); } };
+      res.end = function (...a) { note(res.statusCode < 400); return end.apply(this, a); };
+      res.once('close', () => note(false));
       if (url.pathname === '/api/projects' && req.method === 'POST') {
         const name = String(body.name || '').replace(/[\u0000-\u001f]/g, '').trim().slice(0, 40);
         if (!name) return sendJson(res, 400, { error: '프로젝트 이름을 적어 주세요' });
@@ -107,13 +112,15 @@ module.exports = function createAdminRoutes(S) {
       if (url.pathname === '/api/billing') return sendJson(res, 200, { price: ops.setPrice(body.price) });
       if (url.pathname === '/api/diag') {
         const app = String(body.app || '').slice(0, 80);
-        const kind = ['snapshot', 'cpu', 'heap', 'threads', 'histo'].includes(body.kind) ? body.kind : '';
+        const kind = ['snapshot', 'cpu', 'heap', 'threads', 'histo', 'env', 'class'].includes(body.kind) ? body.kind : '';
         if (!app || !kind || !apps.has(app)) return sendJson(res, 400, { error: '대상 또는 종류가 잘못되었습니다' });
-        const d = { id: crypto.randomBytes(6).toString('hex'), app, t: Date.now(), kind, status: 'wait', by: me.name };
+        const inst = String(body.inst || '').slice(0, 120), q1 = String(body.q || '').replace(/[^\w.$]/g, '').slice(0, 120);
+        if (kind === 'class' && q1.length < 3) return sendJson(res, 400, { error: '클래스 이름을 세 글자 이상 적어 주세요' });
+        const d = { id: crypto.randomBytes(6).toString('hex'), app, t: Date.now(), kind, status: 'wait', by: me.name + (inst ? ' · ' + inst : ''), data: q1 ? { q: q1 } : {} };
         storage.diagPut(d);
         const q = diagQueue.get(app) || [];
-        q.push({ id: d.id, kind, sec: Math.min(30, Math.max(2, Number(body.sec) || 10)), t: d.t });
-        diagQueue.set(app, q.slice(-3));
+        q.push({ id: d.id, kind, sec: Math.min(30, Math.max(2, Number(body.sec) || 10)), t: d.t, ...(q1 ? { q: q1 } : {}), ...(inst ? { inst } : {}) });
+        diagQueue.set(app, q.slice(-6));
         return sendJson(res, 200, { id: d.id });
       }
       if (url.pathname === '/api/db-cmd') {
@@ -127,8 +134,8 @@ module.exports = function createAdminRoutes(S) {
         return sendJson(res, 200, { rules: logs.rules() });
       }
       if (url.pathname === '/api/custom-rules') {
-        if (!body.add && !body.del && !Array.isArray(body.rules)) return sendJson(res, 400, { error: '조건 목록이 올바르지 않습니다' });
-        const r = body.add ? S.addCustomRule(body.add) : body.del ? S.delCustomRule(String(body.del)) || { error: '이미 지워진 조건입니다' } : setCustomRules(body.rules) || {};
+        if (!body.add && !body.del && !body.edit && !Array.isArray(body.rules)) return sendJson(res, 400, { error: '조건 목록이 올바르지 않습니다' });
+        const r = body.edit ? S.editCustomRule(body.edit) : body.add ? S.addCustomRule(body.add) : body.del ? S.delCustomRule(String(body.del)) || { error: '이미 지워진 조건입니다' } : setCustomRules(body.rules) || {};
         return sendJson(res, r.error ? 400 : 200, { error: r.error, rules: customState() });
       }
       // 점검 중 알림 끄기 / 다시 켜기
@@ -142,6 +149,12 @@ module.exports = function createAdminRoutes(S) {
       // 수집 서버 관리: 살아 있다는 신호, 백업, 인증서
       if (url.pathname === '/api/ha' && req.method === 'POST') { const r = await S.ha.act(String(body.do || '')); return sendJson(res, r.error ? 409 : 200, r); }
       if (url.pathname === '/api/upkeep' && req.method === 'POST') return sendJson(res, 200, S.upkeep.set(body));
+      if (url.pathname === '/api/rum-error') { // 화면 에러 한 가지에 "해결함" · "무시" 표시
+        const st = ['', 'done', 'hide'].includes(body.state) ? body.state : null;
+        if (st == null || !rum.mark(String(body.app || ''), String(body.name || ''), st, me.name)) return sendJson(res, 400, { error: '표시하지 못했습니다. 그 에러의 기록이 지워졌을 수 있습니다' });
+        return sendJson(res, 200, { ok: true });
+      }
+      if (url.pathname === '/api/keep' && req.method === 'POST') return sendJson(res, 200, { keep: storage.setKeep(body.keep || {}) });
       if (url.pathname === '/api/backup' && req.method === 'POST') return sendJson(res, 200, { result: await S.upkeep.backup(), ...S.upkeep.view() });
       if (url.pathname === '/api/heartbeat-test' && req.method === 'POST') {
         const r = await S.upkeep.sendBeat();
@@ -176,6 +189,14 @@ module.exports = function createAdminRoutes(S) {
       }
       if (url.pathname === '/api/urls' && req.method === 'POST') {
         const name = String(body.name || '').trim().slice(0, 40);
+        const had = S.urls.find((u) => u.name === name);
+        if (body.edit === true && typeof body.off === 'boolean' && body.url == null) { // 멈추기 · 다시 시작
+          if (!had) return sendJson(res, 404, { error: '없는 주소입니다' });
+          if (body.off) had.off = true; else delete had.off;
+          storage.setSetting('urls', S.urls);
+          S.urlChanged(had);
+          return sendJson(res, 200, { name });
+        }
         const target = String(body.url || '').trim().slice(0, 500);
         const interval = Math.min(3600, Math.max(10, Number(body.interval) || 30));
         if (!name || /[\/]/.test(name)) return sendJson(res, 400, { error: '이름을 넣으세요 (/ 는 쓸 수 없습니다)' });
@@ -188,6 +209,7 @@ module.exports = function createAdminRoutes(S) {
         if (old && body.edit === true) { // 고치기
           Object.assign(old, { url: target, interval, slow, expect });
           storage.setSetting('urls', S.urls);
+          S.urlChanged(old);
           return sendJson(res, 200, { name });
         }
         if (S.urls.some((u) => u.name === name)) return sendJson(res, 400, { error: '같은 이름이 이미 있습니다' });

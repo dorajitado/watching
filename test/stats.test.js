@@ -91,7 +91,7 @@ test('6시간보다 긴 기간의 기능별 통계는 1분 합계로 만든다',
   await send(c, 'shop', [tx({ service: 'GET /now' })]);
   await c.stop({ keep: true });
   const db = c.db(false), old = Math.floor((Date.now() - 20 * 3600000) / 60000) * 60000;
-  db.prepare('INSERT INTO svc_stats VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)').run('shop', old, 'GET /old', 50, 5000, 400, 2, 1000, 0);
+  db.prepare('INSERT INTO svc_stats (name, minute, service, n, total, mx, err, sql_t, api_t) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)').run('shop', old, 'GET /old', 50, 5000, 400, 2, 1000, 0);
   db.close();
   await c.boot();
   const now = Date.now();
@@ -173,4 +173,36 @@ test('몰림 막기: 대상을 지우면 앱의 막기도 풀리고, 앱이 사�
   assert.equal((await c.del('/api/targets/app/shop')).status, 200);
   assert.deepEqual((await raw('shop', { ctl: v })).ctl, { v: 0, on: false }, '지운 앱이 계속 막고 있다');
   assert.ok(await c.waitEvent((e) => e.title === '몰림 막기로 요청을 막는 중 해소', 80000), '알림이 풀리지 않았다');
+});
+
+test('함수별 통계: 스스로 쓴 시간을 따로 더하고, 함수 · SQL · 외부 호출을 부른 기능을 알려 준다', async (t) => {
+  const c = await start(); t.after(() => c.stop());
+  const fn = (name, off, el, p, more) => ({ t: 'method', name, target: 'order.js', off, el, err: null, ...(p == null ? {} : { p }), ...more });
+  const steps = () => [
+    fn('place', 0, 100),                                                                  // 0: 스스로 100 - 60 - 30 = 10
+    fn('check', 0, 60, 0, { n: 3 }),                                                      // 1: 세 번 불려 60, 스스로 60 - 50 = 10
+    { t: 'sql', name: 'SELECT 1 FROM t WHERE id = ?', target: 'db', off: 1, el: 50, err: null, p: 1 },
+    { t: 'api', name: 'POST /pay/77', target: 'pay', off: 61, el: 30, err: 'HTTP 500', p: 0 },
+  ];
+  await send(c, 'shop', [tx({ service: 'POST /order', steps: steps() }), tx({ service: 'POST /order', steps: steps() }), tx({ service: 'GET /retry', steps: steps() })]);
+  const d = await stats(c, 'shop');
+  const by = Object.fromEntries(d.fns.map((r) => [r.fn, r]));
+  assert.deepEqual([by.place.src, by.place.count, by.place.total, by.place.own, by.place.txs], ['order.js', 3, 300, 30, 3]);
+  assert.deepEqual([by.check.count, by.check.total, by.check.own, by.check.max], [9, 180, 30, 20]);
+  const users = async (dim, k, as) => (await c.get(`/api/app/shop/users?mins=10&dim=${dim}&k=${k}`, as)).json;
+  for (const [dim, k, each] of [['fn', by.check.k, 3], ['sql', d.sqls[0].k, 1], ['api', d.apis[0].k, 1]]) {
+    const l = await users(dim, k);
+    assert.deepEqual(l.map((r) => [r.service, r.count]), [['POST /order', 2 * each], ['GET /retry', each]], dim);
+    assert.equal(l[0].errors, dim === 'api' ? 2 : 0);
+  }
+  assert.deepEqual(await users('fn', 'nothing'), []);
+  assert.deepEqual(await users("x' OR 1=1 --", by.check.k), []);
+  const tr = (await c.get(`/api/app/shop/trend?mins=10&dim=fn&k=${by.place.k}`)).json;
+  assert.equal(tr.series[0].rows.reduce((a, r) => a + r.n, 0), 3);
+  // 볼 권한이 없는 계정은 읽지 못하고, 대상을 지우면 함께 지워진다
+  const other = await c.user('viewer', ['app:other']);
+  assert.notEqual((await c.get(`/api/app/shop/users?mins=10&dim=fn&k=${by.check.k}`, other)).status, 200);
+  await c.del('/api/targets/app/shop');
+  const db = c.db();
+  try { for (const n of ['fn_stats', 'use_stats']) assert.equal(db.prepare(`SELECT count(*) AS n FROM ${n}`).get().n, 0, n); } finally { db.close(); }
 });

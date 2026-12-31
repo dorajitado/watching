@@ -23,10 +23,10 @@ function check(t) {
   const spec = (s, where, before) => {
     if (!obj(s)) return `${where}: 모양이 잘못되었습니다`;
     if (s.metric) return [].concat(s.metric).every((n) => typeof n === 'string') ? (s.calc == null || ['now', 'rate', 'recent', 'resets', 'avg'].includes(s.calc) ? '' : `${where}: calc 는 now · rate · recent · resets · avg 중 하나입니다`) : `${where}: metric 은 글자입니다`;
-    const from = s.pct || s.minus || s.plus;
+    const from = s.pct || s.per || s.minus || s.plus;
     if (from) return Array.isArray(from) && from.length > 1 && from.every((x) => before.includes(x)) ? '' : `${where}: 앞에서 정한 값만 쓸 수 있습니다 (${[].concat(from).filter((x) => !before.includes(x)).join(', ')})`;
     if (s.rows) return conds(s.rows, where);
-    return `${where}: metric · pct · minus · plus · rows 중 하나가 있어야 합니다`;
+    return `${where}: metric · pct · per · minus · plus · rows 중 하나가 있어야 합니다`;
   };
   const alertIds = (Array.isArray(t.alerts) ? t.alerts : []).map((a) => a && a.id);
   const conds = (list, where) => (Array.isArray(list) && list.every((c) => Array.isArray(c) && cols.includes(c[0]) && CMP[c[1]] && (Number.isFinite(c[2]) || (typeof c[2] === 'string' && alertIds.includes(c[2].slice(1))))) ? '' : `${where}: 표에 있는 칸으로 [칸, 비교, 숫자] 처럼 적습니다`);

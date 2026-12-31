@@ -74,7 +74,7 @@ module.exports = function createAgentRoutes(S) {
           S.ingestProject = proj;
           try { ingest(msg); } finally { S.ingestProject = null; }
           if (msg && USAGE_KIND[msg.type] && msg.agent) ops.usage(USAGE_KIND[msg.type], String(msg.agent), size);
-          let back = msg && msg.type === 'app' ? takeDiag(String(msg.agent || '').slice(0, 80)) : msg && msg.type === 'db' ? dbmon.take(String(msg.agent || '').slice(0, 80)) : null;
+          let back = msg && msg.type === 'app' ? takeDiag(String(msg.agent || '').slice(0, 80), msg) : msg && msg.type === 'db' ? dbmon.take(String(msg.agent || '').slice(0, 80)) : null;
           if (msg && msg.type === 'app' && typeof msg.agent === 'string' && targets.has('app:' + msg.agent.slice(0, 80))) { const ctl = S.control.exchange({ ...msg, agent: msg.agent.slice(0, 80) }); if (ctl) back = { ...back, ctl }; } // 몰림 막기 설정이 바뀌었으면 실어 보낸다
           S.ha.heard(req);
           const peers = S.ha.peers(req);
@@ -147,7 +147,7 @@ module.exports = function createAgentRoutes(S) {
       }
       // Python 에이전트: 파일 세 개 (sitecustomize.py 는 받는 쪽에서 auto/ 폴더에 둔다)
       const PY = { 'python/watching_agent.py': 'python/watching_agent.py', 'python/watching_run.py': 'python/watching_run.py', 'python/sitecustomize.py': 'python/auto/sitecustomize.py' };
-      if (!PY[name] && !['install.sh', 'install.ps1', 'attach.sh', 'attach.ps1', 'server-agent.js', 'tracer.js', 'auto.js', 'methods.js', 'vendor/acorn.js', 'db-agent.js', 'snmp-agent.js'].includes(name)) return res.writeHead(404).end();
+      if (!PY[name] && !['install.sh', 'install.ps1', 'attach.sh', 'attach.ps1', 'server-agent.js', 'tracer.js', 'auto.js', 'methods.js', 'reqinfo.js', 'mq.js', 'vendor/acorn.js', 'db-agent.js', 'snmp-agent.js'].includes(name)) return res.writeHead(404).end();
       fs.readFile(path.join(__dirname, '..', 'agent', PY[name] || name), 'utf8', (err, text) => {
         if (err) return res.writeHead(404).end();
         // 설치 스크립트에는 "이 파일을 받은 주소"를 수집 서버 주소로 채워 준다

@@ -51,6 +51,8 @@ module.exports = function createOps({ storage }) {
     '/api/log-rules': (b) => ['로그 패턴 알림 변경', `${(b.rules || []).length}개: ${names(b.rules, (r) => r && r.pattern)}`],
     '/api/diag': (b) => ['원격 진단 실행', `${b.app} · ${b.kind}`],
     '/api/db-cmd': (b) => [b.kind === 'explain' ? 'DB 실행 계획 조회' : b.kind === 'terminate' ? 'DB 세션 끊기' : 'DB 쿼리 취소', `${b.name}${b.pid ? ' · 세션 ' + b.pid : ''}${b.sql ? ' · ' + clean(b.sql, 120) : ''}`],
+    '/api/rum-error': (b) => ['화면 에러 표시', `${clean(b.app, 60)} · ${clean(b.name, 100)} · ${{ done: '해결함', hide: '무시' }[b.state] || '표시 풀기'}`],
+    '/api/keep': (b) => ['보관 기간 변경', clean(JSON.stringify(b), 120)],
     '/api/mail-test': () => ['시험 메일 보내기', ''],
     '/api/ack': (b) => ['알림 확인 · 담당자 지정', `${clean(b.target, 60)} · ${clean(b.title, 80)}${b.owner ? ' · 담당 ' + clean(b.owner, 40) : ''}`],
     '/api/webhook-test': () => ['시험 웹훅 보내기', ''],
@@ -73,7 +75,7 @@ module.exports = function createOps({ storage }) {
     '/api/reports': (b) => ['보고서 정기 메일 설정 변경', `매일 ${b.daily ? '켬' : '끔'} · 매주 ${b.weekly ? '켬' : '끔'} · ${b.hour}시`],
     '/api/report-send': () => ['보고서 메일 지금 보내기', ''],
   };
-  function request(me, method, path, body, ip) {
+  function request(me, method, path, body, ip, ok = true) {
     let action, detail;
     const f = LABEL[path];
     if (f) [action, detail] = f(body || {});
@@ -81,7 +83,7 @@ module.exports = function createOps({ storage }) {
     else if (method === 'DELETE' && path.startsWith('/api/targets/')) { action = '대상 지우기 (기록 포함)'; detail = dec(path.slice(13)).replace('/', ' · '); }
     else if (method === 'DELETE') { action = '삭제'; detail = dec(path.replace(/^\/api\//, '')); }
     else { action = '변경'; detail = path; }
-    ins.run(Date.now(), me.name, me.role, action, clean(detail, 300), clean(ip, 60), 1);
+    ins.run(Date.now(), me.name, me.role, action, clean(String(detail).replace(/\bundefined\b/g, '(비어 있음)'), 300), clean(ip, 60), ok ? 1 : 0);
   }
   // 로그인 · 계정 관련 (auth 모듈의 결과를 보고 남긴다)
   function auth(me, method, path, body, status, ip) {
@@ -96,6 +98,7 @@ module.exports = function createOps({ storage }) {
     else if (path === '/api/auth/password') action = '비밀번호 변경';
     else if (path === '/api/users' && method === 'POST') { action = '계정 추가'; detail = `${clean(body.name, 40)} (${body.role === 'admin' ? '관리자' : '보기 전용'})`; }
     else if (path.startsWith('/api/users/') && path.endsWith('/scope')) { action = '볼 수 있는 대상 변경'; const sc = Array.isArray(body.scope) ? body.scope : []; detail = `${dec(path.slice(11, -6))}: ${sc.length ? sc.slice(0, 8).join(', ') + (sc.length > 8 ? ` 외 ${sc.length - 8}` : '') : '전체'}`; }
+    else if (path.startsWith('/api/users/') && path.endsWith('/role')) { action = '계정 권한 변경'; detail = `${dec(path.slice(11, -5))} → ${body.role === 'admin' ? '관리자' : '보기 전용'}`; }
     else if (path.startsWith('/api/users/') && method === 'DELETE') { action = '계정 삭제'; detail = dec(path.slice(11)); }
     else return;
     ins.run(Date.now(), who, role, action, clean(detail, 300), clean(ip, 60), ok);

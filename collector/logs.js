@@ -1,10 +1,10 @@
 // 로그: 서버의 로그 파일(서버 에이전트가 읽어 보냄)과 애플리케이션이 찍은 로그(자동 부착 에이전트가 보냄)를
 // 모아 저장하고, 검색하고, 정해 둔 문자열이 나오면 알린다.
 //  - 애플리케이션 로그에는 그 줄을 남긴 요청(트랜잭션) 번호가 붙어, 요청 상세에서 바로 볼 수 있다.
-//  - 보관: 3일, 전체 100만 줄까지. 한 줄은 2,000자까지.
+//  - 보관: 기본 3일(관리 → 수집 서버에서 바꾼다), 전체 100만 줄까지. 한 줄은 2,000자까지.
 const crypto = require('node:crypto');
 
-const KEEP_MS = 3 * 24 * 3600 * 1000;
+const F = require('./logfields');
 const MAX_ROWS = 1000000;
 const MAX_LINE = 8000; // 여러 줄로 묶인 예외 스택까지 담는다
 const LEVELS = ['error', 'warn', 'info', 'debug'];
@@ -15,6 +15,7 @@ module.exports = function createLogs({ storage, setAlert, txFind }) {
   db.exec(`
     CREATE TABLE IF NOT EXISTS logs (id INTEGER PRIMARY KEY AUTOINCREMENT, t REAL, kind TEXT, name TEXT, src TEXT, lv TEXT, tx TEXT, msg TEXT);
     CREATE INDEX IF NOT EXISTS logs_i ON logs (kind, name, t);
+    CREATE INDEX IF NOT EXISTS logs_t ON logs (t);
     CREATE INDEX IF NOT EXISTS logs_tx ON logs (tx) WHERE tx IS NOT NULL;
   `);
   const ins = db.prepare('INSERT INTO logs (t, kind, name, src, lv, tx, msg) VALUES (?, ?, ?, ?, ?, ?, ?)');
@@ -97,7 +98,7 @@ module.exports = function createLogs({ storage, setAlert, txFind }) {
         if (q.n >= 3000) { dropped.set(`${kind}:${name}`, (dropped.get(`${kind}:${name}`) || 0) + 1); continue; }
         q.n++;
         const line = {
-          t: Number.isFinite(l.t) && Math.abs(l.t - now) < 3600000 ? l.t : now,
+          t: Number.isFinite(l.t) && l.t - now < 60000 && now - l.t < 86400000 ? Math.min(l.t, now) : now,
           src: String(l.src || '').slice(0, 200),
           lv: LEVELS.includes(l.lv) ? l.lv : 'info',
           tx: typeof l.tx === 'string' && /^[a-f0-9]{6,32}$/.test(l.tx) ? l.tx : findTx(l.msg),
@@ -116,21 +117,36 @@ module.exports = function createLogs({ storage, setAlert, txFind }) {
   }
 
   // ---------- 찾기 ----------
+  // 항목으로 찾기(status:500, ms>=1000)는 줄을 풀어 보아야 안다. 낱말로 먼저 거른 뒤 남은 줄에만 쓴다
+  const canField = typeof db.function === 'function';
+  if (canField) db.function('logterm', { deterministic: true, varargs: false }, (msg, key, op, v) => (F.match(msg, { key, op, v }) ? 1 : 0));
   const likeEsc = (s) => s.replace(/[\\%_]/g, (c) => '\\' + c);
   function search(p) {
     const where = [];
     const args = [];
+    let range = [0, 0];
     if (p.tx) { where.push('tx = ?'); args.push(String(p.tx)); }
     else {
-      where.push('kind = ? AND name = ? AND t >= ? AND t <= ?');
-      args.push(String(p.kind), String(p.name), Number(p.from) || Date.now() - 900000, Number(p.to) || Date.now());
+      // targets: 여러 대상을 한 번에 (볼 수 있는 것만 넘어온다). null 이면 전부
+      if (p.targets === undefined) { where.push('kind = ? AND name = ?'); args.push(String(p.kind), String(p.name)); }
+      else if (p.targets) { const ts = p.targets.slice(0, 400); where.push(ts.length ? `(kind, name) IN (VALUES ${ts.map(() => '(?, ?)').join(', ')})` : '0'); for (const [k, n] of ts) args.push(k, n); }
+      range = [Number(p.from) || Date.now() - 900000, Number(p.to) || Date.now()];
+      where.push('t >= ? AND t <= ?'); args.push(...range);
     }
     if (LEVELS.includes(p.lv)) { where.push('lv = ?'); args.push(p.lv); }
     else if (p.lv === 'warn+') where.push("lv IN ('error', 'warn')");
     if (p.src) { where.push('src = ?'); args.push(String(p.src)); }
     // 띄어 쓴 낱말은 모두 들어 있어야 한다. 큰따옴표로 묶으면 그대로 찾는다.
-    const words = String(p.q || '').slice(0, 200).match(/"[^"]+"|\S+/g) || [];
-    for (const w of words.slice(0, 6)) {
+    for (const w of (String(p.q || '').slice(0, 200).match(/-?[\w.\-]+(?:>=|<=|[><:=])"[^"]+"|"[^"]+"|\S+/g) || []).slice(0, 6)) {
+      const f = canField && !w.startsWith('"') ? F.term(w) : null;
+      if (f) { // 항목이 없는 줄에서도 적은 그대로 찾을 수 있게, "이름:값" 이라는 글자가 있는 줄도 함께 찾는다
+        const plain = !f.not && f.op === ':' ? "msg LIKE ? ESCAPE '\\' OR " : '';
+        where.push(f.not ? `NOT (msg LIKE ? ESCAPE '\\' AND logterm(msg, ?, ?, ?))` : `(${plain}(msg LIKE ? ESCAPE '\\' AND logterm(msg, ?, ?, ?)))`);
+        if (plain) args.push(`%${likeEsc(w.replace(/"/g, ''))}%`);
+        // 접속 기록의 항목 이름(status 등)은 줄에 글자로 없으므로, 값이 정확할 때는 값으로 · 아니면 거르지 않는다
+        args.push(f.op === ':' && !f.v.endsWith('*') ? `%${likeEsc(f.v)}%` : /^(status|bytes|ip|path|method|user|agent|referer)$/i.test(f.key) ? '%' : `%${likeEsc(f.key.split('.').pop())}%`, f.key, f.op, f.v);
+        continue;
+      }
       const neg = w.startsWith('-') && w.length > 1;
       where.push(`msg ${neg ? 'NOT ' : ''}LIKE ? ESCAPE '\\'`);
       args.push(`%${likeEsc((neg ? w.slice(1) : w).replace(/^"|"$/g, ''))}%`);
@@ -140,23 +156,45 @@ module.exports = function createLogs({ storage, setAlert, txFind }) {
     const before = Math.max(0, Math.round(Number(p.before)) || 0);
     const rows = db.prepare(`SELECT id, t, src, lv, tx, msg, kind, name FROM logs WHERE ${W}${before ? ' AND id < ?' : ''} ORDER BY id DESC LIMIT ?`).all(...args, ...(before ? [before] : []), limit);
     if (p.tx) return { rows: rows.reverse(), total: rows.length };
-    const from = args[2];
-    const to = args[3];
+    for (const r of rows) { const f = F.fieldsOf(r.msg); if (Object.keys(f).length) r.f = f; }
+    const [from, to] = range;
+    // by: 이 항목의 값이 무엇이 많은지 (조건에 맞는 최근 2만 줄에서)
+    if (p.by) {
+      const by = new Map(); let n = 0, num = 0, sum = 0, max = -Infinity;
+      for (const r of db.prepare(`SELECT msg FROM logs WHERE ${W} ORDER BY id DESC LIMIT 20000`).iterate(...args)) {
+        n++;
+        const v = F.pick(F.fieldsOf(r.msg), String(p.by)); if (v == null) continue;
+        by.set(v, (by.get(v) || 0) + 1);
+        if (typeof v === 'number') { num++; sum += v; if (v > max) max = v; }
+      }
+      const has = [...by.values()].reduce((a, b) => a + b, 0);
+      return { by: String(p.by), seen: n, has, kinds: by.size, num: num && num === has ? { avg: sum / num, max } : null, top: [...by].sort((a, b) => b[1] - a[1]).slice(0, 20) };
+    }
     const step = Math.max(1000, Math.ceil((to - from) / 60 / 1000) * 1000);
     const hist = db.prepare(`SELECT CAST((t - ?) / ? AS INTEGER) AS b, lv, COUNT(*) AS n FROM logs WHERE ${W} GROUP BY b, lv`).all(from, step, ...args);
     const total = hist.reduce((a, h) => a + h.n, 0);
-    const srcs = db.prepare('SELECT src, COUNT(*) AS n FROM logs WHERE kind = ? AND name = ? AND t >= ? AND t <= ? GROUP BY src ORDER BY n DESC LIMIT 30').all(args[0], args[1], from, to);
-    return { rows, total, from, to, step, hist, srcs, dropped: dropped.get(`${p.kind}:${p.name}`) || 0 };
+    const srcs = p.targets !== undefined ? [] : db.prepare('SELECT src, COUNT(*) AS n FROM logs WHERE kind = ? AND name = ? AND t >= ? AND t <= ? GROUP BY src ORDER BY n DESC LIMIT 30').all(args[0], args[1], from, to);
+    const names = p.targets === undefined ? undefined : db.prepare(`SELECT kind, name, COUNT(*) AS n, SUM(lv = 'error') AS err FROM logs WHERE ${W} GROUP BY kind, name ORDER BY n DESC LIMIT 50`).all(...args);
+    return { rows, total, from, to, step, hist, srcs, names, dropped: dropped.get(`${p.kind}:${p.name}`) || 0 };
+  }
+
+  // 한 줄의 앞뒤: 같은 대상 · 같은 파일에서 그 줄 전후로 남은 것
+  function around(id, n = 30) {
+    const me = db.prepare('SELECT id, t, src, lv, tx, msg, kind, name FROM logs WHERE id = ?').get(id);
+    if (!me) return null;
+    const get = (cmp, dir) => db.prepare(`SELECT id, t, src, lv, tx, msg, kind, name FROM logs WHERE kind = ? AND name = ? AND src IS ? AND id ${cmp} ? ORDER BY id ${dir} LIMIT ?`).all(me.kind, me.name, me.src, id, n);
+    return { me, rows: [...get('<', 'DESC').reverse(), me, ...get('>', 'ASC')] };
   }
 
   setInterval(() => {
-    storage.purgeOld('logs', ['kind', 'name'], 't', Date.now() - KEEP_MS);
+    storage.purgeOld('logs', ['kind', 'name'], 't', Date.now() - storage.keepLogMs);
     const max = db.prepare('SELECT MAX(id) AS m FROM logs').get().m || 0;
     if (max > MAX_ROWS) db.prepare('DELETE FROM logs WHERE id <= ?').run(max - MAX_ROWS);
   }, 600000).unref();
 
   return {
     ingest,
+    around,
     search,
     rules: () => rules.map((r) => ({ ...r, firing: [...hits.entries()].filter(([k]) => k.startsWith(`log:${r.id}:`)).map(([, h]) => ({ kind: h.kind, name: h.name, n: h.n, sample: h.sample })) })),
     setRules(list) {

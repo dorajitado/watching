@@ -8,6 +8,7 @@
 // 애플리케이션이 뜨기 전에 먼저 올라와서 아래를 가로챈다.
 //   - 들어오는 HTTP 요청          → 트랜잭션 1건
 //   - PostgreSQL 쿼리(pg)          → SQL 구간 (문장, 소요 시간, 행 수, 에러)
+//   - Redis · MongoDB · RabbitMQ · Kafka 호출과, 메시지를 받아 처리한 일 (mq.js)
 //   - MySQL 쿼리(mysql2)           → SQL 구간 (query · execute, 커넥션 · 풀 · promise 방식 모두)
 //   - SQL Server(mssql) · Oracle(oracledb) → SQL 구간 (query · batch · execute / execute · executeMany)
 //   - 나가는 fetch 호출            → 외부 호출 구간
@@ -18,6 +19,7 @@
 //   WATCHING_URL  수집 서버 주소 (기본: http://127.0.0.1:7700)
 //   WATCHING_KEY  프로젝트 키 (수집 서버와 다른 서버에서 보낼 때)
 //   WATCHING_CLIENT_IP=0  접속한 쪽의 IP 를 보내지 않는다
+//   WATCHING_HTTP_DETAIL=0  요청의 주소 · 헤더 · 응답 코드를 남기지 않는다 (WATCHING_HTTP_BODY=1 이면 보낸 본문까지. 자세한 것은 reqinfo.js)
 //   WATCHING_CONTROL=0    "몰림 막기"(동시 처리 제한)를 받지 않는다
 //   WATCHING_METHODS  함수 흐름을 잴 범위. 비워 두면 내 코드 전부, 0 이면 끔 (자세한 것은 methods.js)
 // 아래 둘은 기본으로 꺼져 있다. 실제 데이터가 수집 서버로 나가므로 개인정보가 있는 서비스에서는 주의해서 켠다.
@@ -38,6 +40,8 @@ const { createTracer } = require('./tracer');
 
 const COLLECTOR = (process.env.WATCHING_URL || 'http://127.0.0.1:7700').replace(/\/$/, '');
 const APP = process.env.WATCHING_APP || path.basename(process.argv[1] || 'app', '.js');
+let reqinfo = { begin: () => null, isSecret: () => false };
+try { reqinfo = require('./reqinfo.js'); } catch { /* 파일을 손으로 옮기며 빠뜨렸다: 요청 정보만 남지 않는다 */ }
 const CLIENT_IP = process.env.WATCHING_CLIENT_IP !== '0'; // 접속한 쪽의 주소도 보낸다 (공인 IP 는 수집 서버가 끝자리를 가리고 저장한다)
 const SQL_PARAMS = process.env.WATCHING_SQL_PARAMS === '1';
 const SQL_RAW = process.env.WATCHING_SQL_RAW === '1';
@@ -78,7 +82,8 @@ const routeOf = (url) =>
   (url || '/')
     .split('?')[0]
     .split('/')
-    .map((seg) => (/^\d+$/.test(seg) || /^[0-9a-f-]{24,}$/i.test(seg) ? ':id' : seg))
+    // 뒤쪽 조건: /reset-password/8f3a99bc 처럼 비밀을 뜻하는 칸 뒤의 번호. 기능 이름에 남으면 안 되고, 요청마다 달라 기능이 끝없이 늘어난다
+    .map((seg, i, all) => (/^\d+$/.test(seg) || /^[0-9a-f-]{24,}$/i.test(seg) || (i && seg.length >= 8 && /\d/.test(seg) && reqinfo.isSecret(all[i - 1])) ? ':id' : seg))
     .join('/');
 
 // 실패한 까닭: 마지막으로 난 예외의 말. 그것이 'HTTP 500' 뿐이면 어느 호출이 그렇게 답했는지 적는다.
@@ -140,6 +145,7 @@ Server.prototype.emit = function (event, req, res) {
   // (삼키면 애플리케이션의 에러 처리가 돌지 않아 로그도 없이 응답이 멈춘다)
   let ret = true;
   let thrown = null;
+  const was = reqinfo.begin(req);
   tracer
     .transaction(`${req.method} ${routeOf(req.url)}`, () =>
       new Promise((resolve, reject) => {
@@ -161,7 +167,7 @@ Server.prototype.emit = function (event, req, res) {
       }),
       req.headers['x-watching-rum'], // 브라우저 에이전트가 붙인 번호
       req.headers.traceparent, // 호출한 쪽 서비스가 붙인 추적 번호
-      CLIENT_IP ? { ip: req.socket && req.socket.remoteAddress, fwd: req.headers['x-forwarded-for'] } : null,
+      { ...(CLIENT_IP ? { ip: req.socket && req.socket.remoteAddress, fwd: req.headers['x-forwarded-for'] } : {}), http: was && (() => reqinfo.finish(req, res, was)) },
     )
     .catch(() => {});
   if (thrown) throw thrown[0];
@@ -571,8 +577,12 @@ let myDone = false;
 let msDone = false;
 let oraDone = false;
 let onSonic = null; // 로그 수집이 켜져 있으면 아래에서 채운다
+// Redis · MongoDB · RabbitMQ · Kafka (mq.js). WATCHING_MQ=0 이면 끈다
+let onMq = null;
+if (process.env.WATCHING_MQ !== '0') { try { onMq = require('./mq.js')(tracer); } catch { /* 파일을 손으로 옮기며 빠뜨렸다: 이 호출들만 남지 않는다 */ } }
 Module._load = function (request, parent) {
   const exported = load.apply(this, arguments);
+  if (onMq && exported && typeof request === 'string') { try { onMq(request, parent, exported); } catch (e) { console.error(`[watching] ${request.slice(-60)} 연결 실패: ${e.message}`); } }
   if (request === 'sonic-boom' && onSonic && typeof exported === 'function') return onSonic(exported);
   if (typeof request !== 'string' || !exported || (pgDone && myDone && msDone && oraDone)) return exported;
   const at = path.isAbsolute(request) ? PKG.exec(request) : null; // 경로로 들어온 경우: [, 패키지 이름, 패키지 안의 파일]

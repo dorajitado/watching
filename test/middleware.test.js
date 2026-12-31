@@ -22,7 +22,7 @@ test('제품 목록: 12개이고, 준비 방법과 알림 설명이 들어 있�
   assert.equal(r.json.list.length, 12);
   const rb = r.json.list.find((t) => t.id === 'rabbitmq');
   assert.match(rb.prep.code, /rabbitmq_prometheus/);
-  assert.deepEqual(rb.alerts.map((a) => a.id), ['down', 'backlog', 'noconsumer']);
+  assert.deepEqual(rb.alerts.map((a) => a.id), ['down', 'backlog', 'noconsumer', 'memory', 'diskfull']);
   assert.match(rb.alerts[1].about, /1,000개 초과 · 60초/);
 });
 
@@ -77,7 +77,7 @@ test('추가하면 바로 읽고, 표와 그래프가 나온다. 컨슈머가 �
   assert.ok(await alertOf('mq', '컨슈머 없음 해소'));
   const v = (await c.get('/api/mw/mq')).json;
   assert.ok(v.points.length >= 2);
-  assert.equal(v.charts.length, 4);
+  assert.equal(v.charts.length, 8);
 });
 
 test('꺼지면 "응답 없음"을 알리고, 그동안 다른 알림은 건드리지 않는다. 다시 켜지면 해소된다', async () => {
@@ -102,7 +102,7 @@ test('기준을 끄면 울리던 알림이 조용히 내려가고, 직접 더한
   assert.equal(ev.level, 'serious');
   assert.match(ev.detail, /접속 18개 \(기준 10개 초과\)/);
   const v = (await c.get('/api/mw/cache')).json;
-  assert.deepEqual(v.alerts.map((a) => [a.id.startsWith('c') && a.mine ? 'own' : a.id, a.on]), [['down', true], ['mem', false], ['evicted', true], ['own', true]]);
+  assert.deepEqual(v.alerts.map((a) => [a.id.startsWith('c') && a.mine ? 'own' : a.id, a.on]), [['down', true], ['mem', false], ['evicted', true], ['rejected', true], ['link', true], ['own', true]]);
   assert.deepEqual(v.firing.length, 1);
   assert.ok(!(await c.events()).some((e) => e.title === '메모리가 거의 참 해소'));
 });

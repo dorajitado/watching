@@ -32,9 +32,12 @@ import watching.rt.Hooks;
 final class WatchingWeaver implements ClassFileTransformer {
   static final String HOOKS = "watching/rt/Hooks";
   static final String ENTER = "(ILjava/lang/Object;Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;";
+  static final String ENTERALL = "(ILjava/lang/Object;[Ljava/lang/Object;)Ljava/lang/Object;";
   static final String EXIT = "(Ljava/lang/Object;Ljava/lang/Object;Ljava/lang/Throwable;J)V";
   static final String SUFFIX = "$watching";
+  static boolean mq = true; // Redis · MongoDB · 메시지 큐 추적 (WATCHING_MQ=0 이면 끈다)
   static final int PREPARE = 100; // Connection.prepareStatement: try 없이 결과만 넘겨주는 다른 모양
+  static final int ROWS = 102; // ResultSet.next: 읽은 줄 수와 시간
   static final int CARRY = 101; // 감싸지 않고, 들어온 요청(첫째 인자)을 추적 번호가 실린 것으로 바꾸는 명령만 앞에 넣는다
 
   // 이름이 정해져 있는 대상: 클래스 → { 종류, 메서드 이름, 인자 부분 }
@@ -77,7 +80,54 @@ final class WatchingWeaver implements ClassFileTransformer {
     { "org/apache/tomcat/jdbc/pool/DataSourceProxy", Hooks.POOL, "getConnection", "()" },
     { "org/apache/commons/dbcp2/BasicDataSource", Hooks.POOL, "getConnection", "()" },
     { "org/apache/tomcat/dbcp/dbcp2/BasicDataSource", Hooks.POOL, "getConnection", "()" },
+    // Redis: Jedis 4 · 5. 명령 하나는 Connection.executeCommand, 묶음은 sync · exec
+    { "redis/clients/jedis/Connection", Hooks.JEDIS, "executeCommand", "(Lredis/clients/jedis/CommandArguments;)" },
+    { "redis/clients/jedis/Connection", Hooks.JEDIS, "executeCommand", "(Lredis/clients/jedis/CommandObject;)" },
+    { "redis/clients/jedis/Connection", Hooks.JSEND, "sendCommand", "(Lredis/clients/jedis/CommandArguments;)" },
+    // Jedis 클래스에는 executeCommand 를 거치지 않고 보내고 받는 것도 있다. 이름은 안에서 부르는 sendCommand 에서 얻는다 (ping 은 풀이 확인하느라 부르므로 뺀다)
+    { "redis/clients/jedis/Jedis", Hooks.JCALL, "publish", "(" }, { "redis/clients/jedis/Jedis", Hooks.JCALL, "sendCommand", "(" }, { "redis/clients/jedis/Jedis", Hooks.JCALL, "sendBlockingCommand", "(" },
+    { "redis/clients/jedis/Jedis", Hooks.JCALL, "flushAll", "(" }, { "redis/clients/jedis/Jedis", Hooks.JCALL, "flushDB", "(" }, { "redis/clients/jedis/Jedis", Hooks.JCALL, "dbSize", "(" },
+    { "redis/clients/jedis/Jedis", Hooks.JCALL, "watch", "(" }, { "redis/clients/jedis/Jedis", Hooks.JCALL, "unwatch", "(" }, { "redis/clients/jedis/Jedis", Hooks.JCALL, "echo", "(" },
+    { "redis/clients/jedis/Jedis", Hooks.JCALL, "move", "(" }, { "redis/clients/jedis/Jedis", Hooks.JCALL, "swapDB", "(" }, { "redis/clients/jedis/Jedis", Hooks.JCALL, "scriptLoad", "(" }, { "redis/clients/jedis/Jedis", Hooks.JCALL, "scriptExists", "(" },
+    { "redis/clients/jedis/Pipeline", Hooks.JPIPE, "sync", "()" },
+    { "redis/clients/jedis/Pipeline", Hooks.JPIPE, "syncAndReturnAll", "()" },
+    { "redis/clients/jedis/MultiNodePipelineBase", Hooks.JPIPE, "sync", "()" },
+    { "redis/clients/jedis/Transaction", Hooks.JEXEC, "exec", "()" },
+    { "redis/clients/jedis/ReliableTransaction", Hooks.JEXEC, "exec", "()" },
+    { "redis/clients/jedis/TransactionBase", Hooks.JEXEC, "exec", "()" },
+    // Redis: Lettuce 6 (Spring Data Redis 의 기본). sync · async · reactive 모두 여기서 보낸다
+    { "io/lettuce/core/RedisChannelHandler", Hooks.LETTUCE, "dispatch", "(Lio/lettuce/core/protocol/RedisCommand;)" },
+    { "io/lettuce/core/RedisChannelHandler", Hooks.LETMANY, "dispatch", "(Ljava/util/Collection;)" },
+    { "io/lettuce/core/RedisChannelHandler", Hooks.LETAUTO, "setAutoFlushCommands", "(Z)" },
+    { "io/lettuce/core/RedisChannelHandler", Hooks.LETFLUSH, "flushCommands", "()" },
+    { "org/springframework/data/redis/connection/lettuce/LettuceConnection", Hooks.PIPEOPEN, "openPipeline", "()" },
+    { "org/springframework/data/redis/connection/lettuce/LettuceConnection", Hooks.PIPECLOSE, "closePipeline", "()" },
+    // MongoDB (mongodb-driver-sync 4 · 5): 실행 하나를 감싸고, 실제로 보내는 명령에서 이름을 얻는다
+    { "com/mongodb/client/internal/MongoClientDelegate$DelegateOperationExecutor", Hooks.MONGOOP, "execute", "(Lcom/mongodb/internal/operation/" },
+    { "com/mongodb/client/internal/MongoClusterImpl$OperationExecutorImpl", Hooks.MONGOOP, "execute", "(Lcom/mongodb/internal/operation/" },
+    { "com/mongodb/internal/connection/InternalStreamConnection", Hooks.MONGO, "sendAndReceive", "(Lcom/mongodb/internal/connection/CommandMessage;" },
+    // RabbitMQ (amqp-client 5): 받는 쪽(handleDelivery)은 이름이 정해져 있지 않아 아래 transform 에서 찾는다
+    { "com/rabbitmq/client/impl/ChannelN", Hooks.RABBITPUB, "basicPublish", "(Ljava/lang/String;Ljava/lang/String;ZZLcom/rabbitmq/client/AMQP$BasicProperties;[B)" },
+    { "com/rabbitmq/client/impl/ChannelN", Hooks.RABBITSUB, "basicConsume", "(Ljava/lang/String;ZLjava/lang/String;ZZLjava/util/Map;Lcom/rabbitmq/client/Consumer;)" },
+    // Spring AMQP: 메시지를 @RabbitListener 에 건네는 자리 (받는 스레드와 처리하는 스레드가 다르다)
+    { "org/springframework/amqp/rabbit/listener/AbstractMessageListenerContainer", Hooks.RABBITLISTEN, "executeListener", "(Lcom/rabbitmq/client/Channel;" },
+    // Kafka (kafka-clients) 와 Spring Kafka 가 @KafkaListener 에 건네는 자리 (기록 하나씩 · 묶음)
+    { "org/apache/kafka/clients/producer/KafkaProducer", Hooks.KAFKASEND, "send", "(Lorg/apache/kafka/clients/producer/ProducerRecord;Lorg/apache/kafka/clients/producer/Callback;)" },
+    { "org/springframework/kafka/listener/KafkaMessageListenerContainer$ListenerConsumer", Hooks.KAFKAGOT, "doInvokeOnMessage", "(Lorg/apache/kafka/clients/consumer/ConsumerRecord;)" },
+    { "org/springframework/kafka/listener/KafkaMessageListenerContainer$ListenerConsumer", Hooks.KAFKAGOT, "invokeBatchOnMessageWithRecordsOrList", "(Lorg/apache/kafka/clients/consumer/ConsumerRecords;" },
+    { "org/springframework/kafka/listener/KafkaMessageListenerContainer$ListenerConsumer", Hooks.KAFKAGOT, "doInvokeBatchOnMessage", "(Lorg/apache/kafka/clients/consumer/ConsumerRecords;" },
   };
+
+  // RabbitMQ 의 메시지를 받는 메서드. 애플리케이션이 만든 Consumer 와, 람다(DeliverCallback)를 감싼 라이브러리의 것 모두 이 모양이다
+  static final String TAKES = "(Ljava/lang/String;Lcom/rabbitmq/client/Envelope;Lcom/rabbitmq/client/AMQP$BasicProperties;[B)V";
+  // 받기만 하고 처리는 다른 데서 하는 것은 뺀다: Spring 의 것(위의 executeListener 에서 잰다) · 답을 기다리는 RPC · 아무 일도 하지 않는 부모 클래스
+  static boolean taker(String name) { return mq && !name.startsWith("org/springframework/amqp/") && !name.startsWith("com/rabbitmq/client/Rpc") && !name.equals("com/rabbitmq/client/DefaultConsumer"); }
+
+  // 캐시 · 문서 저장소 · 메시지 큐의 클래스인가
+  static boolean isMq(String name) {
+    return name.startsWith("redis/clients/") || name.startsWith("io/lettuce/") || name.startsWith("com/mongodb/") || name.startsWith("com/rabbitmq/") || name.startsWith("org/apache/kafka/")
+      || name.startsWith("org/springframework/data/redis/") || name.startsWith("org/springframework/amqp/") || name.startsWith("org/springframework/kafka/");
+  }
 
   static int API; // 이 JDK 의 ASM 이 아는 가장 높은 단계
   static final AtomicInteger woven = new AtomicInteger(), failed = new AtomicInteger();
@@ -114,16 +164,21 @@ final class WatchingWeaver implements ClassFileTransformer {
     try {
       // 한 클래스에서 감쌀 메서드가 여럿일 수 있다 (send 와 sendAsync)
       List<Object[]> fixed = null;
-      for (Object[] f : FIXED) if (name.equals(f[0])) { if (fixed == null) fixed = new ArrayList<Object[]>(); fixed.add(f); }
+      for (Object[] f : FIXED) if (name.equals(f[0]) && (mq || !isMq(name))) { if (fixed == null) fixed = new ArrayList<Object[]>(); fixed.add(f); }
       if (fixed != null) return done(name, weave(buf, name, 0, fixed.toArray(new Object[0][])));
       if (loader == null || name.startsWith("java/") || name.startsWith("jdk/") || name.startsWith("sun/") || name.startsWith("com/sun/") || name.startsWith("watching/")) return null;
-      if (mine(name, pd)) { byte[] out = weaveMethods(buf, name); if (out != null) return done(name, out); }
-      if (!mentions(buf)) return null; // 대부분의 클래스는 여기서 끝난다
+      byte[] out = mine(name, pd) ? weaveMethods(buf, name) : null;
+      int m = mentions(buf);
+      if ((m & 2) != 0 && taker(name)) { byte[] b = weave(out == null ? buf : out, name, 0, new Object[][] { { name, Hooks.RABBITGOT, "handleDelivery", TAKES } }); if (b != null) out = b; }
+      if (out != null) return done(name, out);
+      if ((m & 1) == 0) return null; // 대부분의 클래스는 여기서 끝난다
       ClassReader cr = new ClassReader(buf);
       if ((cr.getAccess() & Opcodes.ACC_INTERFACE) != 0) return null;
       int k = kindOf(cr, loader, 0);
       if (k == 1) return done(name, weave(buf, name, Hooks.SQL, null, null));
       if (k == 2) return done(name, weave(buf, name, PREPARE, null, null));
+      if (k == 3) return done(name, weave(buf, name, ROWS, null, null));
+      if (k == 4) return done(name, weave(buf, name, Hooks.DBCONN, null, null));
       return null;
     } catch (Throwable e) {
       failed.incrementAndGet();
@@ -305,18 +360,21 @@ final class WatchingWeaver implements ClassFileTransformer {
     return out;
   }
 
-  // 클래스 파일 안에 "execute" 또는 "prepare" 라는 글자가 있는가 (없으면 JDBC 문장 · 커넥션 구현일 수 없다)
-  static boolean mentions(byte[] b) {
-    int n = b.length - 7;
-    for (int i = 10; i < n; i++) {
+  // 클래스 파일 안에 있는 글자. 1: "execute" · "prepare" · "ResultS" · "sql/Driv" (없으면 JDBC 구현일 수 없다), 2: "handleDe" (없으면 RabbitMQ 의 받는 객체일 수 없다)
+  static int mentions(byte[] b) {
+    int n = b.length - 7, got = 0;
+    for (int i = 10; i < n && got != 3; i++) {
       byte c = b[i];
-      if (c == 'e' && b[i + 1] == 'x' && b[i + 2] == 'e' && b[i + 3] == 'c' && b[i + 4] == 'u' && b[i + 5] == 't' && b[i + 6] == 'e') return true;
-      if (c == 'p' && b[i + 1] == 'r' && b[i + 2] == 'e' && b[i + 3] == 'p' && b[i + 4] == 'a' && b[i + 5] == 'r' && b[i + 6] == 'e') return true;
+      if (c == 'h' && b[i + 1] == 'a' && b[i + 2] == 'n' && b[i + 3] == 'd' && b[i + 4] == 'l' && b[i + 5] == 'e' && b[i + 6] == 'D' && b[i + 7] == 'e') got |= 2;
+      if (c == 'e' && b[i + 1] == 'x' && b[i + 2] == 'e' && b[i + 3] == 'c' && b[i + 4] == 'u' && b[i + 5] == 't' && b[i + 6] == 'e') got |= 1;
+      if (c == 'p' && b[i + 1] == 'r' && b[i + 2] == 'e' && b[i + 3] == 'p' && b[i + 4] == 'a' && b[i + 5] == 'r' && b[i + 6] == 'e') got |= 1;
+      if (c == 'R' && b[i + 1] == 'e' && b[i + 2] == 's' && b[i + 3] == 'u' && b[i + 4] == 'l' && b[i + 5] == 't' && b[i + 6] == 'S') got |= 1; // ResultSet
+      if (c == 'q' && b[i + 1] == 'l' && b[i + 2] == '/' && b[i + 3] == 'D' && b[i + 4] == 'r' && b[i + 5] == 'i' && b[i + 6] == 'v') got |= 1; // java/sql/Driver
     }
-    return false;
+    return got;
   }
 
-  // 이 클래스가 java.sql.Statement(1) 또는 Connection(2) 을 구현하는가.
+  // 이 클래스가 java.sql.Statement(1) · Connection(2) · ResultSet(3) · Driver(4) 를 구현하는가.
   // 클래스를 읽어 들이지 않고, 클래스 파일의 머리 부분(부모 · 인터페이스 이름)만 따라 올라가며 확인한다.
   int kindOf(ClassReader cr, ClassLoader loader, int depth) {
     int k = 0;
@@ -328,7 +386,7 @@ final class WatchingWeaver implements ClassFileTransformer {
   int kindOfName(String name, ClassLoader loader, int depth) {
     if (name.startsWith("java/sql/")) {
       if (name.equals("java/sql/Statement") || name.equals("java/sql/PreparedStatement") || name.equals("java/sql/CallableStatement")) return 1;
-      return name.equals("java/sql/Connection") ? 2 : 0;
+      return name.equals("java/sql/Connection") ? 2 : name.equals("java/sql/ResultSet") ? 3 : name.equals("java/sql/Driver") ? 4 : 0;
     }
     if (name.startsWith("java/") || name.startsWith("javax/") || name.startsWith("jdk/") || name.startsWith("sun/") || depth > 30) return 0;
     Integer hit = kinds.get(name);
@@ -348,6 +406,8 @@ final class WatchingWeaver implements ClassFileTransformer {
     if ((access & (Opcodes.ACC_ABSTRACT | Opcodes.ACC_NATIVE | Opcodes.ACC_STATIC)) != 0) return false;
     if (fixedName != null) return name.equals(fixedName) && desc.startsWith(fixedArgs);
     if ((access & Opcodes.ACC_PUBLIC) == 0) return false;
+    if (kind == ROWS) return name.equals("next") && desc.equals("()Z");
+    if (kind == Hooks.DBCONN) return name.equals("connect") && desc.equals("(Ljava/lang/String;Ljava/util/Properties;)Ljava/sql/Connection;");
     if (kind == Hooks.SQL) return name.equals("execute") || name.equals("executeQuery") || name.equals("executeUpdate") || name.equals("executeBatch") || name.equals("executeLargeUpdate") || name.equals("executeLargeBatch");
     if (kind == PREPARE) {
       if (!name.equals("prepareStatement") && !name.equals("prepareCall")) return false;
@@ -382,12 +442,23 @@ final class WatchingWeaver implements ClassFileTransformer {
           if (fixed == null) want = wanted(kind0, null, null, access, name, desc);
           else for (Object[] f : fixed) if (wanted((Integer) f[1], (String) f[2], (String) f[3], access, name, desc)) { want = true; k = (Integer) f[1]; break; }
         }
-        if (!want) return super.visitMethod(access, name, desc, signature, exceptions);
+        if (!want) {
+          MethodVisitor plain = super.visitMethod(access, name, desc, signature, exceptions);
+          return kind0 == Hooks.SQL && Hooks.sqlParams && setter(access, name, desc) ? param(plain, desc, name.equals("setNull")) : plain;
+        }
         final int kind = k;
         count[0]++;
         if (kind == CARRY) return new MethodVisitor(API, super.visitMethod(access, name, desc, signature, exceptions)) {
           @Override public void visitCode() { super.visitCode(); carry(mv, kind, desc); }
           @Override public void visitMaxs(int stack, int locals) { super.visitMaxs(Math.max(stack, 3), locals); }
+        };
+        if (kind == ROWS) return new MethodVisitor(API, super.visitMethod(access, name, desc, signature, exceptions)) {
+          @Override public void visitCode() { super.visitCode(); super.visitMethodInsn(Opcodes.INVOKESTATIC, HOOKS, "rowStart", "()V", false); }
+          @Override public void visitInsn(int op) {
+            if (op == Opcodes.IRETURN) { super.visitInsn(Opcodes.DUP); super.visitVarInsn(Opcodes.ALOAD, 0); super.visitMethodInsn(Opcodes.INVOKESTATIC, HOOKS, "row", "(ZLjava/lang/Object;)V", false); }
+            super.visitInsn(op);
+          }
+          @Override public void visitMaxs(int stack, int locals) { super.visitMaxs(stack + 2, locals); }
         };
         // 바깥(원래 이름): 접근 범위 · 선언은 그대로, 잠금(synchronized)은 안쪽 메서드가 그대로 갖고 있으니 뺀다
         final MethodVisitor outer = cw.visitMethod(access & ~Opcodes.ACC_SYNCHRONIZED, name, desc, signature, exceptions);
@@ -420,6 +491,31 @@ final class WatchingWeaver implements ClassFileTransformer {
     int slot = 1;
     for (Type t : args) { mv.visitVarInsn(t.getOpcode(Opcodes.ILOAD), slot); slot += t.getSize(); }
     return slot;
+  }
+
+  // PreparedStatement 의 값 넣기: setString(1, "..") · setNull(1, 형) 처럼 첫째 인자가 번호인 것
+  static boolean setter(int access, String name, String desc) {
+    return (access & (Opcodes.ACC_ABSTRACT | Opcodes.ACC_NATIVE | Opcodes.ACC_STATIC)) == 0 && (access & Opcodes.ACC_PUBLIC) != 0 && name.startsWith("set") && desc.startsWith("(I") && desc.endsWith(")V") && Type.getArgumentTypes(desc).length >= 2 && !name.equals("setFetchSize");
+  }
+  static MethodVisitor param(MethodVisitor mv, String desc, final boolean isNull) { // setNull 의 둘째 인자는 값이 아니라 형 번호다
+    final Type v = Type.getArgumentTypes(desc)[1];
+    return new MethodVisitor(API, mv) {
+      @Override public void visitCode() {
+        super.visitCode();
+        super.visitVarInsn(Opcodes.ALOAD, 0);
+        super.visitVarInsn(Opcodes.ILOAD, 1);
+        if (isNull) super.visitInsn(Opcodes.ACONST_NULL); else super.visitVarInsn(v.getOpcode(Opcodes.ILOAD), 2);
+        if (!isNull && !isRef(v)) { String box = box(v); super.visitMethodInsn(Opcodes.INVOKESTATIC, box, "valueOf", "(" + v.getDescriptor() + ")L" + box + ";", false); }
+        super.visitMethodInsn(Opcodes.INVOKESTATIC, HOOKS, "param", "(Ljava/lang/Object;ILjava/lang/Object;)V", false);
+      }
+      @Override public void visitMaxs(int stack, int locals) { super.visitMaxs(Math.max(stack, 4), locals); }
+    };
+  }
+  static String box(Type t) {
+    switch (t.getSort()) {
+      case Type.BOOLEAN: return "java/lang/Boolean"; case Type.BYTE: return "java/lang/Byte"; case Type.CHAR: return "java/lang/Character"; case Type.SHORT: return "java/lang/Short";
+      case Type.INT: return "java/lang/Integer"; case Type.FLOAT: return "java/lang/Float"; case Type.LONG: return "java/lang/Long"; default: return "java/lang/Double";
+    }
   }
 
   static boolean isRef(Type t) { return t.getSort() == Type.OBJECT || t.getSort() == Type.ARRAY; }
@@ -460,14 +556,17 @@ final class WatchingWeaver implements ClassFileTransformer {
     mv.visitCode();
     mv.visitTryCatchBlock(from, to, handler, null);
 
-    // Object ctx = Hooks.enter(kind, this, a0, a1)
-    mv.visitIntInsn(Opcodes.BIPUSH, kind);
-    mv.visitVarInsn(Opcodes.ALOAD, 0);
-    for (int i = 0; i < 2; i++) {
-      if (i < args.length && isRef(args[i])) mv.visitVarInsn(Opcodes.ALOAD, at[i]); else mv.visitInsn(Opcodes.ACONST_NULL);
+    if (kind >= Hooks.RABBITPUB) enterAll(mv, kind, args, at, ctx);
+    else {
+      // Object ctx = Hooks.enter(kind, this, a0, a1)
+      mv.visitIntInsn(Opcodes.BIPUSH, kind);
+      mv.visitVarInsn(Opcodes.ALOAD, 0);
+      for (int i = 0; i < 2; i++) {
+        if (i < args.length && isRef(args[i])) mv.visitVarInsn(Opcodes.ALOAD, at[i]); else mv.visitInsn(Opcodes.ACONST_NULL);
+      }
+      mv.visitMethodInsn(Opcodes.INVOKESTATIC, HOOKS, "enter", ENTER, false);
+      mv.visitVarInsn(Opcodes.ASTORE, ctx);
     }
-    mv.visitMethodInsn(Opcodes.INVOKESTATIC, HOOKS, "enter", ENTER, false);
-    mv.visitVarInsn(Opcodes.ASTORE, ctx);
 
     // 요청의 입구에서만: if (Hooks.stopped(ctx)) return;  — 몰림 막기로 이미 답한 요청은 원래 메서드를 부르지 않는다
     if ((kind == Hooks.SERVLET || kind == Hooks.EXCHANGE) && ret.getSort() == Type.VOID) {
@@ -526,6 +625,34 @@ final class WatchingWeaver implements ClassFileTransformer {
 
     mv.visitMaxs(Math.max(slot, 5) + 2, tmp + 2);
     mv.visitEnd();
+  }
+
+  // Object[] a = { 인자들 }; Object ctx = Hooks.enterAll(kind, this, a); 추적 번호를 실을 인자 = (그 형) a[자리];
+  static boolean swaps(int kind, int i) { return kind == Hooks.RABBITPUB && i == 4 || kind == Hooks.KAFKASEND; } // 메시지의 속성 · 기록과 알림받을 객체
+  static void enterAll(MethodVisitor mv, int kind, Type[] args, int[] at, int ctx) {
+    final int all = ctx + 1;
+    mv.visitIntInsn(Opcodes.BIPUSH, args.length);
+    mv.visitTypeInsn(Opcodes.ANEWARRAY, "java/lang/Object");
+    for (int i = 0; i < args.length; i++) {
+      mv.visitInsn(Opcodes.DUP);
+      mv.visitIntInsn(Opcodes.BIPUSH, i);
+      mv.visitVarInsn(args[i].getOpcode(Opcodes.ILOAD), at[i]);
+      if (!isRef(args[i])) { String box = box(args[i]); mv.visitMethodInsn(Opcodes.INVOKESTATIC, box, "valueOf", "(" + args[i].getDescriptor() + ")L" + box + ";", false); }
+      mv.visitInsn(Opcodes.AASTORE);
+    }
+    mv.visitVarInsn(Opcodes.ASTORE, all);
+    mv.visitIntInsn(Opcodes.BIPUSH, kind);
+    mv.visitVarInsn(Opcodes.ALOAD, 0);
+    mv.visitVarInsn(Opcodes.ALOAD, all);
+    mv.visitMethodInsn(Opcodes.INVOKESTATIC, HOOKS, "enterAll", ENTERALL, false);
+    mv.visitVarInsn(Opcodes.ASTORE, ctx);
+    for (int i = 0; i < args.length; i++) if (swaps(kind, i)) {
+      mv.visitVarInsn(Opcodes.ALOAD, all);
+      mv.visitIntInsn(Opcodes.BIPUSH, i);
+      mv.visitInsn(Opcodes.AALOAD);
+      mv.visitTypeInsn(Opcodes.CHECKCAST, args[i].getInternalName());
+      mv.visitVarInsn(Opcodes.ASTORE, at[i]);
+    }
   }
 
   static Object frameType(Type t) {

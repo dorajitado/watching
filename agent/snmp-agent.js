@@ -24,6 +24,7 @@
 //   등록된 장비 주소에서 온, 커뮤니티가 맞는 트랩만 받는다. 포트 내려감/올라옴 트랩이 오면 그 장비를 바로 다시 읽는다.
 const dgram = require('dgram');
 const crypto = require('crypto');
+const AGENT_V = (() => { try { return require('node:crypto').createHash('sha1').update(require('node:fs').readFileSync(__filename, 'utf8').replace(/\r\n/g, '\n')).digest('hex').slice(0, 7); } catch { return ''; } })(); // 에이전트의 버전 (파일의 지문)
 // 설치 스크립트로 설치하면 환경변수 대신 같은 폴더의 watching.conf 를 읽는다:
 //   { "collector": "...", "key": "...", "snmp": ["core-sw=192.168.0.1@public"], "snmpV3": ["core-sw=사용자:sha256:…"], "snmpDevices": [{…}], "snmpTrapPort": 162 }
 let conf = {};
@@ -358,15 +359,19 @@ async function health(dev) {
 const IF = '1.3.6.1.2.1.2.2.1', IFX = '1.3.6.1.2.1.31.1.1.1';
 async function poll(dev) {
   const sys = await request(dev, 0xa0, ['1.3.6.1.2.1.1.1.0', '1.3.6.1.2.1.1.3.0', '1.3.6.1.2.1.1.5.0', '1.3.6.1.2.1.25.1.1.0']);
+  const none = () => new Map(), extra = Promise.all([IF + '.13', IF + '.19', IFX + '.7', IFX + '.11', IFX + '.18', IF + '.7'].map((o) => walk(dev, o).catch(none))); // 버린 패킷 · 패킷 수 · 포트에 적어 둔 설명 · 관리자가 켜 둔 것인지. 없는 장비도 있다
   const [descr, oper, speed, inErr, outErr, name, hcIn, hcOut, hiSpeed, hw] = await Promise.all([walk(dev, IF + '.2'), walk(dev, IF + '.8'), walk(dev, IF + '.5'), walk(dev, IF + '.14'), walk(dev, IF + '.20'), walk(dev, IFX + '.1'), walk(dev, IFX + '.6'), walk(dev, IFX + '.10'), walk(dev, IFX + '.15'), health(dev).catch(() => null)]);
   const in32 = hcIn.size ? null : await walk(dev, IF + '.10'), out32 = hcOut.size ? null : await walk(dev, IF + '.16');
+  const [inDrop, outDrop, inPkt, outPkt, alias, admin] = await extra;
   const now = Date.now(), cur = new Map(), ifs = [];
   for (const [i, d] of descr) {
     const rx = (hcIn.size ? hcIn : in32).get(i) || 0, tx = (hcOut.size ? hcOut : out32).get(i) || 0, ie = inErr.get(i) || 0, oe = outErr.get(i) || 0;
-    cur.set(i, { rx, tx, ie, oe });
+    const dr = (inDrop.get(i) || 0) + (outDrop.get(i) || 0), ip = inPkt.get(i) || 0, op = outPkt.get(i) || 0;
+    cur.set(i, { rx, tx, ie, oe, dr, ip, op });
     const p = dev.prev && dev.prev.map.get(i), dt = p ? (now - dev.prev.t) / 1000 : 0;
     const rate = (a, b) => (p && dt > 0 && a >= b ? ((a - b) * 8) / dt : 0); // 카운터가 되돌아가면(재부팅 · 넘침) 그 회차는 0
-    ifs.push({ i: Number(i), name: String(name.get(i) || d).slice(0, 60), up: oper.get(i) === 1, speed: (hiSpeed.get(i) || 0) * 1e6 || speed.get(i) || 0, inBps: p ? rate(rx, p.rx) : 0, outBps: p ? rate(tx, p.tx) : 0, errs: p ? Math.max(0, ie - p.ie) + Math.max(0, oe - p.oe) : 0 });
+    ifs.push({ i: Number(i), name: String(name.get(i) || d).slice(0, 60), up: oper.get(i) === 1, speed: (hiSpeed.get(i) || 0) * 1e6 || speed.get(i) || 0, inBps: p ? rate(rx, p.rx) : 0, outBps: p ? rate(tx, p.tx) : 0, errs: p ? Math.max(0, ie - p.ie) + Math.max(0, oe - p.oe) : 0,
+      drops: p ? Math.max(0, dr - p.dr) : 0, inPps: p ? rate(ip, p.ip) / 8 : 0, outPps: p ? rate(op, p.op) / 8 : 0, alias: String(alias.get(i) || '').slice(0, 80) || undefined, off: admin.get(i) === 2 || undefined });
   }
   dev.prev = { t: now, map: cur };
   // 켜진 지: 장비 전체가 켜진 시간(hrSystemUptime)을 알려 주면 그것을, 아니면 SNMP 기능이 켜진 시간(sysUpTime)을 쓴다
@@ -382,7 +387,7 @@ async function send(body) {
 async function pollOne(dev, byTrap) {
   if (dev.busy) { if (byTrap) dev.kick = true; return; }
   dev.busy = true;
-  try { await send({ type: 'snmp', agent: dev.name, host: dev.host, ...(await poll(dev)) }); dev.bad = false; }
+  try { await send({ type: 'snmp', agent: dev.name, host: dev.host, agentV: AGENT_V, from: require('os').hostname(), node: process.version, ...(await poll(dev)) }); dev.bad = false; }
   catch (e) { if (!dev.bad) console.error(`[watching] ${dev.name} (${dev.host}): ${e.message}`); dev.bad = true; dev.prev = null; dev.usm = null; await send({ type: 'snmp', agent: dev.name, host: dev.host, down: e.message }); }
   dev.busy = false;
   if (dev.kick) { dev.kick = false; pollOne(dev, true); }

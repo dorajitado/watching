@@ -1,7 +1,6 @@
 // 몰리는 요청 막기 (동시 처리 제한): 한꺼번에 처리하는 요청이 정한 수를 넘으면, 넘친 요청에는 에이전트가 안내 화면으로 바로 답한다.
 // 여기서는 설정을 보관하고, 에이전트의 전송에 답하면서 바뀐 설정을 실어 보내고, 막은 건수를 기록한다. 막는 일은 에이전트가 한다.
 const MIN = 60000;
-const KEEP_MS = Number(process.env.WATCHING_KEEP_DAYS || 7) * 86400000;
 const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
 const line = (v, n) => String(v == null ? '' : v).replace(/[\u0000-\u001f]+/g, ' ').trim().slice(0, n);
 const TITLE = '지금 이용하는 분이 많습니다';
@@ -24,7 +23,7 @@ module.exports = function createControl(S) {
   const db = storage.db;
   db.exec('CREATE TABLE IF NOT EXISTS block_stats (name TEXT, minute REAL, service TEXT, n REAL, PRIMARY KEY (name, minute, service))');
   const ins = db.prepare('INSERT INTO block_stats VALUES (?, ?, ?, ?) ON CONFLICT DO UPDATE SET n = n + excluded.n');
-  storage.onPurge.push(() => storage.purgeOld('block_stats', ['name'], 'minute', Date.now() - KEEP_MS));
+  storage.onPurge.push(() => storage.purgeOld('block_stats', ['name'], 'minute', Date.now() - storage.keepMs));
   let all = storage.getSetting('controls') || {}; // 애플리케이션 → 설정
   const own = (name) => (Object.hasOwn(all, name) ? all[name] : undefined);
   const seen = new Map(); // 애플리케이션 → Map(프로세스 → { v, t })

@@ -9,7 +9,8 @@
   const METRIC = {
     server: {
       cpu: ['CPU 사용률', '%', (r) => r.cpu, 'h', 'cpu'], mem: ['메모리 사용률', '%', (r) => r.mem, 'h', 'mem'], disk: ['디스크 사용률 (가장 많이 찬 것)', '%', (r) => r.disk, 'h', 'disk'],
-      ioUtil: ['디스크가 바쁜 정도', '%', (r) => r.ioUtil, 'h', 'ioUtil'], gpu: ['GPU 사용률', '%', (r) => r.gpu, 'h', 'gpu'], gpuMem: ['GPU 메모리 사용률', '%', (r) => r.gpuMem, 'h'],
+      ioUtil: ['디스크가 바쁜 정도', '%', (r) => r.ioUtil, 'h', 'ioUtil'], us: ['CPU · 프로그램(user)', '%', (r) => r.us, 'h'], sy: ['CPU · 운영체제(system)', '%', (r) => r.sy, 'h'], wa: ['CPU · 디스크 대기(iowait)', '%', (r) => r.wa, 'h', 'wa'], st: ['CPU · 빼앗긴 시간(steal)', '%', (r) => r.st, 'h', 'st'], swap: ['스왑 사용률', '%', (r) => r.swap, 'h', 'swap'], cache: ['메모리 중 파일 캐시', '%', (r) => r.cache, 'h'],
+      gpu: ['GPU 사용률', '%', (r) => r.gpu, 'h', 'gpu'], gpuMem: ['GPU 메모리 사용률', '%', (r) => r.gpuMem, 'h'],
       rx: ['네트워크 수신', 'KB/s', (r) => (r.rx == null ? null : r.rx / 1024), 'h', 'rx'], tx: ['네트워크 송신', 'KB/s', (r) => (r.tx == null ? null : r.tx / 1024), 'h', 'tx'],
     },
     app: {
@@ -36,6 +37,7 @@
     db: (s, p) => `/api/db/${encodeURIComponent(s.name)}?from=${p.from}&to=${p.to}`,
     net: (s, p) => `/api/net/${encodeURIComponent(s.name)}?from=${p.from}&to=${p.to}`,
   };
+  window.XM = { METRIC, SRC }; // 내 대시보드도 같은 지표 목록을 쓴다
   const KEY = 'watching.explore';
   const def = (s) => (METRIC[s.kind] || {})[s.metric];
   let list = [];
@@ -149,7 +151,7 @@
         hover = { t: span.from + Math.max(0, Math.min(1, (mouseAt(e).x - 46) / (w - 56))) * win };
         redraw();
         const lines = list.map((s) => { const pt = near(data.get(idOf(s)), hover.t, win); return pt ? `<span style="color:${COLORS[s.c]}">●</span> ${esc(label(s))} <b>${esc(num(pt.v, def(s)[1]))}</b>` : ''; }).filter(Boolean);
-        if (lines.length) showTip(e, `<span class="k">${fmtStamp(hover.t)}</span><br>${lines.join('<br>')}`); else hideTip();
+        if (lines.length) showTip(e, `<span class="k">${fmtPoint(hover.t, span.to - span.from)}</span><br>${lines.join('<br>')}`); else hideTip();
       });
       cv.addEventListener('mouseleave', () => { hover = null; hideTip(); redraw(); });
     });

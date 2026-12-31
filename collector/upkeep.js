@@ -28,6 +28,20 @@ module.exports = function createUpkeep(S) {
     return { ok: db, storage: db ? 'ok' : 'error', uptime: Math.round((Date.now() - STARTED) / 1000) };
   }
 
+  // ---------- 수집 서버 자신의 부하: 10초마다 재어 1시간을 둔다 ----------
+  const self = [];
+  let cpu0 = process.cpuUsage(), at0 = Date.now(), lagMax = 0, tick0 = Date.now(), slow = 0;
+  setInterval(() => { const n = Date.now(); lagMax = Math.max(lagMax, n - tick0 - 500); tick0 = n; }, 500).unref();
+  setInterval(() => {
+    const now = Date.now(), c = process.cpuUsage(cpu0);
+    self.push({ t: now, cpu: Math.round(((c.user + c.system) / 10 / Math.max(1, now - at0)) * 10) / 10, rss: process.memoryUsage().rss, lag: Math.max(0, lagMax) });
+    if (self.length > 360) self.shift();
+    slow = lagMax > 1000 ? slow + 1 : 0;
+    // 1분 내내 1초 넘게 밀리면 받는 양이 처리할 수 있는 양을 넘은 것이다
+    if (slow >= 6 || (S.selfSlow && !slow)) { S.selfSlow = slow >= 6; setAlert('self:slow', S.selfSlow, 'serious', '수집 서버가 벅찹니다', `처리가 ${(lagMax / 1000).toFixed(1)}초씩 밀리고 있습니다. 화면과 알림이 늦어질 수 있습니다`, undefined); }
+    cpu0 = process.cpuUsage(); at0 = now; lagMax = 0;
+  }, 10000).unref();
+
   // ---------- 살아 있다는 신호: 정해 둔 주소를 주기적으로 부른다 ----------
   // 수집 서버가 죽으면 스스로는 알릴 수 없다. 바깥 서비스(신호가 끊기면 알려 주는 것)에 주기적으로 신호를 보내 둔다.
   let beat = null; // { t, ok, status | error }
@@ -111,7 +125,7 @@ module.exports = function createUpkeep(S) {
   setInterval(certCheck, 3600000).unref();
 
   const view = () => ({
-    ...cfg, health: '/health', beat,
+    ...cfg, health: '/health', beat, self: { cores: require('node:os').cpus().length, started: STARTED, pid: process.pid, node: process.version, rows: self },
     backupDir: BACKUP_DIR, backupLast: lastBackup, backupRunning: !!running, backups: backups(),
     certUntil: (tlsInfo && tlsInfo.notAfter) || 0, tooBig: S.tooBig || null,
   });

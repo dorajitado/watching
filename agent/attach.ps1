@@ -34,7 +34,7 @@ $full = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath(
 New-Item -ItemType Directory -Force -Path (Join-Path $full 'auto'), (Join-Path $full 'vendor') | Out-Null
 [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
 $files = @(
-  @('auto.js', 'auto.js'), @('tracer.js', 'tracer.js'), @('methods.js', 'methods.js'), @('vendor/acorn.js', 'vendor\acorn.js'), @('watching-agent.jar', 'watching-agent.jar'),
+  @('auto.js', 'auto.js'), @('tracer.js', 'tracer.js'), @('methods.js', 'methods.js'), @('reqinfo.js', 'reqinfo.js'), @('mq.js', 'mq.js'), @('vendor/acorn.js', 'vendor\acorn.js'), @('watching-agent.jar', 'watching-agent.jar'),
   @('python/watching_agent.py', 'watching_agent.py'), @('python/watching_run.py', 'watching_run.py'), @('python/sitecustomize.py', 'auto\sitecustomize.py')
 )
 foreach ($f in $files) {

@@ -1,39 +1,76 @@
 {
-  "name": "Redis", "cat": "data", "how": "helper",
-  "desc": "메모리 · 적중률 · 접속 수",
-  "read": "prometheus", "port": 9121, "path": "/metrics",
+  "name": "Redis",
+  "cat": "data",
+  "how": "helper",
+  "desc": "메모리 · 적중률 · 저장된 키 · 명령별 속도",
+  "read": "prometheus",
+  "port": 9121,
+  "path": "/metrics",
   "prep": {
     "text": "도우미(redis_exporter)를 하나 띄웁니다. 비밀번호가 있으면 -e REDIS_PASSWORD=<비밀번호> 를 넣습니다",
     "code": "docker run -d --restart unless-stopped -p 9121:9121 oliver006/redis_exporter --redis.addr=redis://<Redis 주소>:6379"
   },
   "up": "redis_up",
   "values": {
-    "used":    { "metric": "redis_memory_used_bytes", "div": 1048576 },
-    "max":     { "metric": "redis_memory_max_bytes", "div": 1048576 },
-    "memPct":  { "pct": ["used", "max"], "title": "메모리 사용률", "unit": "%" },
-    "hit":     { "metric": "redis_keyspace_hits_total", "calc": "rate" },
-    "miss":    { "metric": "redis_keyspace_misses_total", "calc": "rate" },
-    "look":    { "plus": ["hit", "miss"] },
-    "hitPct":  { "pct": ["hit", "look"] },
+    "used": { "metric": "redis_memory_used_bytes", "div": 1048576 },
+    "max": { "metric": "redis_memory_max_bytes", "div": 1048576 },
+    "memPct": { "pct": ["used", "max"], "title": "메모리 사용률", "unit": "%" },
+    "hit": { "metric": "redis_keyspace_hits_total", "calc": "rate" },
+    "miss": { "metric": "redis_keyspace_misses_total", "calc": "rate" },
+    "look": { "plus": ["hit", "miss"] },
+    "hitPct": { "pct": ["hit", "look"] },
     "clients": { "metric": "redis_connected_clients" },
-    "cmds":    { "metric": "redis_commands_processed_total", "calc": "rate" },
-    "evicted": { "metric": "redis_evicted_keys_total", "calc": "recent", "title": "밀려난 값 (최근 5분)", "unit": "개" }
+    "cmds": { "metric": "redis_commands_processed_total", "calc": "rate" },
+    "evicted": { "metric": "redis_evicted_keys_total", "calc": "recent", "title": "밀려난 값 (최근 5분)", "unit": "개" },
+    "keys": { "metric": "redis_db_keys" },
+    "blocked": { "metric": "redis_blocked_clients" },
+    "out": { "metric": "redis_net_output_bytes_total", "calc": "rate", "div": 1048576 },
+    "expired": { "metric": "redis_expired_keys_total", "calc": "recent", "title": "기한이 지나 지워진 값 (최근 5분)", "unit": "개" },
+    "rejected": { "metric": "redis_rejected_connections_total", "calc": "recent", "title": "거절된 접속 (최근 5분)", "unit": "개" },
+    "frag": { "metric": "redis_mem_fragmentation_ratio", "title": "메모리 단편화", "unit": "배" },
+    "uptime": { "metric": "redis_uptime_in_seconds" },
+    "replicas": { "metric": "redis_connected_slaves", "title": "붙어 있는 복제본", "unit": "대" },
+    "link": { "metric": "redis_master_link_up", "title": "원본과의 연결 (1 = 이어짐)" }
   },
   "need": ["used"],
   "kpis": [
     { "value": "used", "of": "max", "title": "메모리", "unit": "MB", "note": "한도(maxmemory)가 있으면 함께 나옵니다" },
     { "value": "hitPct", "title": "적중률", "unit": "%", "note": "찾은 값이 있던 비율" },
     { "value": "clients", "title": "접속", "unit": "개" },
-    { "value": "cmds", "title": "초당 명령", "unit": "건" }
+    { "value": "cmds", "title": "초당 명령", "unit": "건" },
+    { "value": "keys", "title": "저장된 키", "unit": "개" },
+    { "value": "blocked", "title": "기다리는 접속", "unit": "개", "note": "BLPOP 처럼 값이 오기를 기다리는 수" },
+    { "value": "uptime", "title": "가동 시간", "fmt": "dur" }
   ],
   "charts": [
     { "value": "used", "title": "메모리", "unit": "MB" },
     { "value": "hitPct", "title": "적중률", "unit": "%" },
     { "value": "clients", "title": "접속", "unit": "개" },
-    { "value": "cmds", "title": "초당 명령", "unit": "건/초" }
+    { "value": "cmds", "title": "초당 명령", "unit": "건/초" },
+    { "value": "keys", "title": "저장된 키", "unit": "개" },
+    { "value": "out", "title": "보낸 양", "unit": "MB/초" },
+    { "value": "evicted", "title": "밀려난 값 (최근 5분)", "unit": "개" },
+    { "value": "blocked", "title": "기다리는 접속", "unit": "개" }
   ],
+  "table": {
+    "title": "명령별",
+    "name": "명령",
+    "by": ["cmd"],
+    "sort": "calls",
+    "cols": [
+      { "id": "calls", "title": "초당", "unit": "번", "metric": "redis_commands_total", "calc": "rate" },
+      { "id": "time", "title": "1초 중 쓴 시간", "unit": "ms", "metric": "redis_commands_duration_seconds_total", "calc": "rate", "mul": 1000 },
+      { "id": "avg", "title": "평균", "unit": "ms", "per": ["time", "calls"] }
+    ],
+    "states": [
+      { "if": [["avg", ">",10],["calls", ">",0]], "text": "느림", "level": "warning" }
+    ],
+    "ok": "정상"
+  },
   "alerts": [
     { "id": "mem", "title": "메모리가 거의 참", "value": "memPct", "op": ">", "limit": 90, "for": 60, "level": "serious", "unit": "%" },
-    { "id": "evicted", "title": "값이 밀려나 지워짐", "value": "evicted", "op": ">", "limit": 0, "for": 0, "level": "warning", "unit": "개" }
+    { "id": "evicted", "title": "값이 밀려나 지워짐", "value": "evicted", "op": ">", "limit": 0, "for": 0, "level": "warning", "unit": "개" },
+    { "id": "rejected", "title": "접속을 거절함", "value": "rejected", "op": ">", "limit": 0, "for": 0, "level": "serious", "unit": "개" },
+    { "id": "link", "title": "원본과 끊어진 복제본", "value": "link", "op": "<", "limit": 1, "for": 30, "level": "critical" }
   ]
 }

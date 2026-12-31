@@ -66,6 +66,8 @@ one() {
 one auto.js auto.js
 one tracer.js tracer.js
 one methods.js methods.js
+one reqinfo.js reqinfo.js
+one mq.js mq.js
 one vendor/acorn.js vendor/acorn.js
 one watching-agent.jar watching-agent.jar
 one python/watching_agent.py watching_agent.py
@@ -88,7 +90,7 @@ echo '*' > "$DIR/.gitignore"
 [ -n "$WATCHING_HOME" ] && W_DIR="$WATCHING_HOME"
 # 준비한 계정과 실행하는 계정이 다르면 파일을 못 읽을 수 있다. 그대로 붙이면 java 와 node 가 켜지지 않으므로,
 # 하나라도 못 읽으면 이유를 알리고 붙이지 않는다 (애플리케이션은 평소처럼 켜진다)
-for w_k in watching.env auto.js tracer.js methods.js vendor/acorn.js watching-agent.jar auto/sitecustomize.py watching_agent.py; do
+for w_k in watching.env auto.js tracer.js methods.js reqinfo.js mq.js vendor/acorn.js watching-agent.jar auto/sitecustomize.py watching_agent.py; do
   [ -r "$W_DIR/$w_k" ] && continue
   echo "[watching] 파일을 읽을 수 없어 모니터링을 붙이지 못했습니다: $W_DIR/$w_k — 애플리케이션을 실행하는 계정($(id -un 2>/dev/null))이 읽을 수 있게 해 주세요. 예) sudo chown -R $(id -un 2>/dev/null) $W_DIR" >&2
   unset W_DIR w_k

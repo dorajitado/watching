@@ -16,6 +16,7 @@ module.exports = function createMeta(S) {
       const key = `${kind}:${name}`;
       if (!targets.has(key)) return { error: '없는 대상입니다' };
       const m = { alias: oneLine(b.alias, 60), group: oneLine(b.group, 30), owner: oneLine(b.owner, 60), memo: String(b.memo == null ? '' : b.memo).replace(/[\u0000-\u0009\u000b-\u001f]/g, ' ').trim().slice(0, 500) };
+      const ap = Math.round(Number(b.apdex)); if (kind === 'app' && ap >= 50 && ap <= 60000 && ap !== 500) m.apdex = ap; // 만족도(Apdex)의 기준 시간(ms). 기본 500
       for (const k of Object.keys(m)) if (!m[k]) delete m[k];
       if (m.alias === name) delete m.alias;
       if (Object.keys(m).length) all[key] = m; else delete all[key];

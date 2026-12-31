@@ -1,7 +1,11 @@
 {
-  "name": "RabbitMQ", "cat": "queue", "how": "easy",
+  "name": "RabbitMQ",
+  "cat": "queue",
+  "how": "easy",
   "desc": "큐에 쌓인 메시지 · 컨슈머 · 연결 수",
-  "read": "prometheus", "port": 15692, "path": "/metrics",
+  "read": "prometheus",
+  "port": 15692,
+  "path": "/metrics",
   "more": ["/metrics/detailed?family=queue_coarse_metrics&family=queue_consumer_count"],
   "prep": {
     "text": "RabbitMQ 서버에서 지표 기능을 켭니다 (3.8 이상에 들어 있습니다)",
@@ -9,40 +13,66 @@
   },
   "limit": "이 주소는 기본 설정에서 로그인 없이 열립니다. 15692 포트는 방화벽에서 수집 서버만 접속하게 막아 두세요.",
   "values": {
-    "ready":     { "metric": "rabbitmq_queue_messages_ready", "zero": true },
-    "unacked":   { "metric": "rabbitmq_queue_messages_unacked", "zero": true },
+    "ready": { "metric": "rabbitmq_queue_messages_ready", "zero": true },
+    "unacked": { "metric": "rabbitmq_queue_messages_unacked", "zero": true },
     "consumers": { "metric": "rabbitmq_queue_consumers", "zero": true },
-    "conn":      { "metric": "rabbitmq_connections" },
-    "mem":       { "metric": "rabbitmq_process_resident_memory_bytes", "div": 1048576 }
+    "conn": { "metric": "rabbitmq_connections" },
+    "mem": { "metric": "rabbitmq_process_resident_memory_bytes", "div": 1048576 },
+    "pub": { "metric": "rabbitmq_channel_messages_published_total", "calc": "rate" },
+    "ack": { "metric": "rabbitmq_channel_messages_acked_total", "calc": "rate" },
+    "again": { "metric": "rabbitmq_channel_messages_redelivered_total", "calc": "recent", "title": "다시 보낸 메시지 (최근 5분)", "unit": "개" },
+    "channels": { "metric": "rabbitmq_channels", "title": "채널", "unit": "개" },
+    "queues": { "metric": "rabbitmq_queues" },
+    "memMax": { "metric": "rabbitmq_resident_memory_limit_bytes", "div": 1048576 },
+    "memPct": { "pct": ["mem", "memMax"], "title": "메모리 한도 사용률", "unit": "%" },
+    "disk": { "metric": "rabbitmq_disk_space_available_bytes", "div": 1073741824 },
+    "fd": { "metric": "rabbitmq_process_open_fds" },
+    "fdMax": { "metric": "rabbitmq_process_max_fds" },
+    "fdPct": { "pct": ["fd", "fdMax"], "title": "열 수 있는 파일 사용률", "unit": "%" },
+    "alMem": { "metric": "rabbitmq_alarms_memory_used_watermark", "title": "메모리 경보 (1 = 울림)" },
+    "alDisk": { "metric": "rabbitmq_alarms_free_disk_space_watermark", "title": "디스크 경보 (1 = 울림)" }
   },
   "need": ["conn"],
   "kpis": [
     { "value": "ready", "title": "쌓인 메시지", "unit": "개" },
+    { "value": "pub", "title": "초당 들어온 메시지", "unit": "건" },
+    { "value": "ack", "title": "초당 처리한 메시지", "unit": "건", "note": "들어온 것보다 적으면 쌓입니다" },
     { "value": "unacked", "title": "처리 중", "unit": "개", "note": "가져갔지만 아직 안 끝남" },
     { "value": "consumers", "title": "컨슈머", "unit": "개", "note": "메시지를 받아 가는 프로그램" },
-    { "value": "conn", "title": "연결", "unit": "개" }
+    { "value": "conn", "title": "연결", "unit": "개" },
+    { "value": "mem", "of": "memMax", "title": "메모리", "unit": "MB", "note": "한도를 넘으면 새 메시지를 받지 않습니다" },
+    { "value": "disk", "title": "남은 디스크", "unit": "GB" }
   ],
   "charts": [
     { "value": "ready", "title": "쌓인 메시지", "unit": "개" },
+    { "value": "pub", "title": "초당 들어온 메시지", "unit": "건/초" },
+    { "value": "ack", "title": "초당 처리한 메시지", "unit": "건/초" },
     { "value": "unacked", "title": "처리 중 메시지", "unit": "개" },
     { "value": "consumers", "title": "컨슈머", "unit": "개" },
-    { "value": "mem", "title": "메모리", "unit": "MB" }
+    { "value": "channels", "title": "채널", "unit": "개" },
+    { "value": "mem", "title": "메모리", "unit": "MB" },
+    { "value": "disk", "title": "남은 디스크", "unit": "GB" }
   ],
   "table": {
-    "title": "큐 목록", "name": "큐", "by": ["vhost", "queue"], "sort": "ready",
+    "title": "큐 목록",
+    "name": "큐",
+    "by": ["vhost","queue"],
+    "sort": "ready",
     "cols": [
       { "id": "ready", "title": "쌓임", "unit": "개", "metric": "rabbitmq_detailed_queue_messages_ready" },
       { "id": "unacked", "title": "처리 중", "unit": "개", "metric": "rabbitmq_detailed_queue_messages_unacked" },
       { "id": "consumers", "title": "컨슈머", "unit": "개", "metric": "rabbitmq_detailed_queue_consumers" }
     ],
     "states": [
-      { "if": [["ready", ">", 0], ["consumers", "=", 0]], "text": "컨슈머 없음", "level": "serious" },
+      { "if": [["ready", ">",0],["consumers", "=",0]], "text": "컨슈머 없음", "level": "serious" },
       { "if": [["ready", ">", "@backlog"]], "text": "밀림", "level": "warning" }
     ],
     "ok": "정상"
   },
   "alerts": [
     { "id": "backlog", "title": "큐가 밀림", "value": "ready", "op": ">", "limit": 1000, "for": 60, "level": "warning" },
-    { "id": "noconsumer", "title": "컨슈머 없음", "rows": [["ready", ">", 0], ["consumers", "=", 0]], "text": "메시지가 있는데 받아 가는 컨슈머가 없음", "for": 60, "level": "serious" }
+    { "id": "noconsumer", "title": "컨슈머 없음", "rows": [["ready", ">",0],["consumers", "=",0]], "text": "메시지가 있는데 받아 가는 컨슈머가 없음", "for": 60, "level": "serious" },
+    { "id": "memory", "title": "메모리 한도를 넘어 메시지를 받지 않음", "value": "alMem", "op": ">", "limit": 0, "for": 0, "level": "critical" },
+    { "id": "diskfull", "title": "디스크가 모자라 메시지를 받지 않음", "value": "alDisk", "op": ">", "limit": 0, "for": 0, "level": "critical" }
   ]
 }

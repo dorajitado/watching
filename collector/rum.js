@@ -73,6 +73,22 @@ module.exports = function createRum({ storage, key, touch, broadcast, setAlert, 
     return q[1] <= MAX_PER_MIN;
   }
 
+  // 화면 에러 한 가지마다: 언제 처음 났는지, "해결함"으로 표시했는지. 해결했다고 한 뒤에 또 나면 "다시 남"이 된다
+  const edb = storage.db;
+  edb.exec("CREATE TABLE IF NOT EXISTS rum_errs (app TEXT, name TEXT, first REAL, last REAL, n REAL, rel TEXT, state TEXT DEFAULT '', at REAL, who TEXT, PRIMARY KEY (app, name))");
+  const upErr = edb.prepare('INSERT INTO rum_errs (app, name, first, last, n, rel) VALUES (?, ?, ?, ?, 1, ?) ON CONFLICT(app, name) DO UPDATE SET last = max(last, excluded.last), n = n + 1');
+  const errs = {
+    seen(app, name, t, rel) { try { upErr.run(app, name, t, t, rel || ''); } catch { /* 다음에 */ } },
+    of(app) {
+      const m = new Map(edb.prepare('SELECT * FROM rum_errs WHERE app = ?').all(app).map((r) => [r.name, r]));
+      return (name) => { const r = m.get(name); return r ? { first: r.first, firstRel: r.rel || '', state: r.state === 'done' && r.last > r.at ? 'again' : r.state || '', stateAt: r.at || 0, stateBy: r.who || '' } : { first: null, state: '' }; };
+    },
+    mark(app, name, state, who) { return edb.prepare('UPDATE rum_errs SET state = ?, at = ?, who = ? WHERE app = ? AND name = ?').run(state, Date.now(), who, app, name).changes > 0; },
+  };
+  // 이 표가 생기기 전의 기록에서 처음 난 때를 채운다 (한 번만)
+  if (!edb.prepare('SELECT 1 FROM rum_errs LIMIT 1').get()) edb.exec("INSERT OR IGNORE INTO rum_errs (app, name, first, last, n, rel) SELECT app, name, min(t), max(t), count(*), '' FROM rum WHERE type = 'error' GROUP BY app, name");
+  if (storage.onPurge) storage.onPurge.push(() => edb.prepare("DELETE FROM rum_errs WHERE last < ? AND state != 'hide'").run(Date.now() - storage.keepMs * 4));
+
   function ingest(app, body, place) {
     const now = Date.now();
     const list = Array.isArray(body.events) ? body.events.slice(0, 200) : [];
@@ -80,7 +96,7 @@ module.exports = function createRum({ storage, key, touch, broadcast, setAlert, 
     const w = get(app);
     const { ver, ...env } = parseUa(body.ua);
     const sid = cut(body.sid, 32).replace(/[^\w-]/g, '');
-    const count = { pages: 0, ajax: 0, ajaxFail: 0, errors: 0, actions: 0 };
+    const count = { pages: 0, ajax: 0, ajaxFail: 0, errors: 0, actions: 0, rage: 0 };
     let entry = '', exit = '', oldest = Infinity;
     // 브라우저의 시계는 믿지 않는다: 묶음 안에서의 앞뒤 간격만 쓰고, 기준은 받은 시각이다
     const newest = Math.max(...list.map((e) => num(e && e.t, 1e14)));
@@ -120,10 +136,10 @@ module.exports = function createRum({ storage, key, touch, broadcast, setAlert, 
         count.ajax++; if (!raw.ok) count.ajaxFail++;
         let trace = cut(raw.trace, 32).replace(/[^0-9a-f]/gi, '');
         if (trace.length === 12 && !claim(trace)) trace = ''; // 서버의 에이전트가 응답에 적어 준 번호. 이미 이은 번호면 브라우저가 저장해 둔 답을 다시 쓴 것이다
-        e = { ...base, type: 'ajax', name: cut(raw.name, 240) || '?', ms: num(raw.ms), ok: raw.ok ? 1 : 0, trace, d: { status: num(raw.status, 999) } };
+        e = { ...base, type: 'ajax', name: cut(raw.name, 240) || '?', ms: num(raw.ms), ok: raw.ok ? 1 : 0, trace, d: { status: num(raw.status, 999), ...(Array.isArray(raw.ph) ? { ph: raw.ph.slice(0, 3).map((v) => num(v)), size: num(raw.size, 1e10), raw: num(raw.raw, 1e10), ...(raw.cached ? { cached: 1 } : {}) } : {}) } };
       } else if (raw.type === 'action') {
-        e = { ...base, type: 'action', name: cut(raw.name, 80) || '?', ms: 0, ok: 1, d: { kind: raw.kind === 'custom' ? 'custom' : 'click' } };
-        count.actions++;
+        e = { ...base, type: 'action', name: cut(raw.name, 80) || '?', ms: 0, ok: 1, d: { kind: ['custom', 'rage'].includes(raw.kind) ? raw.kind : 'click' } };
+        if (raw.kind === 'rage') count.rage++; else count.actions++;
       } else if (raw.type === 'error') {
         count.errors++;
         e = { ...base, type: 'error', name: cut(raw.msg, 300) || '알 수 없는 에러', ms: 0, ok: 0,
@@ -132,6 +148,7 @@ module.exports = function createRum({ storage, key, touch, broadcast, setAlert, 
       }
       if (!e) continue;
       w.ev.push(e);
+      if (e.type === 'error') errs.seen(app, e.name, t, e.d.rel);
       storage.rum(app, e);
       n++;
     }
@@ -306,6 +323,13 @@ module.exports = function createRum({ storage, key, touch, broadcast, setAlert, 
     };
   }
 
+  // 알림 글에 "어디가 문제인지"를 함께 적는다
+  const often = (list, f, label = '가장 많은 것') => {
+    const by = new Map();
+    for (const e of list) { const k = String(f(e) || ''); if (k) by.set(k, (by.get(k) || 0) + 1); }
+    const top = [...by].sort((a, b) => b[1] - a[1])[0];
+    return top ? ` · ${label}: ${top[0].slice(0, 80)}${top[1] > 1 ? ` (${top[1]}번)` : ''}` : '';
+  };
   // 5초마다: 최근 1분의 요약을 만들어 내보내고 알림 기준을 본다
   function tick() {
     const now = Date.now();
@@ -334,9 +358,9 @@ module.exports = function createRum({ storage, key, touch, broadcast, setAlert, 
       const on = (k, cond) => held(`web:${k}:${name}`, R(k).on && cond, R(k).for);
       const failRate = stat.ajax ? (stat.ajaxFail / stat.ajax) * 100 : 0;
       checkCustom('web', name, { pv: stat.pv, users: stat.users, load: loads.length ? stat.load : null, err: stat.err, ajaxAvg: ajax.length ? stat.ajaxAvg : null, ajaxFail: ajax.length ? failRate : null });
-      setAlert(`web:jsErr:${name}`, on('jsErr', stat.err >= R('jsErr').value), 'serious', '화면 에러 급증', `최근 1분 ${stat.err}건`, tg, R('jsErr').on);
-      setAlert(`web:load:${name}`, on('load', loads.length >= 3 && stat.load >= R('load').value), 'warning', '페이지 로딩 지연', `최근 1분 평균 ${Math.round(stat.load)}ms`, tg, R('load').on);
-      setAlert(`web:ajaxFail:${name}`, on('ajaxFail', stat.ajax >= 10 && failRate >= R('ajaxFail').value), 'serious', '서버 호출 실패 증가', `최근 1분 ${stat.ajax}건 중 ${stat.ajaxFail}건 실패`, tg, R('ajaxFail').on);
+      setAlert(`web:jsErr:${name}`, on('jsErr', stat.err >= R('jsErr').value), 'serious', '화면 에러 급증', `최근 1분 ${stat.err}건 (기준 ${R('jsErr').value}건)${stat.err >= R('jsErr').value ? often(min.filter((e) => e.type === 'error'), (e) => e.name) : ''}`, tg, R('jsErr').on);
+      setAlert(`web:load:${name}`, on('load', loads.length >= 3 && stat.load >= R('load').value), 'warning', '페이지 로딩 지연', `최근 1분 평균 ${Math.round(stat.load)}ms (기준 ${R('load').value}ms)${stat.load >= R('load').value ? often(pages.filter((e) => e.ms > 0).sort((a, b) => b.ms - a.ms).slice(0, 1), (e) => e.page || e.name, '가장 느린 화면') : ''}`, tg, R('load').on);
+      setAlert(`web:ajaxFail:${name}`, on('ajaxFail', stat.ajax >= 10 && failRate >= R('ajaxFail').value), 'serious', '서버 호출 실패 증가', `최근 1분 ${stat.ajax}건 중 ${stat.ajaxFail}건 실패 (기준 ${R('ajaxFail').value}%)${failRate >= R('ajaxFail').value ? often(ajax.filter((e) => !e.ok), (e) => e.name) : ''}`, tg, R('ajaxFail').on);
     }
   }
 
@@ -349,26 +373,31 @@ module.exports = function createRum({ storage, key, touch, broadcast, setAlert, 
     const sessions = new Map(); // sid -> 환경
     const errSessions = new Set();
     const of = (map, k, make) => { let v = map.get(k); if (!v) map.set(k, (v = make())); return v; };
-    const all = { load: [], ttfb: [], lcp: [], cls: [], inp: [], ajax: [], ph: [], lt: [] };
+    const all = { load: [], ttfb: [], lcp: [], cls: [], inp: [], fcp: [], ajax: [], ph: [], lt: [] };
+    // 체감 지표 · 에러의 추이: 기간을 최대 48칸으로 나눈다
+    const step = Math.max(10000, Math.ceil((to - from) / 48 / 10000) * 10000), slots = new Map(), slot = (t) => of(slots, Math.floor((t - from) / step), () => ({ lcp: [], inp: [], cls: [], fcp: [] }));
     let pv = 0, ajaxFail = 0, errCount = 0;
     for (const e of rows) {
       if (e.sid && !sessions.has(e.sid)) sessions.set(e.sid, e);
-      const pg = of(pages, e.page, () => ({ page: e.page, views: 0, load: [], ttfb: [], lcp: [], cls: [], inp: [], errors: 0, ajax: [], ajaxFail: 0, ph: [], res: new Map(), resN: [], resKb: [], lt: [] }));
+      const pg = of(pages, e.page, () => ({ page: e.page, views: 0, load: [], ttfb: [], lcp: [], cls: [], inp: [], fcp: [], errors: 0, rage: 0, ajax: [], ajaxFail: 0, ph: [], res: new Map(), resN: [], resKb: [], lt: [] }));
       if (e.type === 'page') {
         pv++; pg.views++;
         const d = e.d || {};
         if (e.ms > 0) { pg.load.push(e.ms); all.load.push(e.ms); pg.ttfb.push(d.ttfb || 0); all.ttfb.push(d.ttfb || 0); }
-        if (d.lcp > 0 && !d.soft) { pg.lcp.push(d.lcp); all.lcp.push(d.lcp); }
-        if (d.cls != null) { pg.cls.push(d.cls); all.cls.push(d.cls); }
-        if (d.inp > 0) { pg.inp.push(d.inp); all.inp.push(d.inp); }
+        const sl = slot(e.t);
+        if (d.fcp > 0 && !d.soft) { pg.fcp.push(d.fcp); all.fcp.push(d.fcp); sl.fcp.push(d.fcp); }
+        if (d.lcp > 0 && !d.soft) { pg.lcp.push(d.lcp); all.lcp.push(d.lcp); sl.lcp.push(d.lcp); }
+        if (d.cls != null) { pg.cls.push(d.cls); all.cls.push(d.cls); sl.cls.push(d.cls); }
+        if (d.inp > 0) { pg.inp.push(d.inp); all.inp.push(d.inp); sl.inp.push(d.inp); }
         if (d.ph && e.ms > 0) { pg.ph.push(d.ph); all.ph.push(d.ph); pg.resN.push(d.resN || 0); pg.resKb.push(d.resKb || 0); pg.lt.push(d.ltMs || 0); all.lt.push(d.ltMs || 0); }
         for (const r of d.res || []) { const x = of(pg.res, r.n, () => ({ n: r.n, k: r.k, ms: [], kb: 0 })); x.ms.push(r.ms); x.kb = Math.max(x.kb, r.kb); }
       } else if (e.type === 'ajax') {
         pg.ajax.push(e.ms); all.ajax.push(e.ms);
-        const c = of(calls, e.name, () => ({ name: e.name, ms: [], fail: 0, status: new Map(), pages: new Map(), linked: 0 }));
+        const c = of(calls, e.name, () => ({ name: e.name, ms: [], fail: 0, status: new Map(), pages: new Map(), linked: 0, ph: [], size: [], sizeMax: 0, cached: 0 }));
         c.ms.push(e.ms);
         if (!e.ok) { c.fail++; pg.ajaxFail++; ajaxFail++; }
         if (e.trace) c.linked++;
+        if (e.d && e.d.ph) { c.ph.push(e.d.ph); c.size.push(e.d.size || 0); c.sizeMax = Math.max(c.sizeMax, e.d.size || 0); if (e.d.cached) c.cached++; }
         const st = (e.d && e.d.status) || 0;
         c.status.set(st, (c.status.get(st) || 0) + 1);
         c.pages.set(e.page, (c.pages.get(e.page) || 0) + 1);
@@ -376,12 +405,15 @@ module.exports = function createRum({ storage, key, touch, broadcast, setAlert, 
         errCount++; pg.errors++;
         if (e.sid) errSessions.add(e.sid);
         const d = e.d || {};
-        const x = of(errors, e.name, () => ({ message: e.name, kind: d.kind, count: 0, last: 0, sids: new Set(), pages: new Map(), browsers: new Map(), stack: d.stack, src: d.src, line: d.line, col: d.col, crumbs: d.crumbs || [], rel: d.rel || '' }));
+        const x = of(errors, e.name, () => ({ message: e.name, kind: d.kind, count: 0, last: 0, sids: new Set(), pages: new Map(), browsers: new Map(), oss: new Map(), rels: new Map(), bars: new Map(), stack: d.stack, src: d.src, line: d.line, col: d.col, crumbs: d.crumbs || [], rel: d.rel || '' }));
         x.count++;
         if (e.t > x.last) x.last = e.t;
         if (e.sid) x.sids.add(e.sid);
         x.pages.set(e.page, (x.pages.get(e.page) || 0) + 1);
         x.browsers.set(e.browser, (x.browsers.get(e.browser) || 0) + 1);
+        x.oss.set(e.os, (x.oss.get(e.os) || 0) + 1);
+        if (d.rel) x.rels.set(d.rel, (x.rels.get(d.rel) || 0) + 1);
+        const bi = Math.floor((e.t - from) / step); x.bars.set(bi, (x.bars.get(bi) || 0) + 1);
       }
     }
     // 방문(세션) 단위의 숫자와 접속 환경
@@ -401,28 +433,34 @@ module.exports = function createRum({ storage, key, touch, broadcast, setAlert, 
       if (s.pages <= 1) bounce++;
       durSum += s.last - s.start; pageSum += s.pages;
     }
+    // 답답해서 연달아 누른 자리
+    const rages = new Map();
+    for (const r of storage.rumRage(name, from, to)) { const x = of(rages, r.name + '|' + r.page, () => ({ name: r.name, page: r.page, count: 0, sids: new Set(), sid: r.sid, last: r.t })); x.count++; x.sids.add(r.sid); }
+    const states = errs.of(name), cells = Math.ceil((to - from) / step);
     const phAvg = (list) => (list.length ? [0, 1, 2, 3, 4].map((i) => avg(list.map((p) => p[i] || 0))) : null);
     return {
       from, to, capped: rows.length >= LIMIT,
       visit: { count: srows.length, newV, retV: srows.length - newV, users: users.size, avgDur: srows.length ? durSum / srows.length : 0, avgPages: srows.length ? pageSum / srows.length : 0, bounce: srows.length ? (bounce / srows.length) * 100 : 0 },
       phases: phAvg(all.ph), blocked: avg(all.lt),
+      step, vitals: [...slots].sort((a, b) => a[0] - b[0]).map(([i, s]) => ({ t: from + (i + 0.5) * step, lcp: s.lcp.length ? pct(s.lcp, 0.75) : null, inp: s.inp.length ? pct(s.inp, 0.75) : null, cls: s.cls.length ? pct(s.cls, 0.75) : null, fcp: s.fcp.length ? pct(s.fcp, 0.75) : null })),
+      rage: [...rages.values()].map((r) => ({ name: r.name, page: r.page, count: r.count, sessions: r.sids.size, sid: r.sid, last: r.last })).sort((a, b) => b.sessions - a.sessions || b.count - a.count).slice(0, 20),
       totals: {
         pv, sessions: sessions.size, loads: all.load.length, load: avg(all.load), loadP75: pct(all.load, 0.75), ttfb: avg(all.ttfb),
-        lcp: pct(all.lcp, 0.75), cls: pct(all.cls, 0.75), inp: pct(all.inp, 0.75), inpN: all.inp.length,
+        lcp: pct(all.lcp, 0.75), cls: pct(all.cls, 0.75), inp: pct(all.inp, 0.75), inpN: all.inp.length, fcp: pct(all.fcp, 0.75), ttfbP75: pct(all.ttfb, 0.75),
         errors: errCount, errSessions: errSessions.size, ajax: all.ajax.length, ajaxFail, ajaxAvg: avg(all.ajax), ajaxP95: pct(all.ajax, 0.95),
       },
       pages: [...pages.values()]
-        .map((p) => ({ page: p.page, views: p.views, loads: p.load.length, load: avg(p.load), ttfb: avg(p.ttfb), lcp: pct(p.lcp, 0.75), cls: pct(p.cls, 0.75), inp: pct(p.inp, 0.75), errors: p.errors, ajax: p.ajax.length, ajaxAvg: avg(p.ajax), ajaxFail: p.ajaxFail,
+        .map((p) => ({ page: p.page, views: p.views, loads: p.load.length, load: avg(p.load), ttfb: avg(p.ttfb), lcp: pct(p.lcp, 0.75), cls: pct(p.cls, 0.75), inp: pct(p.inp, 0.75), fcp: pct(p.fcp, 0.75), errors: p.errors, ajax: p.ajax.length, ajaxAvg: avg(p.ajax), ajaxFail: p.ajaxFail,
           ph: phAvg(p.ph), resN: avg(p.resN), resKb: avg(p.resKb), blocked: avg(p.lt),
           res: [...p.res.values()].map((r) => ({ n: r.n, k: r.k, count: r.ms.length, ms: avg(r.ms), kb: r.kb })).sort((a, b) => b.ms - a.ms).slice(0, 8) }))
         .sort((a, b) => b.views - a.views || b.ajax - a.ajax)
         .slice(0, 100),
       ajax: [...calls.values()]
-        .map((c) => ({ name: c.name, count: c.ms.length, total: c.ms.reduce((a, b) => a + b, 0), avg: avg(c.ms), p95: pct(c.ms, 0.95), max: Math.max(...c.ms), fail: c.fail, linked: c.linked, status: top(c.status, 5), pages: top(c.pages, 3) }))
+        .map((c) => ({ name: c.name, count: c.ms.length, total: c.ms.reduce((a, b) => a + b, 0), avg: avg(c.ms), p95: pct(c.ms, 0.95), max: Math.max(...c.ms), fail: c.fail, linked: c.linked, ph: c.ph.length ? [0, 1, 2].map((i) => avg(c.ph.map((p) => p[i] || 0))) : null, size: c.size.length ? avg(c.size) : null, sizeMax: c.sizeMax, cached: c.cached, status: top(c.status, 5), pages: top(c.pages, 3) }))
         .sort((a, b) => b.total - a.total)
         .slice(0, 100),
       errors: [...errors.values()]
-        .map((x) => ({ message: x.message, kind: x.kind, count: x.count, last: x.last, sessions: x.sids.size, pages: top(x.pages, 3), browsers: top(x.browsers, 4), stack: x.stack, src: x.src, line: x.line, col: x.col, crumbs: x.crumbs, orig: sm ? sm.resolveError(name, { stack: x.stack, src: x.src, line: x.line, col: x.col, rel: x.rel }) : null }))
+        .map((x) => ({ message: x.message, kind: x.kind, count: x.count, last: x.last, sessions: x.sids.size, pages: top(x.pages, 3), browsers: top(x.browsers, 4), oss: top(x.oss, 4), rels: top(x.rels, 4), bars: Array.from({ length: cells }, (_, i) => x.bars.get(i) || 0), ...states(x.message), stack: x.stack, src: x.src, line: x.line, col: x.col, crumbs: x.crumbs, orig: sm ? sm.resolveError(name, { stack: x.stack, src: x.src, line: x.line, col: x.col, rel: x.rel }) : null }))
         .sort((a, b) => b.count - a.count)
         .slice(0, 100),
       maps: sm ? sm.list(name).length : 0,
@@ -431,6 +469,7 @@ module.exports = function createRum({ storage, key, touch, broadcast, setAlert, 
   }
 
   // 한 항목의 낱개 기록 (느린 순 또는 최근 순)
+  const mark = (app, name, state, who) => errs.mark(app, name, state, who);
   function list(name, from, to, { type, item, sort }) {
     storage.flush();
     return storage.rumList(name, from, to, type, item, sort === 'recent' ? 'recent' : 'slow', 40);
@@ -438,7 +477,7 @@ module.exports = function createRum({ storage, key, touch, broadcast, setAlert, 
 
   // 방문 목록과 방문 한 건의 흐름
   const shapeSession = (s) => s && ({ sid: s.sid, start: s.start, last: s.last, user: s.usr, ret: !!s.ret, browser: s.browser, ver: s.ver, os: s.os, device: s.device, w: s.w, h: s.h, lang: s.lang, net: s.net, ref: s.ref, tz: s.tz, rel: s.rel, cc: s.cc || '', city: s.city || '',
-    entry: s.entry_page, exit: s.exit_page, pages: s.pages, ajax: s.ajax, ajaxFail: s.ajax_fail, errors: s.errors, actions: s.actions, live: (webs.get(s.app) || { live: new Map() }).live.get(s.sid) >= Date.now() - 90000 });
+    entry: s.entry_page, exit: s.exit_page, pages: s.pages, ajax: s.ajax, ajaxFail: s.ajax_fail, errors: s.errors, actions: s.actions, rage: s.rage || 0, live: (webs.get(s.app) || { live: new Map() }).live.get(s.sid) >= Date.now() - 90000 });
   function sessions(name, from, to, { q, only, sort, page, cc }) {
     storage.flush();
     const SIZE = 30;
@@ -468,7 +507,10 @@ module.exports = function createRum({ storage, key, touch, broadcast, setAlert, 
     paths,
     releases,
     traffic: () => ({ seen: [...traffic.seen].map(([o, x]) => ({ origin: o, ...x })), rejected: [...traffic.rejected].map(([o, x]) => ({ origin: o, ...x })) }),
+    mark,
     has: (name) => webs.has(name),
     snapshot: () => Object.fromEntries([...webs].map(([n, w]) => [n, { stats: w.stats }])),
   };
 };
+
+module.exports.parseUa = parseUa;

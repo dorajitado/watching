@@ -74,7 +74,8 @@
   header h1 { font-size: 16px; margin: 0; font-weight: 650; letter-spacing: 0.2px; }
   header .sub { color: var(--ink-2); white-space: nowrap; }
   header .chip, header .conn { white-space: nowrap; }
-  @media (max-width: 1560px) { header .sub, header #clock { display: none; } header .right { gap: 12px; } }
+  @media (max-width: 1560px) { header .sub, header #clock { display: none; } header .right { gap: 12px; } header:has(#zoomBack:not([hidden])) { gap: 10px; } header:has(#zoomBack:not([hidden])) .conn { font-size: 0; gap: 0; } header:has(#zoomBack:not([hidden])) #quick kbd { display: none; } }
+  @media (min-width: 641px) { header { flex-wrap: wrap; row-gap: 6px; } }
   header .right { margin-left: auto; display: flex; gap: 16px; align-items: center; color: var(--ink-2); }
   .conn { display: inline-flex; align-items: center; gap: 6px; }
   #lookPop { position: fixed; z-index: 60; width: 270px; display: grid; gap: 8px; padding: 14px; background: var(--surface); border: 1px solid var(--axis); border-radius: 8px; box-shadow: 0 8px 24px var(--shade); }
@@ -193,7 +194,9 @@
   .hlist .nmc b { font-weight: 600; }
   .hlist .nmc .note { display: block; overflow: hidden; text-overflow: ellipsis; }
   .hlist .nmc { max-width: none; width: auto; white-space: normal; overflow-wrap: anywhere; }
-  @media (max-width: 640px) { .hlist th:last-child, .hlist td:last-child { display: none; } .hlist th, .hlist td { padding-left: 5px; padding-right: 5px; } }
+  .hlist .nl { display: none; font-style: normal; color: var(--ink-2); font-size: 11px; }
+  .hlist.mix .nl { display: block; overflow: hidden; text-overflow: ellipsis; }
+  @media (max-width: 640px) { .hlist td.ln, .hlist td[data-none] { display: none !important; } .hlist .nl, .hlist.mix .nl { display: inline; margin-right: 5px; } .hlist .nmc { flex: 1 1 0; min-width: 60%; } .hlist td.num { font-size: 12.5px; } }
   .hlist svg { width: 100%; height: 22px; display: block; }
   .sect { font-size: 13px; font-weight: 600; margin: 8px 0 0; display: flex; gap: 8px; align-items: baseline; }
   .cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); gap: 12px; }
@@ -225,6 +228,91 @@
   .parts .n { text-align: right; font-variant-numeric: tabular-nums; }
   .txhead { border: 1px solid var(--border); border-radius: 8px; padding: 12px; margin-bottom: 12px; background: var(--surface-2); }
   .txhead .big { font-size: 20px; font-weight: 650; }
+  /* 요청 정보 */
+  .rh { font-size: 12px; color: var(--ink-2); margin: 0 0 8px; display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+  .rh .chip { margin-left: auto; } .rh .seg { margin-left: auto; display: flex; gap: 4px; } .rh .seg .chip { margin-left: 0; }
+  .rq { display: grid; grid-template-columns: 76px minmax(0, 1fr); gap: 8px 12px; margin: 0; font-size: 12.5px; line-height: 1.5; }
+  .rq dt { color: var(--ink-2); } .rq dd { margin: 0; overflow-wrap: anywhere; }
+  .kvt { width: 100%; border-collapse: collapse; table-layout: fixed; font-size: 12px; }
+  .kvt th, .kvt td { text-align: left; vertical-align: top; padding: 4px 8px 4px 0; border-bottom: 1px solid var(--line); font-weight: 400; overflow-wrap: anywhere; white-space: normal; }
+  .kvt th { width: 34%; color: var(--ink-2); } .kvt tr:last-child th, .kvt tr:last-child td { border-bottom: 0; }
+  .reqinfo > summary { cursor: pointer; font-size: 12.5px; color: var(--ink-2); } .reqinfo > summary .mono { color: var(--ink); margin-left: 6px; } .reqinfo[open] > summary { margin-bottom: 8px; }
+  .rhd { margin-top: 10px; font-size: 12px; } .rhd summary { cursor: pointer; color: var(--ink-2); margin-bottom: 4px; }
+  .hid { font-size: 11px; color: var(--ink-2); background: var(--line); border-radius: 4px; padding: 0 5px; }
+  .rb { white-space: pre-wrap; overflow-wrap: anywhere; margin: 0; font-size: 12px; }
+  .lnk { background: none; border: 0; padding: 0; font: inherit; color: var(--ink); cursor: pointer; text-align: left; text-decoration: underline; text-decoration-color: var(--line); text-underline-offset: 3px; }
+  .lnk:hover { text-decoration-color: currentColor; } .lnk .badge { background: var(--blue); }
+  .hop { font-size: 11px; border: 1px solid var(--line); border-radius: 4px; padding: 0 4px; margin-right: 6px; color: var(--ink-2); font-family: inherit; }
+  .rurl { display: block; font-size: 11px; color: var(--ink-2); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .txsay { display: flex; align-items: center; gap: 12px; margin-top: 8px; flex-wrap: wrap; } .txsay #txVerdict { flex: 1 1 320px; min-width: 0; }
+  #fText { flex: 0 1 300px; min-width: 200px; }
+  /* 멀티 트랜잭션 호출 그림 */
+  .tmap { overflow: auto; max-height: 420px; padding: 2px 2px 8px; margin-bottom: 6px; } body.treewin .tmap { max-height: 46vh; }
+  .tmi { position: relative; } .tmi svg { position: absolute; inset: 0; }
+  .tb { position: absolute; box-sizing: border-box; display: flex; flex-direction: column; justify-content: space-between; text-align: left; font: inherit; color: var(--ink); background: var(--surface); border: 1px solid var(--border); border-radius: 8px; padding: 7px 9px; cursor: pointer; overflow: hidden; }
+  .tb:hover { border-color: var(--ink-2); } .tb.bad { border-color: var(--crit); } .tb.on { box-shadow: 0 0 0 2px var(--blue); }
+  .tb .t4 { font-size: 11px; color: var(--ink-2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; } .tb .t4 b { font-weight: 600; color: var(--ink); }
+  .tb .t1 { display: flex; align-items: center; gap: 5px; font-size: 11px; white-space: nowrap; } .tb .t1 .badge { margin: 0; overflow: hidden; text-overflow: ellipsis; }
+  .tb .t2 { font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; } .tb .xn { color: var(--ink-2); }
+  .tb .t3 { display: flex; align-items: center; gap: 8px; font-size: 12px; } .tb .t3 b { font-weight: 600; }
+  .tbar { position: relative; flex: 1; height: 6px; } .tbar i { position: absolute; left: 0; top: 0; bottom: 0; border-radius: 3px; background: var(--line); }
+  .tleaf { position: absolute; box-sizing: border-box; display: flex; align-items: center; gap: 8px; border: 1px dashed var(--axis); border-radius: 8px; padding: 4px 9px; font-size: 11.5px; overflow: hidden; }
+  .tleaf.bad { border-color: var(--crit); } .tleaf svg { position: static !important; flex: none; fill: none; stroke: var(--ink-2); stroke-width: 1.4; }
+  .tleaf > span { min-width: 0; } .tleaf > span > span { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; } .tleaf .note .st { display: inline; }
+  /* 요청 상세의 탭 */
+  .txfacts { display: flex; flex-wrap: wrap; gap: 4px 16px; margin-top: 10px; padding-top: 8px; border-top: 1px solid var(--border); font-size: 12px; } .txfacts i { font-style: normal; color: var(--ink-2); } .txfacts b { font-weight: 600; overflow-wrap: anywhere; }
+  .txtop { display: flex; gap: 10px; align-items: flex-start; } .txtop b { min-width: 0; overflow-wrap: anywhere; } .txtop .chip { margin-left: auto; flex: none; font-size: 12px; padding: 2px 10px; }
+  .txhead.slim > .stack, .txhead.slim > .parts, .txhead.slim > .txfacts, .txhead.slim > #txWhy, .txhead.slim > .stack ~ .note { display: none; }
+  .txtabs { display: flex; flex-wrap: wrap; gap: 0 2px; border-bottom: 1px solid var(--border); margin: 0 0 12px; position: sticky; top: -12px; z-index: 4; background: var(--surface); }
+  .txtabs button { flex: none; background: none; border: 0; border-bottom: 2px solid transparent; padding: 9px 10px; font: inherit; font-size: 13px; color: var(--ink-2); cursor: pointer; white-space: nowrap; }
+  .txtabs button:hover { color: var(--ink); } .txtabs button[aria-selected="true"] { color: var(--ink); font-weight: 600; border-bottom-color: var(--blue); }
+  .txtabs .n { font-size: 11px; font-weight: 400; color: var(--ink-2); background: var(--surface-2); border-radius: 8px; padding: 0 6px; margin-left: 2px; } .txtabs .zero { opacity: .6; }
+  /* 테이블 뷰 위쪽의 시간 그림 */
+  .dg { margin-bottom: 10px; padding: 8px 10px; border: 1px solid var(--border); border-radius: 8px; } .dgl { display: grid; grid-template-columns: 74px minmax(0, 1fr); gap: 8px; align-items: center; margin: 3px 0; } .dgl > span { font-size: 11px; color: var(--ink-2); }
+  .dgl > div { position: relative; border-radius: 3px; background: linear-gradient(90deg, var(--border) 1px, transparent 1px) 0 0 / 25% 100%, var(--surface-2); } .dgl button { position: absolute; top: 0; height: 100%; min-width: 3px; padding: 0; border: 0; border-radius: 2px; box-shadow: 0 0 0 .5px var(--surface); cursor: pointer; } .dgl button:hover { filter: brightness(1.35); z-index: 1; }
+  .dgl button.dot { width: 11px; height: 11px; top: 1.5px; margin-left: -5px; border-radius: 50%; background: var(--blue); } .dgl.ax > div { display: flex; justify-content: space-between; background: none; font-size: 11px; color: var(--ink-2); } .dgl.ax i { font-style: normal; }
+  .stt tr.flash td { animation: flashrow 1.6s ease-out; }
+  .gtbar .seg { display: flex; border: 1px solid var(--border); border-radius: 14px; overflow: hidden; } .gtbar .seg button { background: none; border: 0; padding: 4px 14px; font: inherit; font-size: 12px; color: var(--ink-2); cursor: pointer; } .gtbar .seg button + button { border-left: 1px solid var(--border); } .gtbar .seg button[aria-pressed="true"] { background: var(--blue); color: #fff; font-weight: 600; }
+  .gtbar [data-on][hidden], [data-show][hidden] { display: none; } .gtbar span[data-on="map"] { display: flex; gap: 6px; } .gtbar .colpick > div { left: auto; right: 0; } .colpick label { white-space: nowrap; font-size: 12px; }
+  .txpane .tmap { max-height: 60vh; cursor: grab; } .txpane .tmap:active { cursor: grabbing; }
+  .txpane[hidden] { display: none; } .txpane { container-type: inline-size; min-width: 0; }
+  .dbLock { display: flex; flex-wrap: wrap; gap: 4px 16px; margin-top: 6px; padding: 6px 10px; border-radius: 6px; background: var(--surface-2); font-size: 12px; }
+  .dbDots { width: 100%; height: auto; display: block; } .dbDots text { font-size: 11px; fill: var(--ink-2); } .dbDots [data-dot] { cursor: pointer; } .dbDot { margin-top: 10px; padding-top: 10px; border-top: 1px solid var(--border); }
+  .dbDet > td { background: color-mix(in srgb, var(--surface-2) 45%, transparent); padding: 12px !important; } .dbDet .facts div { background: var(--surface); }
+  .rules .tag { display: inline-block; padding: 0 7px; border-radius: 9px; background: var(--surface-2); color: var(--ink-2); font: 11px/18px system-ui, sans-serif; }
+  .linky { border: 0; background: none; padding: 0; color: var(--blue); font: inherit; cursor: pointer; text-decoration: underline; text-underline-offset: 2px; }
+  .colpick { position: relative; } .colpick summary { list-style: none; cursor: pointer; border: 1px solid var(--border); border-radius: 14px; padding: 3px 10px; font-size: 12px; color: var(--ink-2); } .colpick summary::-webkit-details-marker { display: none; } .colpick > div { position: absolute; z-index: 20; top: calc(100% + 4px); left: 0; display: grid; gap: 4px; min-width: 140px; padding: 10px 12px; background: var(--surface); border: 1px solid var(--border); border-radius: 8px; box-shadow: 0 8px 24px rgba(0, 0, 0, .35); }
+  .gtbar { margin-bottom: 8px; } .gtbar .chip, .gtsay .chip { font-size: 12px; padding: 3px 10px; } .gtbar .gtb { display: contents; } .gtbar .sep { width: 1px; height: 16px; background: var(--border); }
+  .gtbar input[type=search] { flex: 1 1 170px; min-width: 120px; max-width: 320px; padding: 5px 9px; border: 1px solid var(--border); border-radius: 6px; background: var(--surface-2); color: var(--ink); font: inherit; font-size: 12px; }
+  .gtbar .fright, .gtsay .fright { margin-left: auto; display: flex; gap: 6px; flex-wrap: wrap; }
+  .gtsay { display: flex; gap: 12px; align-items: flex-start; font-size: 12.5px; line-height: 1.6; margin-bottom: 10px; } .gtsay > div { min-width: 0; overflow-wrap: anywhere; } .gtsay .fright { flex: none; }
+  .gtw { overflow-x: auto; }
+  #txList:has(.acts) { padding: 10px 14px 0; } .gt thead th.num, .gt thead th { width: auto; } .sts .more { background: none; border: 0; padding: 0; font: inherit; color: var(--blue-ink, var(--blue)); cursor: pointer; } .gt td .mono { overflow-wrap: anywhere; } #activeList tr[data-act], .acts tr[data-act] { cursor: pointer; } #activeList tr[data-act]:hover, .acts tr[data-act]:hover, .acts tr.sel { background: var(--surface-2); } .acts { max-height: 34vh; overflow-y: auto; }
+  .gt, .stt { font-size: 12px; } .gt td, .stt td { max-width: none; white-space: nowrap; vertical-align: top; padding: 6px 8px; overflow: visible; }
+  .gt th button { background: none; border: 0; padding: 0; font: inherit; color: inherit; cursor: pointer; white-space: nowrap; } .gt th button:hover { color: var(--ink); }
+  .gt td.main { white-space: normal; min-width: 210px; width: 50%; overflow-wrap: anywhere; } .gt td.none { color: var(--ink-2); } .gt tr.can { cursor: pointer; } .gt tr.can:hover, .stt tr.can:hover { background: var(--surface-2); } .gt tr.sel { background: var(--surface-2); }
+  .gt .nm { display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; } .gt .badge + .nm { display: inline; }
+  .gtm > td, .gt .gtm > td, .stt .gtm > td { background: var(--surface-2); white-space: normal; padding: 8px 12px; } .gtm .sqlfull { margin: 4px 0 8px; } .gtm .note .chip { margin-left: 6px; font-size: 11px; padding: 1px 8px; }
+  .stt td.what { white-space: normal; width: 99%; min-width: 180px; overflow-wrap: anywhere; } .stt td.num { padding-left: 4px; } .stt td.b { font-weight: 650; } .stt .bad { color: var(--crit-ink); } .stt tr.can { cursor: pointer; }
+  .stt .nm { display: inline; } .stt .s-edge td { background: var(--surface-2); color: var(--ink-2); } .stt .s-stk td, .stt .s-log td { color: var(--ink-2); } .stt td.none { color: var(--axis); }
+  .mtr { display: grid; grid-template-columns: minmax(180px, 38%) minmax(0, 1fr) 62px; gap: 10px; align-items: center; width: 100%; padding: 4px 6px; border: 0; border-radius: 4px; background: none; font: inherit; font-size: 12px; color: var(--ink); text-align: left; }
+  button.mtr { cursor: pointer; } button.mtr:hover { background: var(--surface-2); } .mtr.on { background: var(--surface-2); box-shadow: inset 3px 0 0 var(--blue); }
+  .mtr .nm { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; box-sizing: border-box; } .mtr .st { display: inline; } .mtr .tr { position: relative; height: 12px; background: linear-gradient(90deg, var(--border) 1px, transparent 1px) 0 0 / 25% 100%, var(--surface-2); border-radius: 3px; overflow: hidden; }
+  .mtr .tr i { position: absolute; top: 0; bottom: 0; min-width: 2px; border-radius: 2px; } .mtr.leaf { padding-top: 1px; padding-bottom: 1px; } .mtr.leaf .tr { height: 8px; } .mtr .ms { text-align: right; font-variant-numeric: tabular-nums; }
+  .mth .ax { display: flex; justify-content: space-between; font-size: 11px; color: var(--ink-2); } .mth .ax i { font-style: normal; } .mtn { margin-top: 6px; }
+  .stk { display: grid; grid-template-columns: 170px minmax(0, 1fr); gap: 10px; margin-bottom: 6px; } .stl { display: flex; flex-direction: column; gap: 2px; max-height: 60vh; overflow-y: auto; }
+  .stl button { display: flex; flex-direction: column; align-items: flex-start; background: none; border: 1px solid transparent; border-radius: 6px; padding: 5px 9px; font: inherit; font-size: 12px; color: var(--ink); cursor: pointer; text-align: left; } .stl button:hover { background: var(--surface-2); } .stl button[aria-selected="true"] { background: var(--surface-2); border-color: var(--blue); }
+  .sts { margin: 0; padding: 10px 12px; background: var(--surface-2); border-radius: 8px; font-size: 12px; line-height: 1.65; white-space: pre-wrap; overflow-wrap: anywhere; color: var(--ink-2); } .sts .my { color: var(--ink); font-weight: 650; } .sts .wait { color: var(--orange); }
+  .lgl { display: grid; grid-template-columns: 64px 44px minmax(0, 1fr); gap: 8px; padding: 4px 0; border-top: 1px solid var(--border); font-size: 12px; } .lgl .mono:last-child { white-space: pre-wrap; word-break: break-word; } mark { background: rgba(251, 179, 21, .45); color: inherit; border-radius: 2px; }
+  .allg { columns: 380px 2; column-gap: 12px; } .allg section { break-inside: avoid; margin-bottom: 12px; border: 1px solid var(--border); border-radius: 8px; padding: 12px; background: var(--surface-2); } .allg .rq { grid-template-columns: 104px minmax(0, 1fr); }
+  /* 좁은 자리에서는 표의 줄마다 이름 한 줄 + 값들 한 줄 */
+  @container (max-width: 940px) {
+    .gt thead { display: block; } .gt thead tr { display: flex; flex-wrap: wrap; gap: 2px 12px; border-bottom: 1px solid var(--grid); padding-bottom: 4px; } .gt th { border: 0; padding: 2px 0; flex: none; } .gt tbody, .gt tbody tr:not(.gtm) { display: block; } .gt tbody tr:not(.gtm) { border-bottom: 1px solid var(--hair); padding: 8px 4px; }
+    .gt tbody tr:not(.gtm) td { display: inline-block; width: auto; border: 0; padding: 0 14px 0 0; font-size: 12px; } .gt tbody tr:not(.gtm) td.main { display: block; width: auto; min-width: 0; padding: 0 0 5px; }
+    .gt tbody tr:not(.gtm) td:not(.main)::before { content: attr(data-l) ' '; color: var(--ink-2); } .gt tbody tr:not(.gtm) td.none { display: none; } .gt .gtm, .gt .gtm > td { display: block; }
+    .mtr { grid-template-columns: minmax(0, 1fr) 56px; row-gap: 2px; } .mtr .nm { grid-column: 1; grid-row: 1; } .mtr .ms { grid-column: 2; grid-row: 1; } .mtr .tr, .mtr .ax { grid-column: 1 / -1; grid-row: 2; } .stk { grid-template-columns: 1fr; } .stl { flex-direction: row; overflow-x: auto; } .stl button { flex: none; }
+  }
+  @container (max-width: 480px) { .stt td, .stt th { padding-left: 3px; padding-right: 3px; } .stt td.what { min-width: 150px; } }
   .quick { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; }
   .listbar .legend { margin: 0 0 0 10px; }
   .body.fit #menuHint { display: none; }
@@ -325,6 +413,10 @@
   .hist { display: flex; align-items: flex-end; gap: 3px; height: 80px; }
   .hist i { flex: 1; background: var(--crit); border-radius: 3px 3px 0 0; min-height: 2px; }
   .hist i.z { background: var(--surface-2); }
+  .hist.ek button { flex: 1; min-width: 0; min-height: 2px; padding: 0; border: 0; background: none; display: flex; flex-direction: column-reverse; cursor: pointer; gap: 1px; border-radius: 3px 3px 0 0; overflow: hidden; }
+  .hist.ek button i { width: 100%; border-radius: 0; min-height: 2px; flex-shrink: 0; flex-basis: 0; }
+  .hist.ek button.z { background: var(--surface-2); }
+  .hist.ek button:hover { filter: brightness(1.25); }
   .quick button.chip[aria-pressed="true"] { color: var(--ink); border-color: var(--blue); background: rgba(51, 140, 237, 0.16); }
   td.dur { font-size: 14px; font-weight: 600; }
   /* 요청 목록: 고정 높이 + 페이지 + 정렬 */
@@ -344,7 +436,7 @@
     .txlist td, .txlist td.fit, .txlist td.num { padding: 0; border: 0; max-width: none; width: auto; }
     .txlist td:nth-child(3) { grid-column: 1 / -1; grid-row: 2; white-space: normal; overflow-wrap: anywhere; }
     .txlist td:nth-child(4) { grid-column: 3; grid-row: 1; }
-    .txlist td:nth-child(5) { grid-column: 1 / -1; }
+    .txlist td:nth-child(5) { grid-column: 1 / -1; } .txlist td.x { display: inline-block; font-size: 11.5px; text-align: left; grid-column: 1 / -1; } .txlist td.x::before { content: attr(data-l) ' '; color: var(--ink-2); } .txlist td.x.none { display: none; }
   }
   .listbox thead th { position: sticky; top: 0; background: var(--surface); z-index: 1; }
   /* 한 화면에 스크롤은 하나.
@@ -415,7 +507,7 @@
   .page.on { display: grid; grid-template-columns: minmax(0, 1fr); }
   .page > * { min-width: 0; }
   .row { display: grid; gap: 12px; }
-  .kpis { grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); }
+  .kpis { grid-template-columns: repeat(auto-fit, minmax(136px, 1fr)); }
   .c2 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .c3 { grid-template-columns: repeat(3, minmax(0, 1fr)); }
   .c12 { grid-template-columns: minmax(280px, 1fr) minmax(0, 2.2fr); }
@@ -468,7 +560,7 @@
   .note { color: var(--ink-2); font-size: 11px; font-weight: 400; }
 
   .kpi .v { font-size: 24px; font-weight: 600; line-height: 1.2; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-  .kpi .v.long { font-size: 17px; line-height: 1.7; }
+  .kpi .v.long { font-size: 17px; line-height: 1.4; white-space: normal; } /* 구간 이름처럼 긴 값은 자르지 않고 두 줄로 */
   .kpi .v small { font-size: 12px; font-weight: 400; color: var(--ink-2); margin-left: 3px; }
   .kpi .s { color: var(--ink-2); font-size: 11px; margin-top: 2px; min-height: 2.9em; }
 
@@ -485,6 +577,10 @@
   canvas { display: block; width: 100%; }
   #scatter { height: 300px; cursor: crosshair; }
   .line { height: 150px; }
+  .ptmenu { position: fixed; z-index: 60; background: var(--surface); border: 1px solid var(--line); border-radius: 8px; box-shadow: 0 8px 24px rgba(0,0,0,.35); padding: 6px; display: flex; flex-direction: column; min-width: 190px; }
+  .ptmenu .note { padding: 4px 10px 6px; }
+  .ptmenu button { border: 0; background: none; color: var(--ink); font: inherit; text-align: left; padding: 8px 10px; border-radius: 6px; cursor: pointer; }
+  .ptmenu button:hover, .ptmenu button:focus-visible { background: var(--surface-2); }
   .legend { display: flex; gap: 14px; color: var(--ink-2); font-size: 11px; margin-top: 6px; flex-wrap: wrap; }
   .legend span { display: inline-flex; align-items: center; gap: 5px; }
   .sw { width: 10px; height: 10px; border-radius: 2px; display: inline-block; }
@@ -514,18 +610,49 @@
 
   .cores { display: flex; gap: 2px; align-items: flex-end; height: 60px; }
   .cores div { flex: 1; background: var(--blue); border-radius: 2px 2px 0 0; min-height: 1px; }
+  .crForm:not([hidden]) { display: grid; gap: 8px; margin-top: 12px; padding: 12px; border: 1px solid var(--line); border-radius: 8px; }
+  .spk { display: inline-flex; align-items: flex-end; gap: 1px; height: 22px; width: 150px; vertical-align: middle; } .spk i { flex: 1; background: var(--crit); min-height: 1px; border-radius: 1px 1px 0 0; } .spk i.z { background: var(--line); }
+  .rtA { display: grid; grid-template-columns: minmax(110px, 1.2fr) minmax(80px, 2fr) auto; gap: 4px 12px; align-items: center; font-size: 12.5px; }
+  .rtA i { height: 8px; border-radius: 3px; background: var(--surface-2); overflow: hidden; } .rtA i b { display: block; height: 100%; background: var(--blue); } .rtA span:nth-child(3n) { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
+  .envT td:first-child { width: 34%; overflow-wrap: anywhere; } .envT td { overflow-wrap: anywhere; vertical-align: top; white-space: normal; } .envT td.num { white-space: nowrap; overflow-wrap: normal; width: 1%; }
+  .lgTop { display: grid; gap: 2px; margin-top: 6px; }
+  .lgTop button { display: grid; grid-template-columns: minmax(80px, 280px) minmax(60px, 1fr) 70px 50px; gap: 10px; align-items: center; background: none; border: 0; color: inherit; font: inherit; text-align: left; padding: 3px 4px; border-radius: 4px; cursor: pointer; }
+  .lgTop button:hover, .lgTop button:focus-visible { background: var(--surface-2); }
+  .lgTop .mono { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .lgTop i { height: 8px; background: var(--surface-2); border-radius: 3px; overflow: hidden; } .lgTop i b { display: block; height: 100%; background: var(--blue); }
+  .lgTop .n { text-align: right; font-variant-numeric: tabular-nums; } .lgTop .note { text-align: right; }
+  .lgOpen { padding: 8px 10px 10px; background: var(--surface-2); border-radius: 6px; margin-bottom: 6px; display: grid; gap: 8px; }
+  .lgOpen dd { overflow-wrap: anywhere; } .lgOpen .lnk { background: none; border: 0; padding: 0; color: inherit; font: inherit; font-family: ui-monospace, monospace; font-size: 12px; text-align: left; cursor: pointer; text-decoration: underline; text-decoration-color: var(--line); text-underline-offset: 3px; }
+  .lgMark { background: var(--surface-2); border-left: 3px solid var(--blue); padding-left: 6px; }
+  .uph { display: flex; height: 10px; border-radius: 3px; overflow: hidden; background: var(--surface-2); gap: 1px; min-width: 60px; }
+  .uph i { display: block; min-width: 1px; }
+  .hookRow { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+  .hookLv { display: inline-flex; gap: 10px; flex-wrap: wrap; font-size: 12px; }
+  td.incW { max-width: none; white-space: normal; overflow-wrap: anywhere; }
+  .incD td { max-width: none; white-space: normal; background: var(--surface-2); }
+  .splitbar { display: flex; gap: 2px; height: 12px; border-radius: 4px; overflow: hidden; background: var(--surface-2); margin: 4px 0 10px; }
+  .splitbar i { display: block; min-width: 2px; }
+  #sSplit dl.kv { grid-template-columns: max-content 1fr; }
+  #sSplit .kv .sw { margin-right: 6px; }
+  #connsBox td:first-child { max-width: none; white-space: normal; overflow-wrap: anywhere; }
+  .stTiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(120px, 1fr)); gap: 8px; margin-top: 10px; }
+  .stTiles > div { background: var(--surface); border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; }
+  .stTiles span { display: block; font-size: 12px; color: var(--ink-2); }
+  .stTiles b { font-size: 18px; font-variant-numeric: tabular-nums; }
   .meter { display: grid; grid-template-columns: minmax(40px, max-content) 1fr auto; gap: 8px; align-items: center; margin: 6px 0; font-size: 12px; }
   .meter .track { height: 8px; background: var(--surface-2); border-radius: 4px; overflow: hidden; }
   .meter .fill { height: 100%; background: var(--blue); border-radius: 0 4px 4px 0; }
   .meter .t { color: var(--ink-2); font-variant-numeric: tabular-nums; }
 
-  #topo { width: 100%; height: 320px; }
+  .topow { overflow-x: auto; } /* 휴대폰에서는 글자를 줄이지 않고 옆으로 민다 */
+  #topo { width: 100%; min-width: 660px; height: 320px; display: block; }
+  #topo .jump { cursor: pointer; } #topo .jump:hover rect, #topo .jump:focus-visible rect { stroke: var(--blue); }
   #topo text { fill: var(--ink); font-size: 12px; }
   #topo .el { fill: var(--ink-2); font-size: 11px; }
 
   form.search { display: flex; gap: 12px; align-items: end; flex-wrap: wrap; }
   form.search label { display: grid; gap: 3px; font-size: 11px; color: var(--ink-2); }
-  form.search select, form.search input[type=number], .inp {
+  form.search select, form.search input[type=number], form.search input[type=text], .inp {
     background: var(--surface-2); color: var(--ink); border: 1px solid var(--border);
     border-radius: 6px; padding: 5px 8px; font: inherit; min-width: 150px;
   }
@@ -538,6 +665,15 @@
   .gnote { display: grid; grid-template-columns: 62px 58px 1fr; gap: 8px; padding: 5px 0; border-bottom: 1px solid var(--hair); }
 
   .mini { display: grid; grid-template-columns: 1fr 38px; gap: 8px; align-items: center; }
+  /* 프로세스 목록 */
+  .pvbar { display: flex; flex-wrap: wrap; gap: 8px 10px; align-items: center; margin-bottom: 10px; } .pvbar .seg { display: flex; gap: 4px; } .pvbar .chip { font-size: 12px; padding: 4px 11px; }
+  .pvbar #pvFind { flex: 1 1 200px; max-width: 320px; } .pvat { display: inline-flex; align-items: center; gap: 4px; }
+  .pt { width: 100%; } .pt td { vertical-align: middle; } .pt .w22 { width: 22%; } .pt .w16 { width: 15%; }
+  .pt th.num .thb { justify-content: flex-end; width: 100%; text-align: right; } .thb { background: none; border: 0; padding: 0; font: inherit; color: inherit; cursor: pointer; white-space: nowrap; } .thb:hover { color: var(--ink); }
+  .pt .pr { cursor: pointer; } .pt .pr:hover, .pt .pr.on { background: var(--surface-2); } .pt .pn { max-width: 0; width: 30%; overflow: hidden; } .pt .ps { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; margin-top: 1px; } .pt .pu { max-width: 130px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .pt .pd > td { padding: 0 0 6px; max-width: none; white-space: normal; background: var(--surface); } .pt.sub .pn { padding-left: 22px; } .pt.sub th:first-child { padding-left: 22px; } .pt .mini { min-width: 104px; }
+  .pdt { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 12px 22px; padding: 12px 14px; border: 1px solid var(--border); border-radius: 0 0 8px 8px; cursor: default; } .pdapp { grid-column: 1 / -1; padding: 7px 11px; border-radius: 6px; background: rgba(51, 140, 237, 0.13); }
+  .pdkv { grid-row: span 2; align-content: start; } .pdkv dd { white-space: normal; overflow: visible; } .pdcmd pre { margin: 4px 0 8px; padding: 9px 11px; border-radius: 6px; background: var(--surface-2); white-space: pre-wrap; overflow-wrap: anywhere; font-size: 12px; max-height: 190px; overflow: auto; } .pdcmd .mono { overflow-wrap: anywhere; } .pdg .line { height: 92px; margin-bottom: 6px; }
   .mini .track { height: 8px; background: var(--surface-2); border-radius: 4px; overflow: hidden; }
   .mini .fill { height: 100%; background: var(--blue); border-radius: 0 4px 4px 0; }
   .mini span { text-align: right; font-variant-numeric: tabular-nums; }
@@ -550,6 +686,9 @@
   .mlab { display: none; }
   /* 휴대폰: 글이 주인공인 표는 한 줄에 다 넣지 않고, 짧은 것들 아래에 내용을 온전히 적는다 */
   @media (max-width: 640px) {
+    /* 프로세스: 휴대폰에서는 한 줄을 카드로 */
+    .pt thead { display: none; } .pt, .pt tbody { display: block; } .pt .pr { display: grid; grid-template-columns: 1fr 1fr; gap: 4px 14px; padding: 10px 6px; border-bottom: 1px solid var(--grid); } .pt .pr td { display: flex; align-items: center; gap: 6px; padding: 0; border: 0; width: auto; max-width: none; min-width: 0; overflow: visible; text-align: left; } .pt .pr td.pn { grid-column: 1 / -1; display: block; width: auto; }
+    .pt .pr td[data-l]::before { content: attr(data-l); color: var(--ink-2); font-size: 11px; flex: 0 0 52px; } .pt .pr td .mini { flex: 1; } .pt .pd, .pt .pd > td { display: block; } .pdt { grid-template-columns: minmax(0, 1fr); } .pvbar #pvFind { max-width: none; flex-basis: 100%; }
     .mstack table, .mstack tbody { display: block; }
     .mstack table.rules { min-width: 0; }
     .mstack thead { display: none; }
@@ -559,6 +698,9 @@
     .mstack td.dbSql { width: auto; }
     .mstack td.end { margin-left: auto; }
     .mlab { display: inline; color: var(--ink-2); }
+    .crT td:nth-child(1) { font-weight: 700; flex-basis: 100%; } .crT td:nth-child(2) { flex-basis: 100%; }
+    .incT td:nth-child(4) { flex-basis: 100%; } .incT td:nth-child(5) { flex-basis: 100%; } .incT td[data-l]::before { content: attr(data-l) ' '; color: var(--ink-2); font-size: 11px; }
+    .rmT td:nth-child(1) { flex: 1 1 60%; } .rmT td:nth-child(3) { order: -1; } .rmT td:nth-child(2), .rmT td:nth-child(4) { flex-basis: 100%; } .rmT td:nth-child(4)::before { content: '이 제품: '; color: var(--ink-2); } .rmT td:nth-child(5):empty { display: none; }
     #ruleRows td.cond { flex: 1 1 calc(100% - 40px); }
     #ruleRows td.own { flex-basis: 100%; }
     /* 로그 · 스레드 한 줄: 시각과 등급을 위에, 글은 아래 줄에 넓게 */
@@ -582,6 +724,14 @@
   .rmbar { display: flex; height: 8px; width: 100%; background: var(--surface-2); border-radius: 4px; overflow: hidden; gap: 2px; }
   .rmbar i { display: block; height: 100%; }
   /* 국내 제품과 비교 */
+  .usk { border-bottom: 1px solid var(--hair); }
+  .usk summary { display: grid; grid-template-columns: 24px minmax(0, 1fr) 160px 52px; gap: 10px; align-items: center; padding: 7px 0; cursor: pointer; list-style: none; }
+  .usk summary::-webkit-details-marker { display: none; }
+  .usk summary:hover, .usk[open] summary { background: var(--surface-2); }
+  .ust { overflow-wrap: anywhere; } .ust .note { display: block; }
+  .usb { height: 8px; background: var(--surface-2); border-radius: 4px; overflow: hidden; } .usb i { display: block; height: 100%; background: var(--blue); border-radius: 4px; }
+  .usn { text-align: right; }
+  @media (max-width: 640px) { .usk summary { grid-template-columns: 20px minmax(0, 1fr) 48px; } .usb { display: none; } }
   .cmpsum { font-size: 15px; }
   #cmpBody .panel { margin-top: 12px; }
   .cmpr { display: grid; grid-template-columns: minmax(0, 1fr) repeat(7, 72px); align-items: center; padding: 7px 4px; }
@@ -743,6 +893,7 @@
   #drawer .dh b { font-size: 14px; }
   #drawer #drawerWide { margin-left: auto; }
   #drawer.wide { width: min(1160px, 100vw); }
+  @media (min-width: 1100px) { #drawer.wide { width: min(1500px, calc(100vw / var(--z) - 252px)); } } /* 왼쪽 메뉴를 반쯤 가리지 않고 그 옆까지만 */
   @media (max-width: 640px) { #drawerWide { display: none; } }
   #drawer, #txList, #txDetail { overscroll-behavior: contain; }
   #txList { flex: 0 1 42%; overflow: auto; padding: 0 8px; border-bottom: 1px solid var(--border); }
@@ -759,7 +910,7 @@
   .fhead { font-size: 12px; color: var(--ink-2); margin: 14px 0 6px; display: flex; align-items: center; gap: 10px; }
   .fhead > .chip { flex: none; margin-left: auto; color: var(--ink); border-color: var(--blue); }
   .fhead .note { font-weight: 400; margin-left: 4px; }
-  .fbar { margin: 0 0 8px; }
+  .fbar { margin: 0 0 4px; } .fsel { font: inherit; font-size: 12px; padding: 3px 8px; border: 1px solid var(--border); border-radius: 14px; background: var(--surface); color: var(--ink); }
   .fbar .fright { margin-left: auto; display: flex; gap: 6px; flex-wrap: wrap; }
   .fhint { margin: -2px 0 6px; }
   .fway { margin-top: 8px; padding-top: 8px; border-top: 1px solid var(--border); line-height: 1.7; overflow-wrap: anywhere; }
@@ -808,10 +959,10 @@
   body.treewin > header, body.treewin .shell { display: none !important; }
   body.treewin #drawer.open { box-shadow: none; }
   body.treewin #drawer { top: 0 !important; width: calc(100vw / var(--z)); max-width: none; border: 0; box-shadow: none; transition: none; }
-  body.treewin #drawerWide, body.treewin #txList, body.treewin #traceBox, body.treewin .fhead, body.treewin #txDetail .parts, body.treewin .txhead > .stack { display: none !important; }
+  body.treewin #drawerWide, body.treewin #txList, body.treewin .fhead, body.treewin #txDetail .parts, body.treewin .txhead > .stack, body.treewin [data-slim] { display: none !important; }
   body.treewin #drawerClose { margin-left: auto; }
   body.treewin #txDetail { flex: 1; padding: 12px 18px 30px; }
-  body.treewin .fbar { position: sticky; top: -12px; z-index: 3; padding: 8px 0; background: var(--surface); }
+  .fbar { position: sticky; top: var(--tabh, 28px); z-index: 3; padding: 8px 0; background: var(--surface); }
   /* 둘째 덩어리(소스 위치)는 자리가 모자라면 다음 줄로 밀려나 보이지 않는다: 함수 이름이 먼저다 */
   .fl .fhd { display: flex; align-items: center; height: 20px; min-width: 0; max-width: 100%; }
   .fl .cts { display: contents; }
@@ -824,7 +975,11 @@
   .fl .tr { position: relative; height: 10px; background: var(--surface-2); border-radius: 3px; overflow: hidden; }
   .fl.root .tr { background: var(--surface); }
   .fl .tr i { position: absolute; top: 0; bottom: 0; border-radius: 3px; min-width: 2px; }
-  .fl .ms { text-align: right; font-variant-numeric: tabular-nums; color: var(--ink-2); font-weight: 400; }
+  .fl .ms { text-align: right; font-variant-numeric: tabular-nums; color: var(--ink-2); font-weight: 400; } .fl .ms.h3, .h3 { color: var(--orange); font-weight: 650; } .fl .ms.h8, .h8 { color: var(--crit-ink); font-weight: 650; }
+  .flh { display: grid; grid-template-columns: minmax(0, 1fr) 24% 58px; column-gap: 10px; padding: 3px 0; border-bottom: 1px solid var(--border); font-size: 11px; color: var(--ink-2); } .flh .ms { text-align: right; }
+  .flow .tn { display: none; grid-template-columns: 1fr 1fr; text-align: right; font-variant-numeric: tabular-nums; font-size: 11.5px; color: var(--ink-2); font-weight: 400; } .flow.t-num .tn { display: grid; } .flow.t-num .tr, .flow.t-off .tr, .flow.t-off .ms { display: none; }
+  .flow.t-num .fl, .flow.t-num .flh { grid-template-columns: minmax(0, 1fr) 150px 58px; } .flow.t-off .fl, .flow.t-off .flh { grid-template-columns: minmax(0, 1fr); }
+  .flow.long .fl, .flow.long .fl .fn { align-items: start; } .flow.long .fl button.tw { margin-top: 4px; } .flow.long .fl .cts > * { line-height: 20px; } .flow.long .fl .nmb, .flow.long .fl .fhd { height: auto; } .flow.long .fl .fhd { align-items: flex-start; } .flow.long .fl .badge { margin-top: 2px; } .flow.long .fl .nn, .flow.long .fl .src { white-space: normal; overflow-wrap: anywhere; } .flow.long .fl .src { flex: 1 1 100%; margin-left: 0; line-height: 16px; }
   .fl .fnote, .fl .fmore { grid-column: 1 / -1; padding-left: calc(var(--d) * var(--in, 14px) + 18px); }
   .fl .fnote { font-size: 11px; font-weight: 400; overflow-wrap: anywhere; }
   .fl .fnote:empty { display: none; }
@@ -839,7 +994,8 @@
   /* 휴대폰: 막대는 이름 아래로 얇게 내리고 들여쓰기를 줄여, 깊은 단계에서도 함수 이름이 보이게 한다 */
   @media (max-width: 640px) {
     .flow { --in: 7px; }
-    .fl { grid-template-columns: minmax(0, 1fr) auto; row-gap: 0; padding: 3px 0; }
+    .fl, .flow.t-num .fl { grid-template-columns: minmax(0, 1fr) auto; row-gap: 0; padding: 3px 0; } .flh { display: none; } .flow.t-num .tn { grid-column: 1 / -1; grid-row: 2; display: flex; gap: 14px; margin-left: calc(var(--d) * var(--in, 14px) + 18px); }
+    .txtabs { position: static; } .txtabs button { padding: 6px 6px; font-size: 12.5px; } .fbar { position: static; }
     .fl .tr { grid-column: 1 / -1; grid-row: 2; height: 3px; margin-left: calc(var(--d) * var(--in, 14px) + 18px); }
     .fl .src, .fl .tally, .fhead .note { display: none; }
     .fl.shut .tally { display: inline; }
@@ -881,7 +1037,8 @@
     <button class="chip" id="zoomBack" type="button" hidden>↩ 확대 전으로</button>
     <span class="conn" id="range" title="그래프 · 요약 숫자 · 분포도 · 통계 · 요청 찾기에 적용됩니다. 지금 처리 중인 요청(액티브 트랜잭션)만 항상 실시간입니다.">
       <span>기간</span>
-      <button class="chip" data-range="0" aria-pressed="true">실시간</button>
+      <button class="chip live" data-range="0" data-live="60000" aria-pressed="false" title="지금 흘러가는 값을 1초마다 점으로 찍어 봅니다">실시간 1분</button>
+      <button class="chip live" data-range="0" data-live="300000" aria-pressed="true" title="지금 흘러가는 값을 최근 5분까지 봅니다 (1초마다 한 점)">5분</button>
       <button class="chip" data-range="3600000" aria-pressed="false">1시간</button>
       <button class="chip" data-range="21600000" aria-pressed="false">6시간</button>
       <button class="chip" data-range="86400000" aria-pressed="false">24시간</button>
@@ -909,8 +1066,8 @@
     <button class="chip" type="button" data-preset="3h">최근 3시간</button>
     <button class="chip" type="button" data-preset="3d">최근 3일</button>
   </div>
-  <label>시작<input class="inp" type="datetime-local" id="rFrom"></label>
-  <label>끝<input class="inp" type="datetime-local" id="rTo"></label>
+  <label>시작<input class="inp" type="datetime-local" step="1" id="rFrom"></label>
+  <label>끝<input class="inp" type="datetime-local" step="1" id="rTo"></label>
   <div class="note" id="rangeKeep"></div>
   <div class="msg" id="rangeMsg" role="alert"></div>
   <div style="display:flex;gap:8px;justify-content:flex-end">
@@ -966,6 +1123,8 @@
               <button class="chip" data-filter="api" aria-pressed="false">외부호출 지연</button>
               <button class="chip" data-mode="scatter" aria-pressed="true">분포도</button>
               <button class="chip" data-mode="heat" aria-pressed="false">히트맵</button>
+              <select id="scatterTop" aria-label="세로 눈금의 맨 위" title="세로 눈금의 맨 위. 짧은 요청들을 자세히 보려면 낮게 고릅니다"><option value="0">눈금 자동</option><option value="200">0.2초까지</option><option value="1000">1초까지</option><option value="3000">3초까지</option><option value="10000">10초까지</option><option value="30000">30초까지</option><option value="60000">1분까지</option></select>
+              <select id="scatterInst" aria-label="어느 인스턴스" title="여러 대로 도는 애플리케이션에서 한 대의 요청만 봅니다" hidden></select>
             </span>
           </h2>
           <canvas id="scatter"></canvas>
@@ -973,8 +1132,13 @@
         </div>
       </div>
       <div class="row c2">
-        <div class="panel"><h2 data-help="1초에 몇 건의 요청을 처리했는지입니다. 사용자가 많아지면 올라갑니다. 갑자기 0에 가까워지면 서비스가 멈췄거나 요청이 들어오지 않는 것입니다.">초당 처리량 <span class="note">TPS · 건/초</span></h2><canvas class="line" id="cTps"></canvas></div>
-        <div class="panel"><h2 data-help="요청 하나를 처리하는 데 걸린 평균 시간입니다. 낮을수록 좋습니다. 점선은 알림 기준이며, 선이 점선을 넘으면 주의로 표시됩니다.">평균 응답시간 <span class="note">ms · 낮을수록 좋음</span></h2><canvas class="line" id="cResp"></canvas></div>
+        <div class="panel"><h2 data-help="1초에 몇 건의 요청을 처리했는지입니다. 사용자가 많아지면 올라갑니다. 갑자기 0에 가까워지면 서비스가 멈췄거나 요청이 들어오지 않는 것입니다.">초당 처리량 <span class="note">TPS · 건/초</span> <span class="note" id="ghostN" hidden></span></h2><canvas class="line" id="cTps"></canvas></div>
+        <div class="panel"><h2 data-help="요청 하나를 처리하는 데 걸린 평균 시간입니다. 낮을수록 좋습니다. 점선은 알림 기준이며, 선이 점선을 넘으면 주의로 표시됩니다.">평균 응답시간 <span class="note">ms · 낮을수록 좋음</span> <span class="note" id="ghostN2" hidden></span></h2><canvas class="line" id="cResp"></canvas></div>
+      </div>
+      <div class="row" id="aRun">
+        <div class="panel"><h2 data-help="아직 끝나지 않은 요청이 몇 건이나 쌓여 있었는지입니다. 처리량은 그대로인데 이 선이 올라가면, 어딘가에서 막혀 요청이 밀리고 있는 것입니다.">처리 중인 요청 <span class="note">건 · 액티브 트랜잭션 추이</span></h2><canvas class="line" id="cAppAct"></canvas></div>
+        <div class="panel" id="aRunCpu" hidden><h2 data-help="이 애플리케이션 프로세스가 쓴 CPU 입니다. 서버 전체가 아니라 이 프로그램만의 값입니다. 높은데 요청이 느리면 코드가 계산을 많이 하는 것이고, 낮은데 느리면 DB 나 다른 서비스를 기다리는 것입니다.">CPU <span class="note" id="aRunCpuN">%</span></h2><canvas class="line" id="cAppCpu"></canvas></div>
+        <div class="panel" id="aRunMem" hidden><h2 data-help="이 애플리케이션이 쓰는 메모리입니다. 톱니처럼 오르내리면 정상이고, 내려가지 않고 계속 오르기만 하면 메모리 누수를 의심하세요.">메모리 <span class="note" id="aRunMemN">MB</span> <button class="chip" type="button" data-runmore title="GC · 스레드 · 커넥션 풀까지 봅니다">자세히</button></h2><canvas class="line" id="cAppMem"></canvas></div>
       </div>
       <div class="row c3">
         <div class="panel"><h2 data-help="기능(주소)별로 처리 시간을 모두 더해, 시간을 가장 많이 쓴 순서로 보여 줍니다. 느려졌을 때 어느 기능부터 살펴볼지 알려 줍니다.">시간을 많이 쓰는 기능 <span class="note">서비스 TOP · 선택한 기간</span></h2><div id="aTop"></div></div>
@@ -986,10 +1150,12 @@
     <section class="page" data-page="app-tx">
       <div class="panel">
         <div class="quick" id="txQuick">
-          <span class="note" title="위쪽 &quot;기간&quot; 안에서 찾습니다 (실시간이면 최근 10분). 요청 기록은 6시간까지 보관합니다.">어떤 요청을 찾으세요?</span>
+          <span class="note" title="위쪽 &quot;기간&quot; 안에서 찾습니다 (실시간이면 최근 10분). 요청 기록을 얼마나 오래 둘지는 관리 → 수집 서버에서 정합니다.">어떤 요청을 찾으세요?</span>
           <button class="chip" type="button" data-q="err">✕ 실패한 요청</button>
           <button class="chip" type="button" data-q="1000">1초 이상 걸린 요청</button>
           <button class="chip" type="button" data-q="300">0.3초 이상 걸린 요청</button>
+          <button class="chip" type="button" data-q="4xx" title="없는 주소(404) · 권한 없음(403) · 잘못된 요청(400) 처럼 요청이 받아들여지지 않은 것">! 응답 코드 4xx</button>
+          <button class="chip" type="button" data-q="multi" title="이 애플리케이션에서 다른 서비스까지 이어진 요청 (멀티 트랜잭션)">⇄ 여러 서비스를 거친 요청</button>
           <button class="chip" type="button" data-q="all" aria-pressed="true">전체</button>
           <button class="chip" type="button" id="txAdvBtn" aria-expanded="false" style="margin-left:auto">조건 직접 정하기 ▾</button>
         </div>
@@ -997,10 +1163,16 @@
         <form class="search" id="txForm" style="margin-top:10px">
           <label>기능 (주소)<select id="fService"><option value="">전체</option></select></label>
           <label>최소 응답시간 (ms)<input type="number" id="fMin" min="0" step="100" value="0"></label>
+          <label>최대 응답시간 (ms)<input type="number" id="fMax" min="0" step="100" placeholder="제한 없음"></label>
+          <label>접속 IP<input type="text" id="fIp" placeholder="예: 10.0.3." autocomplete="off"></label>
+          <label id="fInstBox" hidden>처리한 서버<select id="fInst"><option value="">전체</option></select></label>
+          <label>응답 코드<select id="fStatus"><option value="">전체</option><option value="2xx">2xx 정상</option><option value="3xx">3xx 다른 주소로 이동</option><option value="4xx">4xx 요청이 잘못됨</option><option value="5xx">5xx 서버 에러</option><option>400</option><option>401</option><option>403</option><option>404</option><option>409</option><option>429</option><option>500</option><option>502</option><option>503</option><option>504</option></select></label>
           <label class="check"><input type="checkbox" id="fErr"> 실패한 요청만</label>
+          <label class="check"><input type="checkbox" id="fMulti"> 여러 서비스를 거친 요청만</label>
+          <label class="check" title="1초를 넘겨, 어디에 멈춰 있는지 스택을 떠 둔 요청"><input type="checkbox" id="fStk"> 액티브 스택이 있는 것만</label>
           <button class="btn primary" type="submit">검색</button>
         </form></div>
-        <div id="txVerdict" style="margin-top:8px"></div>
+        <div class="txsay"><div id="txVerdict"></div><input class="inp" type="search" id="fText" placeholder="주소 · 넘어온 값 · 에러 글 · 요청 번호 · 추적 번호" aria-label="주소나 번호로 찾기" title="예: /orders/17 , coupon=NEW , 요청 상세에 적힌 요청 ID 나 추적 번호. 입력하고 Enter"></div>
       </div>
       <div class="panel grow" title="줄을 누르면 그 요청이 어느 단계에서 시간을 썼는지 열립니다">
         <span id="txCount" hidden></span>
@@ -1014,7 +1186,7 @@
     <section class="page" data-page="app-err">
       <div class="verdict" id="errVerdict"></div>
       <div class="panel">
-        <h2>언제 났나 <span class="note">최근 10분 · 막대 하나 = 30초 동안 실패한 요청 수</span></h2>
+        <h2>언제 났나 <span class="note" id="errHistN"></span></h2>
         <div id="errHist"></div>
       </div>
       <div class="panel">
@@ -1022,7 +1194,11 @@
         <div id="errTypes"></div>
       </div>
       <div class="panel">
-        <h2>실패한 요청 <span class="note">최근 10분 · 최근 순 · 줄을 누르면 어느 단계에서 실패했는지 보여 줍니다</span></h2>
+        <h2>어느 기능에서 났나 <span class="note">선택한 기간 · 실패가 많은 순 · 줄을 누르면 그 기능의 실패한 요청만 봅니다</span></h2>
+        <div id="errSvcs"></div>
+      </div>
+      <div class="panel">
+        <h2>실패한 요청 <span class="note"><span id="errListN">최근 10분</span> · 최근 순 · 줄을 누르면 어느 단계에서 실패했는지 보여 줍니다</span></h2>
         <div id="errList"></div>
       </div>
     </section>
@@ -1030,11 +1206,13 @@
     <section class="page" data-page="db-dash"><div class="dbBox"></div></section>
     <section class="page" data-page="db-sessions"><div class="dbBox"></div></section>
     <section class="page" data-page="db-slow"><div class="dbBox"></div></section>
+    <section class="page" data-page="db-tables"><div class="dbBox"></div></section>
+    <section class="page" data-page="db-conf"><div class="dbBox"></div></section>
     <section class="page" data-page="net-dash">
       <div id="netBox"></div>
       <div class="row c2">
-        <div class="panel"><h2>받는 양 <span class="note">Mbps · 모든 포트 합계</span></h2><canvas class="line" id="cNetIn"></canvas></div>
-        <div class="panel"><h2>보내는 양 <span class="note">Mbps · 모든 포트 합계</span></h2><canvas class="line" id="cNetOut"></canvas></div>
+        <div class="panel"><h2>받는 양 <span class="note">초당 비트(bps) · 모든 포트 합계</span></h2><canvas class="line" id="cNetIn"></canvas></div>
+        <div class="panel"><h2>보내는 양 <span class="note">초당 비트(bps) · 모든 포트 합계</span></h2><canvas class="line" id="cNetOut"></canvas></div>
       </div>
       <div class="panel" id="netIfs"></div>
     </section>
@@ -1053,6 +1231,7 @@
     <section class="page" data-page="app-prof"><div id="profBox"></div></section>
     <section class="page" data-page="app-runtime">
       <div class="lead" id="rtLead"></div>
+      <div id="rtInsts"></div>
       <div class="row kpis" id="rtKpis"></div>
       <div class="row c2">
         <div class="panel"><h2 id="rtH1">힙 메모리 <span class="note">MB · 계속 오르기만 하면 메모리 누수를 의심합니다</span></h2><canvas id="cRtHeap" class="line"></canvas></div>
@@ -1062,6 +1241,7 @@
         <div class="panel"><h2 id="rtH3">GC 에 쓴 시간 <span class="note">1초당 ms · 메모리 정리 때문에 멈춘 시간</span></h2><canvas id="cRtGc" class="line"></canvas></div>
         <div class="panel"><h2>프로세스 CPU <span class="note">% · 코어 하나 = 100%</span></h2><canvas id="cRtCpu" class="line"></canvas></div>
       </div>
+      <div class="row c2" id="rtMore"></div>
       <div class="panel" style="margin-bottom:12px">
         <h2 data-help="애플리케이션은 DB 연결을 미리 몇 개 만들어 두고(풀) 요청마다 빌려 씁니다. 다 쓰이고 있으면 다음 요청은 빈 연결이 날 때까지 기다립니다. '대기'가 0보다 크거나 '받기까지 기다린 시간'이 길면 풀이 모자란 것입니다.">DB 커넥션 풀 <span class="note">사용 중 · 대기 · 연결을 받기까지 기다린 시간</span></h2>
         <div id="rtPools"></div>
@@ -1077,8 +1257,9 @@
     </section>
     <section class="page" data-page="app-map">
       <div class="panel">
-        <h2 data-help="이 애플리케이션이 누구에게서 요청을 받고, 어느 DB와 외부 서비스를 호출하는지 그린 그림입니다. 선 위의 숫자는 초당 호출 수와 평균 시간이며, 실패가 많은 선은 빨갛게 표시됩니다.">호출 관계도 <span class="note">서버맵 · 최근 60초 · 초당 호출 수 / 평균 시간</span></h2>
-        <svg id="topo" viewBox="0 0 640 250" preserveAspectRatio="xMidYMid meet"></svg>
+        <h2 data-help="이 애플리케이션이 누구에게서 요청을 받고, 어느 DB와 외부 서비스를 호출하는지 그린 그림입니다. 상자 안의 숫자는 호출 수와 평균 시간이며, 열에 하나 넘게 실패한 곳은 빨갛게 표시됩니다. 에이전트가 붙은 애플리케이션은 누르면 그쪽 관계도로 넘어갑니다.">호출 관계도 <span class="note" id="topoN">서버맵</span></h2>
+        <div class="topow"><svg id="topo" viewBox="0 0 760 250" preserveAspectRatio="xMidYMid meet"></svg></div>
+        <div class="note" id="topoMore"></div>
       </div>
     </section>
 
@@ -1087,15 +1268,16 @@
       <div class="row kpis" id="sKpis"></div>
       <div class="anomLine note" data-kind="server"></div>
       <div class="row c2">
-        <div class="panel"><h2 data-help="서버의 계산 능력을 얼마나 쓰고 있는지입니다. 100%에 가까우면 일이 밀립니다. 점선은 알림 기준입니다.">CPU 사용률 <span class="note">% · 점선 = 알림 기준</span></h2><canvas class="line" id="cCpu"></canvas></div>
-        <div class="panel"><h2 data-help="서버의 작업 공간(메모리)을 얼마나 쓰고 있는지입니다. 계속 올라가기만 하면 프로그램이 메모리를 돌려주지 않는 것일 수 있습니다. 점선은 알림 기준입니다.">메모리 사용률 <span class="note">% · 점선 = 알림 기준</span></h2><canvas class="line" id="cMem"></canvas></div>
+        <div class="panel"><h2 data-help="서버의 계산 능력을 얼마나 쓰고 있는지입니다. 100%에 가까우면 일이 밀립니다. 점선은 알림 기준입니다.">CPU 사용률 <span class="note">% · 점선 = 알림 기준 · 누르면 그때의 프로세스</span></h2><canvas class="line" id="cCpu"></canvas></div>
+        <div class="panel"><h2 data-help="서버의 작업 공간(메모리)을 얼마나 쓰고 있는지입니다. 계속 올라가기만 하면 프로그램이 메모리를 돌려주지 않는 것일 수 있습니다. 점선은 알림 기준입니다.">메모리 사용률 <span class="note">% · 점선 = 알림 기준 · 누르면 그때의 프로세스</span></h2><canvas class="line" id="cMem"></canvas></div>
       </div>
+      <div id="sSplit"></div>
       <div id="gpuBlock" style="display:none">
         <div class="row c2">
           <div class="panel"><h2 data-help="그래픽 카드(GPU)의 계산 능력을 얼마나 쓰고 있는지입니다. 게임이나 AI 작업 중에는 100%에 가까운 것이 정상입니다. 점선은 알림 기준입니다(켜져 있을 때).">GPU 사용률 <span class="note">%</span></h2><canvas class="line" id="cGpu"></canvas></div>
           <div class="panel"><h2 data-help="그래픽 카드 전용 메모리를 얼마나 쓰고 있는지입니다. 가득 차면 화면이 끊기거나 AI 작업이 실패합니다. 점선은 알림 기준입니다.">GPU 메모리 사용률 <span class="note">% · 점선 = 알림 기준</span></h2><canvas class="line" id="cGpuMem"></canvas></div>
         </div>
-        <div class="panel" style="margin-bottom:14px"><h2 data-help="카드가 여러 장이면 한 줄에 한 장씩 나옵니다. 위 그래프와 알림은 그중 가장 높은 값을 기준으로 합니다. 온도·전력·팬은 카드와 드라이버가 알려 줄 때만 나옵니다.">그래픽 카드 <span class="note">지금 상태 · 카드별</span></h2><div id="gpuFacts"></div></div>
+        <div class="panel" style="margin-top:12px"><h2 data-help="카드가 여러 장이면 한 줄에 한 장씩 나옵니다. 위 그래프와 알림은 그중 가장 높은 값을 기준으로 합니다. 온도·전력·팬은 카드와 드라이버가 알려 줄 때만 나옵니다.">그래픽 카드 <span class="note">지금 상태 · 카드별</span></h2><div id="gpuFacts"></div></div>
       </div>
       <div class="row c2">
         <div class="panel"><h2>네트워크 수신 <span class="note">KB/s</span></h2><canvas class="line" id="cRx2"></canvas></div>
@@ -1116,11 +1298,7 @@
     </section>
 
     <section class="page" data-page="server-proc">
-      <div class="verdict" id="procVerdict"></div>
-      <div class="panel">
-        <h2>프로세스 <span class="note">CPU를 많이 쓰는 순 · 같은 이름은 합산 · 10초마다 갱신</span></h2>
-        <div id="procs"></div>
-      </div>
+      <div id="procBox"></div>
     </section>
 
     <section class="page" data-page="server-conns"><div id="connsBox"></div></section>
@@ -1154,6 +1332,13 @@
       <div class="row c2">
         <div class="panel"><h2>네트워크 수신 <span class="note">KB/s</span></h2><canvas class="line" id="cRx"></canvas></div>
         <div class="panel"><h2>네트워크 송신 <span class="note">KB/s</span></h2><canvas class="line" id="cTx"></canvas></div>
+      </div>
+      <div id="nicBox"></div>
+      <div id="nicChart" hidden>
+        <div class="row c2" style="margin-top:10px">
+          <div class="panel"><h2><span class="mono" id="nicName"></span> 받는 양 <span class="note" id="nicWhen">KB/s</span></h2><canvas class="line" id="cNicRx"></canvas></div>
+          <div class="panel"><h2>보내는 양 <span class="note">KB/s</span></h2><canvas class="line" id="cNicTx"></canvas></div>
+        </div>
       </div>
     </section>
 
@@ -1211,14 +1396,13 @@
     <!-- ===== URL ===== -->
     <section class="page" data-page="url-dash">
       <div class="row kpis" id="uKpis"></div>
-      <div class="panel"><h2>응답시간 <span class="note">ms</span></h2><canvas class="line" id="cUrl"></canvas></div>
-      <div class="row c2">
-        <div class="panel"><h2>최근 확인 <span class="note">최근 순</span></h2><div class="scroll" style="max-height:320px" id="uChecks"></div></div>
+      <div class="panel"><h2>응답시간 <span class="note">ms · 단계별로 나누어 칠함</span></h2><canvas class="line" id="cUrl"></canvas></div>
+      <div class="panel"><h2>어디에 시간이 드나 <span class="note">평균</span></h2><div id="uWhere"></div></div>
+      <div class="panel"><h2>확인 기록 <span class="note" id="uChecksNote">최근 순</span><span class="tools"><label class="note"><input type="checkbox" id="uBad"> 실패 · 느림만</label></span></h2><div class="scroll" style="max-height:420px" id="uChecks"></div><button class="btn" id="uMore" type="button" hidden style="margin-top:8px">더 보기</button></div>
         <div class="panel">
-          <h2>최근 알림 기록 <span class="note">이 URL</span><span class="tools"><button class="chip" id="uEdit">확인 조건 고치기</button></span></h2>
+          <h2>최근 알림 기록 <span class="note">이 URL</span><span class="tools"><button class="chip" id="uPause">확인 멈추기</button> <button class="chip" id="uEdit">확인 조건 고치기</button></span></h2>
           <div id="uEvents"></div>
         </div>
-      </div>
     </section>
 
     <!-- ===== 정기 작업 ===== -->
@@ -1237,6 +1421,7 @@
       <div class="row kpis" id="wKpis"></div>
       <div class="sect">사용자가 느끼는 속도 <span class="note">구글이 정한 사용자 체감 지표 (Core Web Vitals) · 방문 4번 중 3번이 이 값 안쪽입니다</span></div>
       <div class="row kpis" id="wVitals"></div>
+      <div class="panel" style="margin-bottom:12px"><h2>체감 속도의 추이 <span class="note" id="wVtNote"></span><span class="tools quick" id="wVtPick" role="group" aria-label="볼 지표"></span></h2><canvas class="line" id="wcVital"></canvas></div>
       <div class="row c2">
         <div class="panel"><h2 data-help="1분 동안 화면을 연 횟수입니다. 새로 연 것과, 새로 고침 없이 주소만 바뀐 화면 전환을 모두 셉니다.">화면을 연 횟수 <span class="note">1분당</span></h2><canvas class="line" id="wcPv"></canvas></div>
         <div class="panel"><h2 data-help="주소를 누른 뒤 페이지가 다 뜰 때까지 방문자의 브라우저에서 잰 시간입니다. 서버 응답뿐 아니라 그림·스크립트를 받고 그리는 시간까지 들어 있습니다. 점선은 알림 기준입니다.">페이지 로딩 시간 <span class="note">ms · 최근 1분 평균</span></h2><canvas class="line" id="wcLoad"></canvas></div>
@@ -1254,6 +1439,7 @@
         <div class="facts" id="wVisit"></div>
         <div class="wenvs" id="wEnv" style="margin-top:14px"></div>
       </div>
+      <div class="panel" id="wRageP" hidden><h2 data-help="눌러도 아무 일이 없거나 너무 늦어서, 같은 자리를 1초 안에 세 번 넘게 누른 곳입니다. 단추가 고장 났거나 누를 수 있어 보이는데 아닌 자리일 때가 많습니다.">답답해서 연달아 누른 곳 <span class="note">줄을 누르면 그 방문을 봅니다</span></h2><div id="wRage"></div></div>
       <div class="panel"><h2>최근 알림 기록 <span class="note">이 사이트</span></h2><div id="wEvents"></div></div>
     </section>
     <section class="page" data-page="web-visits">
@@ -1264,6 +1450,7 @@
             <span class="note">어떤 방문을 찾으세요?</span>
             <button class="chip" type="button" data-only="errors">✕ 에러를 겪은 방문</button>
             <button class="chip" type="button" data-only="fails">서버 호출이 실패한 방문</button>
+            <button class="chip" type="button" data-only="rage">답답해서 연달아 누른 방문</button>
             <button class="chip" type="button" data-only="users">로그인한 사용자</button>
             <button class="chip" type="button" data-only="" aria-pressed="true">전체</button>
             <form id="wVisForm" style="margin-left:auto;display:flex;gap:6px"><input class="inp" id="wVisQ" type="search" placeholder="사용자 아이디 또는 페이지 주소" aria-label="사용자 아이디 또는 페이지 주소로 찾기" style="width:230px"><button class="chip" type="submit">찾기</button></form>
@@ -1284,6 +1471,7 @@
       <div class="verdict" id="wAjaxVerdict"></div>
       <div class="panel">
         <h2>화면이 서버를 부른 기록 <span class="note">시간을 많이 쓴 순 · 줄을 누르면 낱개 기록이 펼쳐집니다</span><span class="tools"><button class="chip" id="wRefreshA">새로 고침</button></span></h2>
+        <div class="quick" style="margin-bottom:8px"><input class="inp" id="wAjQ" placeholder="주소로 찾기" aria-label="서버 호출 찾기" style="min-width:200px"><span class="quick" id="wAjF"></span></div>
         <div id="wAjax"></div>
       </div>
     </section>
@@ -1291,6 +1479,7 @@
       <div class="verdict" id="wErrVerdict"></div>
       <div class="panel">
         <h2>어떤 에러가 났나 <span class="note">많이 난 순 · 줄을 누르면 난 곳과 스택이 펼쳐집니다</span><span class="tools"><button class="chip" id="wRefreshE">새로 고침</button></span></h2>
+        <div class="quick" style="margin-bottom:8px"><input class="inp" id="wErQ" placeholder="에러 내용 · 화면 · 브라우저로 찾기" aria-label="화면 에러 찾기" style="min-width:240px"><span class="quick" id="wErF"></span></div>
         <div id="wErrors"></div>
       </div>
     </section>
@@ -1369,20 +1558,27 @@
       <div class="panel">
         <h2 data-help="위 표에 없는 조건을 직접 만듭니다. 예: 초당 처리량이 0 이하로 60초(요청이 끊김), 네트워크 송신이 50000KB/s 이상(이상 트래픽), 실행 중인 프로그램 수가 500개 이상.">직접 만든 조건 <span class="note">지표 · 방향 · 기준값 · 지속 시간 · 등급을 골라 만듭니다 · 미들웨어는 그 대상의 "알림 기준" 메뉴에서 만듭니다</span></h2>
         <div id="crList"></div>
-        <form id="crForm" class="quick" style="margin-top:10px;align-items:center" hidden>
+        <form id="crForm" class="crForm" hidden>
+          <h3 id="crTitle" style="margin:0;font-size:13px">새 조건</h3>
+          <div class="quick" style="align-items:center">
           <select class="inp" id="crKind" aria-label="대상 종류"></select>
           <select class="inp" id="crTarget" aria-label="대상"></select>
+          <input class="inp mono" id="crSvc" list="crSvcs" maxlength="200" placeholder="모든 기능 (하나만 보려면 고르기)" aria-label="기능" style="width:230px" hidden><datalist id="crSvcs"></datalist>
           <span class="note">의</span>
-          <select class="inp" id="crMetric" aria-label="지표"></select>
-          <span class="note">이(가)</span>
-          <input class="inp" id="crValue" type="number" step="any" placeholder="기준값" aria-label="기준값" style="width:100px"><span class="note" id="crUnit"></span>
-          <select class="inp" id="crOp" aria-label="방향"><option value=">=">이상</option><option value="<=">이하</option></select>
-          <span class="note">인 상태가</span>
-          <input class="inp" id="crFor" type="number" min="0" max="3600" value="0" aria-label="지속 시간(초)" style="width:80px"><span class="note">초 이어지면</span>
-          <select class="inp" id="crLevel" aria-label="등급"><option value="warning">주의</option><option value="serious">경고</option><option value="critical">심각</option></select>
+          <span class="quick" style="margin:0;flex-wrap:nowrap;align-items:center"><select class="inp" id="crMetric" aria-label="지표"></select>
+          <span class="note">이(가)</span></span>
+          <span class="quick" style="margin:0;flex-wrap:nowrap;align-items:center"><input class="inp" id="crValue" type="number" step="any" placeholder="기준값" aria-label="기준값" style="width:90px"><span class="note" id="crUnit"></span>
+          <select class="inp" id="crOp" aria-label="방향"><option value=">=">이상</option><option value="<=">이하</option></select></span></div>
+          <div id="crAnd" style="display:grid;gap:6px"></div>
+          <div><button class="chip" type="button" id="crAndAdd">＋ 조건 더하기</button> <select class="inp" id="crJoin" aria-label="조건을 묶는 방법" hidden><option value="and">모두 맞을 때</option><option value="or">하나라도 맞을 때</option></select></div>
+          <div class="quick" style="align-items:center"><span class="note">그 상태가</span>
+          <input class="inp" id="crFor" type="number" min="0" max="3600" value="0" aria-label="지속 시간(초)" style="width:80px"><span class="note">초 이어지고,</span>
+          <select class="inp" id="crTimes" aria-label="횟수"><option value="1">그때 바로</option><option value="2">2번째일 때</option><option value="3">3번째일 때</option><option value="5">5번째일 때</option><option value="10">10번째일 때</option></select>
+          <span id="crWithinBox" hidden><span class="note">최근</span> <input class="inp" id="crWithin" type="number" min="1" max="1440" value="10" style="width:70px" aria-label="몇 분 동안"> <span class="note">분 동안 센 횟수</span></span>
+          </div><div class="quick" style="align-items:center"><select class="inp" id="crLevel" aria-label="등급"><option value="warning">주의</option><option value="serious">경고</option><option value="critical">심각</option></select>
           <input class="inp" id="crName" type="text" maxlength="60" placeholder="알림 이름 (비우면 자동)" aria-label="알림 이름" style="width:200px">
-          <button class="btn primary" type="submit">조건 추가</button>
-          <span class="note" id="crMsg"></span>
+          <button class="btn primary" type="submit" id="crOk">조건 추가</button><button class="btn" type="button" id="crCancel" hidden>고치기 그만두기</button>
+          <span class="note" id="crMsg"></span></div>
         </form>
       </div>
       <div class="panel" id="schedPanel">
@@ -1397,6 +1593,9 @@
             <b style="font-size:13px">웹훅 <span class="note">Slack 수신 웹훅 형식</span></b>
             <input class="inp" id="whUrl" type="url" placeholder="https://hooks.slack.com/services/…" style="width:100%" aria-label="웹훅 주소">
             <div><button class="btn" id="whTest" type="button">시험 전송</button><span class="msg" id="whMsg"></span></div>
+            <div class="note" style="margin-top:4px">팀이나 대상마다 다른 곳으로 보내려면 웹훅을 더 추가하세요. 받는 곳마다 등급과 대상을 따로 고릅니다.</div>
+            <div id="whMore" style="display:grid;gap:6px"></div>
+            <div><button class="btn" id="whMoreAdd" type="button">＋ 웹훅 추가</button></div>
           </div>
           <div style="display:grid;gap:6px">
             <b style="font-size:13px">메일 <span class="note">메일 서버(SMTP)로 직접 보냅니다 · 알림이 몰리면 5초치를 한 통으로 묶습니다</span></b>
@@ -1494,7 +1693,8 @@
     </section>
     <section class="page" data-page="usage"><div id="usageBox"></div></section>
     <section class="page" data-page="audit"><div id="auditBox"></div></section>
-    <section class="page" data-page="system"><div id="systemBox"></div><div id="haBox"></div></section>
+    <section class="page" data-page="agents"><div id="agentsBox"></div></section>
+    <section class="page" data-page="system"><div id="systemBox"></div><div class="panel" id="selfBox" style="margin-top:10px"><h2>수집 서버 자신의 부하 <span class="note">최근 1시간</span></h2><div id="selfNow" class="note" style="margin-bottom:8px">재는 중… (켜지고 10초 뒤부터 나옵니다)</div><div class="row c2" style="margin:0"><div><div class="note">CPU 사용률 %</div><canvas class="line" id="selfCpu" style="height:110px"></canvas></div><div><div class="note">처리가 밀린 시간 ms</div><canvas class="line" id="selfLag" style="height:110px"></canvas></div></div></div><div id="keepBox"></div><div id="haBox"></div></section>
     <section class="page" data-page="api"><div id="apiBox"></div></section>
     <section class="page" data-page="roadmap">
       <div class="quick" role="group" aria-label="개발 항목 보기"><button class="chip" type="button" data-rmv="ours" aria-pressed="true">우리 개발 현황</button><button class="chip" type="button" data-rmv="cmp" aria-pressed="false">국내 제품과 비교</button></div>
@@ -1533,16 +1733,26 @@
 
 <script src="app.js"></script>
 <script src="flow-view.js"></script>
+<script src="request-view.js"></script>
+<script src="tx-view.js"></script>
+<script src="active-view.js"></script>
 <script src="stats-view.js"></script>
 <script src="control-view.js"></script>
 <script src="add-view.js"></script>
 <script src="browser-view.js"></script>
 <script src="browser-extra.js"></script>
 <script src="custom-rules.js"></script>
+<script src="incidents-view.js"></script>
+<script src="url-view.js"></script>
+<script src="keep-view.js"></script>
+<script src="agents-view.js"></script>
 <script src="runtime-view.js"></script>
+<script src="app-more.js"></script>
 <script src="release-view.js"></script>
 <script src="otel-view.js"></script>
 <script src="logs-view.js"></script>
+<script src="db-more.js"></script>
+<script src="server-more.js"></script>
 <script src="db-view.js"></script>
 <script src="ops-view.js"></script>
 <script src="upkeep-view.js"></script>
@@ -1555,6 +1765,7 @@
 <script src="explore-view.js"></script>
 <script src="profile-view.js"></script>
 <script src="conns-view.js"></script>
+<script src="proc-view.js"></script>
 <script src="checkup-view.js"></script>
 <script src="net-view.js"></script>
 <script src="job-view.js"></script>

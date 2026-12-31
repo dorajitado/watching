@@ -7,6 +7,30 @@ module.exports = function createReport({ storage, targets }) {
   const has = (t) => !!one("SELECT name FROM sqlite_master WHERE type = 'table' AND name = ?", t).name;
 
   function build(from, to) {
+    const out = one1(from, to), len = to - from, floor = Date.now() - storage.keepMs;
+    // 앞의 같은 길이와 견준다. 그때의 기록이 남아 있을 때만 (없는데 0과 견주면 "크게 늘었다"가 된다)
+    const before = one1(from - len, from);
+    const pick = (list, name) => list.find((x) => x.name === name);
+    const cmp = (a, b, keys) => { for (const x of a) { const o = pick(b, x.name); x.prev = o && (o.cover == null || o.cover >= 50) ? Object.fromEntries(keys.map((k) => [k, o[k]])) : null; } };
+    cmp(out.apps, before.apps, ['n', 'avg', 'errRate']); cmp(out.servers, before.servers, ['cpu', 'mem']); cmp(out.dbs, before.dbs, ['conn', 'slow']); cmp(out.urls, before.urls, ['up', 'ms']);
+    out.alerts.prev = from - len >= floor ? before.alerts.total : null;
+    // 추이: 하루 이하면 1시간, 길면 하루씩
+    const step = len <= 2 * 86400000 ? 3600000 : 86400000, off = new Date(from).getTimezoneOffset() * 60000;
+    const cell = (t) => Math.floor((t - off) / step) * step + off, bars = new Map();
+    for (let t = cell(from); t < to; t += step) bars.set(t, { t, n: 0, err: 0, w: 0, alerts: 0 });
+    const addTo = (r) => { const b = bars.get(cell(r.t)); if (b) { b.n += r.n || 0; b.w += r.w || 0; b.err += r.err || 0; } };
+    const edge = Math.max(from, floor + 3600000); // 이보다 앞은 5분 요약에서, 뒤는 1분 합계에서 센다 (겹쳐 세지 않게)
+    if (edge < to) all('SELECT MIN(minute) AS t, SUM(n) AS n, SUM(total) AS w, SUM(err) AS err FROM svc_stats WHERE minute BETWEEN ? AND ? GROUP BY CAST((minute - ?) / ? AS INTEGER)', edge, to, off, step).forEach(addTo);
+    if (edge > from) all('SELECT MIN(t) AS t, SUM(reqs) AS n, SUM(wsum) AS w, SUM(err) AS err FROM app_roll WHERE t >= ? AND t < ? GROUP BY CAST((t - ?) / ? AS INTEGER)', from, Math.min(edge, to), off, step).forEach(addTo);
+    for (const e of all("SELECT t FROM events WHERE t BETWEEN ? AND ? AND level NOT IN ('resolved', 'ok')", from, to)) { const b = bars.get(cell(e.t)); if (b) b.alerts++; }
+    out.trend = { step, rows: [...bars.values()].map((b) => ({ t: b.t, n: Math.round(b.n), err: Math.round(b.err), avg: b.n ? b.w / b.n : null, alerts: b.alerts })) };
+    out.services = all('SELECT name AS app, service, SUM(n) AS n, SUM(total) AS total, MAX(mx) AS mx, SUM(err) AS err FROM svc_stats WHERE minute BETWEEN ? AND ? GROUP BY name, service ORDER BY total DESC LIMIT 10', from, to).map((r) => ({ ...r, avg: r.n ? r.total / r.n : 0, errRate: r.n ? (r.err / r.n) * 100 : 0 }));
+    const old = new Map(all('SELECT name AS app, service, SUM(n) AS n, SUM(total) AS total FROM svc_stats WHERE minute BETWEEN ? AND ? GROUP BY name, service', from - len, from - 1).map((r) => [r.app + '\0' + r.service, r.n ? r.total / r.n : null]));
+    for (const s of out.services) s.prevAvg = old.get(s.app + '\0' + s.service) || null;
+    out.webErrs = has('rum_errs') ? all("SELECT app, name, COUNT(*) AS n, COUNT(DISTINCT sid) AS sids FROM rum WHERE type = 'error' AND t BETWEEN ? AND ? GROUP BY app, name ORDER BY n DESC LIMIT 5", from, to) : [];
+    return out;
+  }
+  function one1(from, to) {
     // 등록되기 전의 시간은 빼고 센다 (기간 중간에 추가한 대상을 '안 보냈다'고 하지 않도록)
     const cover = (table, name, first) => { const f = Math.max(from, first || 0, kept); const m = Math.max(1, Math.round((to - f) / 60000)); return Math.min(100, ((one(`SELECT COUNT(DISTINCT CAST(t / 60000 AS INTEGER)) AS n FROM ${table} WHERE name = ? AND t BETWEEN ? AND ?`, name, f, to).n || 0) / m) * 100); };
     const kept = Date.now() - storage.keepMs; // DB · URL · SQL 의 기록은 여기까지만 남아 있다 (서버 · 애플리케이션은 요약이 더 오래 남는다)
@@ -53,6 +77,8 @@ module.exports = function createReport({ storage, targets }) {
   const esc = (s) => String(s == null ? '' : s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
   const stamp = (t) => { const d = new Date(t); return `${d.getMonth() + 1}/${d.getDate()} ${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`; };
   const ms = (v) => (v == null ? '–' : v >= 1000 ? (v / 1000).toFixed(2) + '초' : Math.round(v) + 'ms');
+  // 앞 기간보다 얼마나 달라졌는지 (5% 안쪽은 같은 것으로 본다)
+  const diff = (now, was) => { if (!was || !now) return ''; const p = Math.round((now / was - 1) * 100); return Math.abs(p) < 5 ? '' : ` <span style="color:#667;font-size:12px">${p > 0 ? '▲' : '▼'}${Math.abs(p)}%</span>`; };
   function mail(r, title, dashUrl) {
     const th = 'style="text-align:left;padding:6px 10px;font-size:12px;color:#667;border-bottom:1px solid #dde"';
     const td = 'style="padding:6px 10px;font-size:13px;border-bottom:1px solid #eef"';
@@ -63,9 +89,10 @@ module.exports = function createReport({ storage, targets }) {
 <div style="border-top:4px solid ${r.verdict.ok ? '#2e9d5b' : '#d98a00'};padding:16px 0 6px"><div style="font-size:12px;color:#667">Watching · ${esc(title)} · ${stamp(r.from)} ~ ${stamp(r.to)}</div>
 <div style="font-size:20px;font-weight:700;margin-top:4px">${head}</div>
 <div style="font-size:13px;color:#445;margin-top:6px">알림 ${r.alerts.total}건${r.verdict.worst.length ? ' · ' + r.verdict.worst.map(esc).join(' · ') : ''}</div></div>
-${sec('애플리케이션', table(['이름', '요청 수', '평균 응답', '에러율', '가장 바쁠 때'], r.apps.map((a) => [esc(a.name), Math.round(a.n).toLocaleString(), ms(a.avg), a.errRate.toFixed(2) + '%', `1초에 ${Math.round(a.peak)}건`])))}
+${sec('애플리케이션', table(['이름', '요청 수', '평균 응답', '에러율', '가장 바쁠 때'], r.apps.map((a) => [esc(a.name), Math.round(a.n).toLocaleString() + diff(a.n, a.prev && a.prev.n), ms(a.avg) + diff(a.avg, a.prev && a.prev.avg), a.errRate.toFixed(2) + '%', `1초에 ${Math.round(a.peak)}건`])))}
 ${sec('서버', table(['이름', '데이터가 온 시간', 'CPU 평균 / 최고', '메모리 평균 / 최고'], r.servers.map((s) => [esc(s.name), s.cover.toFixed(0) + '%', `${s.cpu.toFixed(0)}% / ${s.cpuMax.toFixed(0)}%`, `${s.mem.toFixed(0)}% / ${s.memMax.toFixed(0)}%`])))}
 ${sec('데이터베이스', table(['이름', '접속 수 평균 / 최고', '초당 트랜잭션', '느린 쿼리', '락 대기 최고'], r.dbs.map((d) => [esc(d.name), `${d.conn.toFixed(0)} / ${d.connMax}${d.lim ? ' (한도 ' + d.lim + ')' : ''}`, (d.tps || 0).toFixed(1), `${d.slow}번${d.slow ? ' · 최장 ' + ms(d.slowMax) : ''}`, d.waitMax + '개'])))}
+${sec('시간을 많이 쓴 기능', table(['애플리케이션', '기능', '요청 수', '평균', '앞 기간 평균'], r.services.slice(0, 5).map((s) => [esc(s.app), esc(s.service), Math.round(s.n).toLocaleString(), ms(s.avg), s.prevAvg ? ms(s.prevAvg) : '–'])))}
 ${sec('URL', table(['이름', '접속 성공률', '평균 응답', '실패'], r.urls.map((u) => [esc(u.name), u.up.toFixed(2) + '%', ms(u.ms), u.fail + '번'])))}
 ${sec('시간을 가장 많이 쓴 SQL', table(['애플리케이션', 'SQL', '실행', '평균'], r.slow.map((s) => [esc(s.app), `<code style="font-size:12px">${esc(s.sql.slice(0, 120))}</code>`, Math.round(s.n).toLocaleString() + '번', ms(s.avg)])))}
 ${sec('알림', table(['언제', '대상', '내용'], r.alerts.list.slice(0, 15).map((e) => [stamp(e.t), esc(e.tname || ''), esc(e.title) + (e.detail ? ` <span style="color:#667">— ${esc(e.detail)}</span>` : '')])))}
@@ -81,11 +108,17 @@ ${sec('알림', table(['언제', '대상', '내용'], r.alerts.list.slice(0, 15)
   // ---------- 설정: 정기 메일 · 사용자 지정 대시보드 ----------
   const SCHED_DEF = { daily: false, weekly: false, hour: 9, lastDaily: '', lastWeekly: '' };
   let sched = { ...SCHED_DEF, ...(storage.getSetting('reportSched') || {}) };
-  const METRICS = { server: ['cpu', 'mem', 'rx', 'tx', 'gpu'], app: ['tps', 'avg', 'err'], url: ['ms', 'up'], web: ['pv', 'load', 'err', 'ajaxAvg'] };
+  const METRICS = {
+    server: ['cpu', 'mem', 'disk', 'ioUtil', 'us', 'sy', 'wa', 'st', 'swap', 'cache', 'gpu', 'gpuMem', 'rx', 'tx'], app: ['tps', 'avg', 'err', 'errRate', 'active', 'heap', 'rss', 'lag', 'gcMs', 'pcpu', 'threads'],
+    db: ['conn', 'dactive', 'waiting', 'dtps', 'qps', 'hit'], url: ['ms', 'up'], web: ['pv', 'load', 'err', 'ajaxAvg'], net: ['inBps', 'outBps'],
+  };
+  // 그래프가 아닌 칸: 목록과 메모. 대상이 필요한 것(slowReq · sqlTop)은 이름이 있어야 한다
+  const BLOCKS = { alerts: 0, states: 0, note: 0, slowReq: 1, sqlTop: 1, errTop: 1 };
+  const blockOf = (w) => ({ block: w.block, ...(BLOCKS[w.block] ? { kind: 'app', name: String(w.name).slice(0, 80) } : {}), ...(w.block === 'note' ? { text: String(w.text || '').slice(0, 1000) } : {}), wide: !!w.wide });
   const cleanBoards = (list) => (Array.isArray(list) ? list : []).slice(0, 20).map((b, i) => ({
     id: String((b && b.id) || '').replace(/[^a-z0-9]/gi, '').slice(0, 16) || `b${Date.now().toString(36)}${i}`,
     name: String((b && b.name) || '').trim().slice(0, 40) || '이름 없는 대시보드',
-    widgets: (Array.isArray(b && b.widgets) ? b.widgets : []).slice(0, 24).filter((w) => w && METRICS[w.kind] && METRICS[w.kind].includes(w.metric) && w.name).map((w) => ({ kind: w.kind, name: String(w.name).slice(0, 80), metric: w.metric, wide: !!w.wide, ...(w.type === 'num' ? { type: 'num' } : {}) })),
+    widgets: (Array.isArray(b && b.widgets) ? b.widgets : []).slice(0, 24).filter((w) => w && (Object.hasOwn(BLOCKS, w.block || '') ? !BLOCKS[w.block] || w.name : Object.hasOwn(METRICS, w.kind || '') && METRICS[w.kind].includes(w.metric) && w.name)).map((w) => (w.block ? blockOf(w) : { kind: w.kind, name: String(w.name).slice(0, 80), metric: w.metric, wide: !!w.wide, ...(w.type === 'num' ? { type: 'num' } : {}) })),
   }));
   let boards = cleanBoards(storage.getSetting('dashboards'));
   return {

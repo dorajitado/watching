@@ -88,13 +88,20 @@
     const vital = (title, has, value, unit, lvl, what, good) =>
       `<div class="panel kpi${has && lvl !== 'ok' ? ' lv-' + lvl : ''}"><h2>${title}${has ? `<span class="st ${lvl}">${LV[lvl][0]} ${RATE[lvl]}</span>` : ''}</h2><div class="v">${has ? value : '–'}<small>${has ? unit : ''}</small></div><div class="s">${what}<br>${has ? `좋음 기준: ${good}` : '아직 측정된 값이 없습니다'}</div></div>`;
     $('wVitals').innerHTML =
+      vital('첫 내용이 보일 때까지 <span class="note">FCP</span>', t.fcp > 0, ...sec(t.fcp), rate(t.fcp, 1800, 3000), '빈 화면에서 무엇이라도 보이기까지 기다린 시간', '1.8초 이하') +
+      vital('서버의 첫 응답 <span class="note">TTFB</span>', t.ttfbP75 > 0, ...sec(t.ttfbP75), rate(t.ttfbP75, 800, 1800), '주소를 연 뒤 서버가 첫 글자를 보내기까지 걸린 시간', '0.8초 이하') +
       vital('가장 큰 내용이 보일 때까지 <span class="note">LCP</span>', t.lcp > 0, ...sec(t.lcp), lcpLv, '화면의 주요 내용이 뜨기까지 기다린 시간', '2.5초 이하') +
       vital('누른 뒤 반응할 때까지 <span class="note">INP</span>', t.inpN > 0, Math.round(t.inp), 'ms', inpLv, '버튼을 누르거나 입력했을 때 화면이 반응하는 데 걸린 시간', '200ms 이하') +
       vital('화면이 갑자기 밀린 정도 <span class="note">CLS</span>', t.pv > 0, t.cls.toFixed(3), '', clsLv, '읽는 중에 내용이 밀려 잘못 누르게 되는 정도 (0이면 전혀 없음)', '0.1 이하');
+    drawVitals(d);
+    $('wRageP').hidden = !d.rage.length;
+    $('wRage').innerHTML = d.rage.length ? `<table class="rules"><thead><tr><th>누른 것</th><th>화면</th><th class="num">방문</th><th class="num">횟수</th><th class="fit">마지막</th></tr></thead><tbody>${d.rage.slice(0, 8).map((r) => `<tr class="click" data-sid="${esc(r.sid)}" tabindex="0"><td>${esc(r.name)}</td><td class="mono">${esc(r.page)}</td><td class="num">${r.sessions}곳</td><td class="num">${r.count}번</td><td class="fit">${fmtStamp(r.last)}</td></tr>`).join('')}</tbody></table>` : '';
     // 먼저 볼 곳
     const slow = d.pages.filter((p) => p.loads).sort((a, b) => b.load - a.load)[0];
     const todo = [];
     if (d.errors[0]) todo.push(['errors', `가장 많이 난 화면 에러 (${d.errors[0].count}건)`, d.errors[0].message]);
+    const fresh = d.errors.filter((e) => (e.first && e.first >= d.from && !e.state) || e.state === 'again');
+    if (fresh.length) todo.unshift(['errors', `새로 생겼거나 다시 난 에러 (${fresh.length}가지)`, fresh[0].message]);
     if (d.ajax[0]) todo.push(['ajax', `시간을 가장 많이 쓴 서버 호출 (평균 ${fmtMs(d.ajax[0].avg)}${d.ajax[0].fail ? ` · 실패 ${d.ajax[0].fail}건` : ''})`, d.ajax[0].name]);
     if (slow) todo.push(['pages', `가장 느리게 열린 페이지 (로딩 평균 ${fmtMs(slow.load)})`, slow.page]);
     if (t.errSessions) todo.push(['visits', `에러를 겪은 방문 (${t.errSessions}곳)`, '그 사람이 무엇을 누르다 에러가 났는지 순서대로 봅니다']);
@@ -118,6 +125,20 @@
     $('wPeriod').textContent = `${period()} · ${fmtStamp(d.from)} ~ ${fmtStamp(d.to)}${d.capped ? ' · 기록이 많아 최근 3만 건만 집계' : ''}`;
   }
 
+  // 체감 지표의 추이: 칸마다 "4번 중 3번이 이 값 안쪽"인 값
+  const VT = { lcp: ['가장 큰 내용 (LCP)', 2500, (v) => fmtMs(v)], fcp: ['첫 내용 (FCP)', 1800, (v) => fmtMs(v)], inp: ['누른 뒤 반응 (INP)', 200, (v) => fmtMs(v)], cls: ['화면 밀림 (CLS)', 0.1, (v) => v.toFixed(3)] };
+  let vt = 'lcp';
+  function drawVitals(d) {
+    $('wVtPick').innerHTML = Object.entries(VT).map(([k, [n]]) => `<button class="chip" type="button" data-vt="${k}" aria-pressed="${vt === k}">${n}</button>`).join('');
+    const has = d.vitals.filter((x) => x[vt] != null).length;
+    $('wVtNote').textContent = has ? `${VT[vt][0]} · ${d.step >= 60000 ? Math.round(d.step / 60000) + '분' : d.step / 1000 + '초'}마다 · 점선이 "좋음" 기준` : '이 기간에는 잰 값이 없습니다';
+  }
+  const kb = (n) => (n >= 1048576 ? (n / 1048576).toFixed(1) + ' MB' : n >= 1024 ? Math.round(n / 1024) + ' KB' : Math.round(n) + ' B');
+  const AF = { sort: 'total', only: '', q: '' }, EF = { only: '', q: '' };
+  const chipSet = (attr, list, now) => list.map(([k, t]) => `<button class="chip" type="button" ${attr}="${k}" aria-pressed="${now === k}">${t}</button>`).join('');
+  const APH = [['연결 · 기다림', '주소 찾기, 서버와 연결, 차례 기다리기'], ['서버가 처리', '요청을 보내고 첫 응답이 올 때까지. 네트워크를 오가는 시간도 들어 있습니다'], ['응답 받기', '응답 내용을 내려받는 시간']];
+  const ajaxPhases = (ph) => { const sum = Math.max(1, ph.reduce((a, b) => a + b, 0)); let at = 0; return ph.map((v, i) => { const h = `<div class="wph" title="${APH[i][1]}"><span>${APH[i][0]}</span><div class="wft"><i style="margin-left:${(at / sum) * 100}%;width:${Math.max(0.6, (v / sum) * 100)}%"></i></div><b>${fmtMs(v)}</b></div>`; at += v; return h; }).join(''); };
+
   // ---------- 페이지 ----------
   function renderPages(d) {
     const top = Math.max(1, ...d.pages.map((p) => p.views));
@@ -131,7 +152,7 @@
       ? fold(d.pages.map((p, i) => {
           const sub = `${p.views}번 열림${p.loads ? ` · 로딩 평균 ${fmtMs(p.load)}` : ' · 화면 전환만'}${p.ajax ? ` · 서버 호출 ${p.ajax}건 (평균 ${fmtMs(p.ajaxAvg)})` : ''}${p.errors ? ` · <span class="st critical">✕ 화면 에러 ${p.errors}건</span>` : ''}`;
           const body =
-            `<div class="facts">${fact('열린 횟수', p.views + '번') + fact('그중 새로 연 횟수', p.loads + '번') + fact('로딩 평균', p.loads ? fmtMs(p.load) : '–') + fact('가장 큰 내용이 보일 때까지 (LCP)', p.lcp ? fmtMs(p.lcp) : '–') + fact('누른 뒤 반응 (INP)', p.inp ? fmtMs(p.inp) : '–') + fact('화면 밀림 (CLS)', p.cls.toFixed(3)) + fact('불러온 파일', p.ph ? `${Math.round(p.resN)}개 · ${Math.round(p.resKb)}KB` : '–') + fact('화면이 굳은 시간', p.ph ? fmtMs(p.blocked) : '–') + fact('서버 호출', p.ajax ? `${p.ajax}건 · 실패 ${p.ajaxFail}건` : '없음') + fact('화면 에러', p.errors + '건')}</div>` +
+            `<div class="facts">${fact('열린 횟수', p.views + '번') + fact('그중 새로 연 횟수', p.loads + '번') + fact('로딩 평균', p.loads ? fmtMs(p.load) : '–') + fact('서버의 첫 응답 (TTFB)', p.ttfb ? fmtMs(p.ttfb) : '–') + fact('첫 내용이 보일 때까지 (FCP)', p.fcp ? fmtMs(p.fcp) : '–') + fact('가장 큰 내용이 보일 때까지 (LCP)', p.lcp ? fmtMs(p.lcp) : '–') + fact('누른 뒤 반응 (INP)', p.inp ? fmtMs(p.inp) : '–') + fact('화면 밀림 (CLS)', p.cls.toFixed(3)) + fact('불러온 파일', p.ph ? `${Math.round(p.resN)}개 · ${Math.round(p.resKb)}KB` : '–') + fact('화면이 굳은 시간', p.ph ? fmtMs(p.blocked) : '–') + fact('서버 호출', p.ajax ? `${p.ajax}건 · 실패 ${p.ajaxFail}건` : '없음') + fact('화면 에러', p.errors + '건')}</div>` +
             (p.ph ? `<div><div class="note" style="margin-bottom:6px">로딩 시간은 어디에 쓰였나</div>${phaseRows(p.ph)}</div>` : '') +
             (p.res.length ? `<div><div class="note" style="margin-bottom:4px">오래 걸린 파일 <span class="note">이 페이지가 불러온 그림 · 스크립트 · 스타일 중 느린 순</span></div><div class="scroll" style="max-height:260px"><table><thead><tr><th>파일</th><th>종류</th><th class="num">걸린 시간</th><th class="num">크기</th></tr></thead><tbody>${p.res.map((r) => `<tr><td class="mono">${esc(r.n)}</td><td class="fit">${esc(RES_KIND[r.k] || r.k || '–')}</td><td class="num">${fmtMs(r.ms)}</td><td class="num">${r.kb ? r.kb + 'KB' : '–'}</td></tr>`).join('')}</tbody></table></div></div>` : '') +
             `<div class="wlist" data-type="page" data-item="${esc(p.page)}"></div>`;
@@ -149,42 +170,54 @@
       ? `${period()} 동안 화면에서 서버를 <b>${d.totals.ajax}번</b> 불렀고, 평균 <b>${fmtMs(d.totals.ajaxAvg)}</b> 만에 응답을 받았습니다. 시간을 가장 많이 쓴 호출은 <b class="mono">${esc(a0.name)}</b> (평균 ${fmtMs(a0.avg)})입니다.` +
         (worst && worst.fail ? `<br>실패가 가장 많은 호출은 <b class="mono">${esc(worst.name)}</b> 로, ${worst.count}번 중 <b>${worst.fail}번</b> 실패했습니다.` : '<br><span class="st ok">✓</span> 실패한 호출이 없습니다.')
       : '';
-    $('wAjax').innerHTML = d.ajax.length
-      ? fold(d.ajax.map((a, i) => {
-          const sub = `${a.count}번 호출 · 평균 ${fmtMs(a.avg)} · 가장 느릴 때 ${fmtMs(a.max)}${a.fail ? ` · <span class="st critical">✕ 실패 ${a.fail}건</span>` : ' · 실패 없음'}`;
+    $('wAjF').innerHTML = chipSet('data-ajs', [['total', '시간을 많이 쓴 순'], ['avg', '평균이 느린 순'], ['count', '많이 부른 순'], ['fail', '실패 많은 순'], ['size', '큰 순']], AF.sort) + chipSet('data-ajo', [['fail', '실패한 것만']], AF.only);
+    const rows = d.ajax.filter((a) => (!AF.only || a.fail) && (!AF.q || a.name.toLowerCase().includes(AF.q))).sort((x, y) => (y[AF.sort] || 0) - (x[AF.sort] || 0));
+    const topOf = Math.max(1e-9, ...rows.map((a) => a[AF.sort] || 0));
+    $('wAjax').innerHTML = rows.length
+      ? fold(rows.map((a, i) => {
+          const sub = `${a.count}번 호출 · 평균 ${fmtMs(a.avg)} · 가장 느릴 때 ${fmtMs(a.max)}${a.size ? ` · 응답 ${kb(a.size)}` : ''}${a.fail ? ` · <span class="st critical">✕ 실패 ${a.fail}건</span>` : ' · 실패 없음'}`;
           const body =
-            `<div class="facts">${fact('호출 수', a.count + '번') + fact('평균', fmtMs(a.avg)) + fact('대부분의 호출 (95%)이 이 안에 끝남', fmtMs(a.p95)) + fact('가장 느렸던 호출', fmtMs(a.max)) + fact('실패', a.fail + '건') + fact('응답 코드', a.status.map(([s, n]) => `${s || '응답 없음'} × ${n}`).join(' · '))}</div>` +
+            `<div class="facts">${fact('호출 수', a.count + '번') + fact('평균', fmtMs(a.avg)) + fact('대부분의 호출 (95%)이 이 안에 끝남', fmtMs(a.p95)) + fact('가장 느렸던 호출', fmtMs(a.max)) + fact('실패', a.fail + '건') + fact('응답 코드', a.status.map(([s, n]) => `${s || '응답 없음'} × ${n}`).join(' · ')) + (a.size == null ? '' : fact('응답 크기 (평균 / 최대)', `${kb(a.size)} / ${kb(a.sizeMax)}`)) + (a.cached ? fact('브라우저가 저장해 둔 답을 씀', a.cached + '번') : '')}</div>` +
+            (a.ph ? `<div><div class="note" style="margin-bottom:6px">어디에 시간이 쓰였나 <span class="note">평균</span></div>${ajaxPhases(a.ph)}</div>` : '<div class="note">단계별 시간은 아직 없습니다 (다른 주소의 서버는 응답에 Timing-Allow-Origin 을 적어 줘야 브라우저가 알려 줍니다)</div>') +
             `<div class="note">부른 화면: ${chips(a.pages)}</div>` +
             `<div class="wlist" data-type="ajax" data-item="${esc(a.name)}"></div>`;
-          return rk(a.name, i + 1, esc(a.name), barOf(a.total / top, a.fail ? C.crit : C.orange), sub, fmtMs(a.avg), '평균', body);
+          return rk(a.name, i + 1, esc(a.name), barOf((a[AF.sort] || 0) / topOf, a.fail ? C.crit : C.orange), sub, fmtMs(a.avg), '평균', body);
         }), 8, '호출')
-      : '<div class="empty">이 기간에 서버 호출이 없습니다</div>';
+      : `<div class="empty">${d.ajax.length ? '조건에 맞는 호출이 없습니다' : '이 기간에 서버 호출이 없습니다'}</div>`;
   }
 
   // ---------- 화면 에러 ----------
-  const CRUMB = { page: '화면', click: '누름', custom: '기록', ajax: '서버 호출', ajaxFail: '호출 실패', error: '에러' };
+  const CRUMB = { page: '화면', click: '누름', rage: '연달아 누름', custom: '기록', ajax: '서버 호출', ajaxFail: '호출 실패', error: '에러' };
   function renderErrors(d) {
     const top = Math.max(1, ...d.errors.map((e) => e.count));
     const t = d.totals;
     $('wErrVerdict').innerHTML = d.errors.length
       ? `${period()} 동안 화면 에러가 <b>${t.errors}건</b> 났고, 종류는 <b>${d.errors.length}가지</b>입니다. 방문 ${t.sessions}곳 중 <b>${t.errSessions}곳</b>이 에러를 겪었습니다. 가장 많은 것은 <b>${esc(d.errors[0].message)}</b> (${d.errors[0].count}건)입니다.`
       : `<span class="st ok">✓</span> ${period()} 동안 화면 에러가 없습니다 (화면을 연 횟수 ${t.pv}번).`;
-    $('wErrors').innerHTML = d.errors.length
-      ? d.errors.map((e, i) => {
+    const isNew = (e) => e.first && e.first >= d.from && !e.state, cls = (e) => (e.state === 'again' ? 'again' : e.state === 'done' ? 'done' : e.state === 'hide' ? 'hide' : isNew(e) ? 'new' : '');
+    const cnt = (k) => d.errors.filter((e) => cls(e) === k).length;
+    $('wErF').innerHTML = chipSet('data-ero', [['', '볼 것'], ['new', `새로 생김 ${cnt('new')}`], ['again', `해결 후 다시 남 ${cnt('again')}`], ['done', `해결함 ${cnt('done')}`], ['hide', `무시함 ${cnt('hide')}`]], EF.only);
+    const TAG = { new: '<span class="st warning">! 새로 생김</span> ', again: '<span class="st critical">✕ 해결 후 다시 남</span> ', done: '<span class="st ok">✓ 해결함</span> ', hide: '<span class="st idle">무시함</span> ' };
+    const list = d.errors.filter((e) => (EF.only ? cls(e) === EF.only : !['done', 'hide'].includes(cls(e))) && (!EF.q || [e.message, ...e.pages.map((x) => x[0]), ...e.browsers.map((x) => x[0]), ...e.oss.map((x) => x[0])].join(' ').toLowerCase().includes(EF.q)));
+    const spk = (b) => { const m = Math.max(1, ...b); return `<span class="spk" title="기간 안에서 언제 많이 났는지">${b.map((v) => `<i class="${v ? '' : 'z'}" style="height:${v ? Math.max(12, (v / m) * 100) : 4}%"></i>`).join('')}</span>`; };
+    $('wErrors').innerHTML = list.length
+      ? list.map((e, i) => {
           const at = e.orig && e.orig.frames.find((f) => f.o);
-          const sub = `${KIND_ERR[e.kind] || '에러'} · 방문 ${e.sessions}곳에서 발생 · 마지막 ${fmtStamp(e.last)}${at ? ` · <span class="mono">${esc(at.o.file)}:${at.o.line}</span>` : ''}`;
+          const sub = `${TAG[cls(e)] || ''}${KIND_ERR[e.kind] || '에러'} · 방문 ${e.sessions}곳에서 발생 · 마지막 ${fmtStamp(e.last)}${at ? ` · <span class="mono">${esc(at.o.file)}:${at.o.line}</span>` : ''}`;
           const where = e.src ? `${e.src}${e.line ? ` ${e.line}번째 줄${e.col ? ` ${e.col}번째 글자` : ''}` : ''}` : '';
           const crumbs = (e.crumbs || []).slice().reverse();
           const body =
-            `<div class="facts">${fact('발생', e.count + '건') + fact('겪은 방문', e.sessions + '곳') + fact('마지막 발생', fmtStamp(e.last)) + fact('종류', KIND_ERR[e.kind] || '에러')}</div>` +
-            `<div class="note">난 화면: ${chips(e.pages)}</div><div class="note">브라우저: ${chips(e.browsers)}</div>` +
+            `<div class="facts">${fact('발생', e.count + '건') + fact('겪은 방문', e.sessions + '곳') + fact('처음 발생', e.first ? fmtStamp(e.first) + (e.firstRel ? ` (버전 ${esc(e.firstRel)})` : '') : '–') + fact('마지막 발생', fmtStamp(e.last)) + fact('종류', KIND_ERR[e.kind] || '에러')}</div>` +
+            `<div class="note">언제 났나 ${spk(e.bars)} <span class="note">왼쪽이 ${fmtStamp(d.from)}</span></div>` +
+            `<div class="note">난 화면: ${chips(e.pages)}</div><div class="note">브라우저: ${chips(e.browsers)} · 운영체제: ${chips(e.oss)}${e.rels.length ? ` · 배포 버전: ${chips(e.rels)}` : ''}</div>` +
+            (isAdmin() ? `<div class="quick">${e.state === 'done' || e.state === 'hide' ? '<button class="chip" type="button" data-erm="">표시 풀기</button>' : '<button class="chip" type="button" data-erm="done">✓ 해결함으로 표시</button><button class="chip" type="button" data-erm="hide">무시하기</button>'}${e.stateAt ? `<span class="note">${esc(e.stateBy)} · ${fmtStamp(e.stateAt)}</span>` : '<span class="note">해결함으로 표시한 뒤 또 나면 "다시 남"으로 맨 앞에 알려 드립니다</span>'}</div>` : '') +
             (where ? `<div class="note">난 곳: <span class="mono">${esc(where)}</span></div>` : '') +
             (crumbs.length ? `<div><div class="note" style="margin-bottom:4px">에러 직전에 한 일 <span class="note">가장 최근에 난 한 건 기준 · 위가 에러에 가까운 쪽</span></div><div class="tl">${crumbs.map((c) => `<div class="tlr k-${esc(c.k)}"><span class="tlt">${c.ago < 1000 ? '바로 직전' : dur(c.ago) + ' 전'}</span><span class="tlk">${CRUMB[c.k] || '기타'}</span><div class="tlx mono">${esc(c.n)}</div><span></span></div>`).join('')}</div></div>` : '') +
             (e.orig ? origView(e.orig, e.stack) : e.stack ? `<div class="note">어디서 났는지 (스택)</div><pre class="sqlfull" style="margin:0">${esc(e.stack)}</pre>${mapHint(e.stack)}` : '<div class="note">스택 정보가 없습니다 (파일을 못 불러온 경우나, 다른 사이트의 스크립트에서 난 에러는 브라우저가 내용을 알려 주지 않습니다)</div>') +
             `<div class="wlist" data-type="error" data-item="${esc(e.message)}"></div>`;
           return rk(e.message, i + 1, esc(e.message), barOf(e.count / top, C.crit), sub, e.count + '건', `전체의 ${Math.round((e.count / Math.max(1, t.errors)) * 100)}%`, body, false);
         }).join('')
-      : '<div class="empty">이 기간에 화면 에러가 없습니다</div>';
+      : `<div class="empty">${d.errors.length ? (EF.only || EF.q ? '조건에 맞는 에러가 없습니다' : '볼 에러가 없습니다. 모두 해결했거나 무시하기로 한 것입니다') : '이 기간에 화면 에러가 없습니다'}</div>`;
   }
 
   // ---------- 방문 (목록 ↔ 한 건의 흐름) ----------
@@ -232,7 +265,7 @@
     const d = V.data;
     for (const b of $('wVisQuick').querySelectorAll('button[data-only]')) b.setAttribute('aria-pressed', b.dataset.only === V.only);
     if (!d) { $('wVisits').innerHTML = '<div class="empty">불러오는 중…</div>'; $('wVisVerdict').innerHTML = ''; return; }
-    const cond = { '': '', errors: '에러를 겪은 ', fails: '서버 호출이 실패한 ', users: '로그인한 사용자의 ' }[V.only] + (V.q ? `"${esc(V.q)}" 에 맞는 ` : '');
+    const cond = { '': '', errors: '에러를 겪은 ', fails: '서버 호출이 실패한 ', users: '로그인한 사용자의 ', rage: '같은 곳을 답답하게 연달아 누른 ' }[V.only] + (V.q ? `"${esc(V.q)}" 에 맞는 ` : '');
     $('wVisVerdict').innerHTML = d.total
       ? `${period()} 동안 ${cond}방문이 <b>${d.total.toLocaleString()}곳</b> 있습니다. 그중 <b>${d.withErr}곳</b>이 화면 에러를 겪었고, 로그인한 사용자의 방문은 ${d.withUser}곳입니다. 줄을 누르면 그 사람이 무엇을 했는지 순서대로 봅니다.`
       : `${period()} 동안 ${cond}방문이 없습니다.`;
@@ -268,7 +301,7 @@
       prev = e.t;
       const x = e.d || {};
       if (e.type === 'page') return `${gap}<div class="tlr k-page">${clock(e.t)}<span class="tlk">화면</span><div class="tlx"><b class="mono">${esc(e.page)}</b> <span class="note">${x.soft ? '화면 전환 (새로 고침 없이 주소만 바뀜)' : `페이지를 새로 엶${x.nav === 'reload' ? ' (새로 고침)' : x.nav === 'back_forward' ? ' (뒤로 · 앞으로)' : ''}`}</span></div><span class="tlv">${e.ms ? '로딩 ' + fmtMs(e.ms) : ''}</span></div>`;
-      if (e.type === 'action') return `${gap}<div class="tlr k-${x.kind === 'custom' ? 'custom' : 'click'}">${clock(e.t)}<span class="tlk">${x.kind === 'custom' ? '기록' : '누름'}</span><div class="tlx">${esc(e.name)}</div><span class="tlv"></span></div>`;
+      if (e.type === 'action') return `${gap}<div class="tlr k-${x.kind === 'custom' ? 'custom' : x.kind === 'rage' ? 'ajaxFail' : 'click'}">${clock(e.t)}<span class="tlk">${x.kind === 'custom' ? '기록' : x.kind === 'rage' ? '연달아 누름' : '누름'}</span><div class="tlx">${esc(e.name)}</div><span class="tlv"></span></div>`;
       if (e.type === 'ajax') return `${gap}<div class="tlr k-${e.ok ? 'ajax' : 'ajaxFail'}">${clock(e.t)}<span class="tlk">${e.ok ? '서버 호출' : '호출 실패'}</span><div class="tlx"><span class="mono">${esc(e.name)}</span> ${e.ok ? `<span class="note">응답 ${x.status}</span>` : `<span class="st critical">✕ ${x.status || '응답 없음'}</span>`}${e.trace ? ` <button class="chip" type="button" data-trace="${esc(e.trace)}">서버 쪽 요청 보기 →</button>` : ''}</div><span class="tlv">${fmtMs(e.ms)}</span></div>`;
       if (e.type === 'error') return `${gap}<div class="tlr k-error">${clock(e.t)}<span class="tlk">에러</span><div class="tlx"><details><summary><span class="st critical">✕</span> ${esc(e.name)} <span class="note">${KIND_ERR[x.kind] || ''}${x.stack ? ' · 눌러서 스택 보기' : ''}</span></summary>${e.orig ? `<div style="margin-top:6px">${origView(e.orig, x.stack)}</div>` : x.stack ? `<pre class="sqlfull" style="margin:6px 0 0">${esc(x.stack)}</pre>` : ''}</details></div><span class="tlv"></span></div>`;
       return '';
@@ -314,8 +347,8 @@
 
   // 줄을 펼치면 그 항목의 낱개 기록을 불러온다
   const LIST_HEAD = {
-    page: ['이 페이지를 연 기록 <span class="note">느린 순</span>', ['시각', '로딩', '서버 첫 응답', '큰 내용이 보임', '환경', '']],
-    ajax: ['이 호출의 낱개 기록 <span class="note">느린 순 · 서버 쪽에 트레이서가 붙어 있으면 그 요청으로 넘어갈 수 있습니다</span>', ['시각', '걸린 시간', '응답', '부른 화면', '환경', '']],
+    page: ['이 페이지를 연 기록 <span class="note">느린 순</span>', ['시각', '로딩', '서버 첫 응답', '첫 내용', '큰 내용이 보임', '환경', '']],
+    ajax: ['이 호출의 낱개 기록 <span class="note">느린 순 · 서버 쪽에 트레이서가 붙어 있으면 그 요청으로 넘어갈 수 있습니다</span>', ['시각', '걸린 시간', '연결', '서버', '받기', '크기', '응답', '부른 화면', '환경', '']],
     error: ['최근 발생 <span class="note">최근 순 · "이 방문 보기"로 그 사람이 무엇을 하다 에러가 났는지 봅니다</span>', ['시각', '난 화면', '환경', '']],
   };
   async function fillList(box) {
@@ -327,8 +360,8 @@
     const env = (e) => `${esc(e.browser)} · ${esc(e.os)} · ${esc(e.device)}`;
     const visit = (e) => (e.sid ? `<button class="chip" type="button" data-sid="${esc(e.sid)}">이 방문 보기 →</button>` : '');
     const cells = {
-      page: (e) => `<td class="fit">${fmtStamp(e.t)}</td><td class="num">${e.ms ? fmtMs(e.ms) : '화면 전환'}</td><td class="num">${e.ms ? fmtMs(e.d.ttfb || 0) : '–'}</td><td class="num">${e.d.lcp ? fmtMs(e.d.lcp) : '–'}</td><td>${env(e)}</td><td class="fit">${visit(e)}</td>`,
-      ajax: (e) => `<td class="fit">${fmtStamp(e.t)}</td><td class="num">${fmtMs(e.ms)}</td><td class="fit">${e.ok ? `<span class="st ok">✓ ${e.d.status}</span>` : `<span class="st critical">✕ ${e.d.status || '응답 없음'}</span>`}</td><td class="mono">${esc(e.page)}</td><td>${env(e)}</td><td class="fit">${e.trace ? `<button class="chip" type="button" data-trace="${esc(e.trace)}">서버 쪽 요청 보기 →</button> ` : ''}${visit(e)}</td>`,
+      page: (e) => `<td class="fit">${fmtStamp(e.t)}</td><td class="num">${e.ms ? fmtMs(e.ms) : '화면 전환'}</td><td class="num">${e.ms ? fmtMs(e.d.ttfb || 0) : '–'}</td><td class="num">${e.d.fcp ? fmtMs(e.d.fcp) : '–'}</td><td class="num">${e.d.lcp ? fmtMs(e.d.lcp) : '–'}</td><td>${env(e)}</td><td class="fit">${visit(e)}</td>`,
+      ajax: (e) => `<td class="fit">${fmtStamp(e.t)}</td><td class="num">${fmtMs(e.ms)}</td>${[0, 1, 2].map((i) => `<td class="num">${e.d.ph ? fmtMs(e.d.ph[i]) : '–'}</td>`).join('')}<td class="num">${e.d.ph ? (e.d.cached ? '저장된 답' : kb(e.d.size)) : '–'}</td><td class="fit">${e.ok ? `<span class="st ok">✓ ${e.d.status}</span>` : `<span class="st critical">✕ ${e.d.status || '응답 없음'}</span>`}</td><td class="mono">${esc(e.page)}</td><td>${env(e)}</td><td class="fit">${e.trace ? `<button class="chip" type="button" data-trace="${esc(e.trace)}">서버 쪽 요청 보기 →</button> ` : ''}${visit(e)}</td>`,
       error: (e) => `<td class="fit">${fmtStamp(e.t)}</td><td class="mono">${esc(e.page)}</td><td>${env(e)}</td><td class="fit">${visit(e)}</td>`,
     };
     const [title, heads] = LIST_HEAD[type];
@@ -352,7 +385,7 @@
     msg.textContent = '';
     const link = await fetch(`/api/rum/trace/${encodeURIComponent(b.dataset.trace)}`).then((r) => (r.ok ? r.json() : null)).catch(() => null);
     const x = link && (await fetch(`/api/tx/${encodeURIComponent(link.id)}`).then((r) => (r.ok ? r.json() : null)).catch(() => null));
-    if (!x) { msg.innerHTML = '<span class="note">서버 쪽 기록을 찾지 못했습니다. 그 서버에 트레이서가 붙어 있지 않거나, 보관 기간(6시간)이 지났습니다.</span>'; return; }
+    if (!x) { msg.innerHTML = '<span class="note">서버 쪽 기록을 찾지 못했습니다. 그 서버에 트레이서가 붙어 있지 않거나, 보관 기간(' + keepTx() + ')이 지났습니다.</span>'; return; }
     openDrawer([[x.id, x.end, x.elapsed, x.error ? 1 : 0, x.service, x.sqlTime, x.apiTime]], `서버 쪽 요청 · ${link.app}`);
   }
   for (const id of ['wAjax', 'wVisDetail']) {
@@ -372,6 +405,18 @@
   $('wVisDetail').addEventListener('click', (e) => {
     const b = e.target.closest('button[data-replay]');
     if (b && V.detail) window.openReplay(cur.name, b.dataset.replay, `${V.detail.session.user || '로그인 안 한 방문'} · ${fmtStamp(V.detail.session.start)}`);
+  });
+  $('wVtPick').addEventListener('click', (e) => { const b = e.target.closest('[data-vt]'); if (b && S) { vt = b.dataset.vt; drawVitals(S); redraw(); } });
+  $('wRage').addEventListener('click', (e) => { const r = e.target.closest('[data-sid]'); if (r) openVisit(r.dataset.sid); });
+  $('wAjF').addEventListener('click', (e) => { const s = e.target.closest('[data-ajs]'), o = e.target.closest('[data-ajo]'); if (s) AF.sort = s.dataset.ajs; if (o) AF.only = AF.only ? '' : 'fail'; if ((s || o) && S) renderAjax(S); });
+  $('wAjQ').addEventListener('input', (e) => { AF.q = e.target.value.trim().toLowerCase(); if (S) renderAjax(S); });
+  $('wErF').addEventListener('click', (e) => { const o = e.target.closest('[data-ero]'); if (o && S) { EF.only = o.dataset.ero; renderErrors(S); } });
+  $('wErQ').addEventListener('input', (e) => { EF.q = e.target.value.trim().toLowerCase(); if (S) renderErrors(S); });
+  $('wErrors').addEventListener('click', async (e) => {
+    const b = e.target.closest('[data-erm]');
+    if (!b) return;
+    const r = await postJson('/api/rum-error', { app: cur.name, name: b.closest('.rk').dataset.k, state: b.dataset.erm });
+    if (r.ok) loadWeb(true); else tell(r.error || '표시하지 못했습니다');
   });
   for (const id of ['wRefreshP', 'wRefreshA', 'wRefreshE']) $(id).addEventListener('click', () => loadWeb(true));
 
@@ -397,6 +442,7 @@
     loadVisits(true);
   });
 
+  lineChart('wcVital', () => (S ? S.vitals.filter((x) => x[vt] != null).map((x) => ({ t: x.t, v: x[vt] })) : []), { min: 0.1, fmt: (v) => (vt === 'cls' ? v.toFixed(2) : n0(v)), tip: (v) => VT[vt][2](v), limit: () => VT[vt][1], limitName: '좋음 기준', own: () => (S ? { from: S.from, to: S.to, past: true } : { from: Date.now() - WINDOW, to: Date.now(), past: false }) });
   // 추이 그래프 (실시간은 5초마다 오는 "최근 1분" 값, 기간을 고르면 저장된 값)
   lineChart('wcPv', () => W().stats.map((s) => ({ t: s.t, v: s.pv })), { min: 5, fmt: n0, tip: (v) => `1분에 ${+v.toFixed(1)}번` });
   lineChart('wcLoad', () => W().stats.filter((s) => s.load > 0).map((s) => ({ t: s.t, v: s.load })), { min: 500, fmt: n0, tip: (v) => fmtMs(v), limit: () => rule('web', 'load') });
@@ -404,7 +450,8 @@
   lineChart('wcAjax', () => W().stats.filter((s) => s.ajax).map((s) => ({ t: s.t, v: s.ajaxAvg })), { min: 100, fmt: n0, tip: (v) => fmtMs(v) });
   Object.assign(HIST, { wcPv: (r) => r.pv, wcLoad: (r) => r.load, wcErr: (r) => r.err, wcAjax: (r) => r.ajaxAvg });
 
-  window.WV = { rk, fact, barOf, api, query, period, dur, openVisit };
+  const openVisitOf = (name, sid) => { V.forName = name; V.sid = sid || null; V.detail = null; go('web', name, 'visits'); };
+  window.WV = { rk, fact, barOf, api, query, period, dur, openVisit, openVisitOf };
   window.renderWeb = renderWeb;
   window.loadWeb = loadWeb;
 })();
