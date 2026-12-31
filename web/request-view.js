@@ -85,7 +85,7 @@
     const who = box.querySelector('#txWho');
     if (who) who.addEventListener('click', (e) => {
       const u = e.target.closest('[data-up]'), w = e.target.closest('[data-web]');
-      if (u) loadTx(u.dataset.up);
+      if (u) window.txView.move(u.dataset.up);
       else if (w && TREE_ID) window.open(`/#/web/${encodeURIComponent(w.dataset.web)}/visits`, '_blank');
       else if (w) { closeDrawer(); window.WV.openVisitOf(w.dataset.web, w.dataset.sid); }
     });

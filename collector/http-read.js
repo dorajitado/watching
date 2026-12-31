@@ -276,7 +276,8 @@ module.exports = function createReadRoutes(S) {
       // SQL 의 바인드 값 · 결과 미리 보기처럼 개인정보가 들어 있을 수 있는 요청 상세는 본 사실을 남긴다
       if (x && Array.isArray(x.steps) && x.steps.some((s) => s && (s.params || s.raw || s.result || s.sample || s.preview))) ops.viewed(me, '요청 상세 조회 (SQL 값 포함)', `${x.agent || ''} · ${x.service || ''}`, req.socket.remoteAddress);
       else if (x && x.http && x.http.body) ops.viewed(me, '요청 상세 조회 (보낸 본문 포함)', `${x.agent || ''} · ${x.service || ''}`, req.socket.remoteAddress);
-      return x ? sendJson(res, 200, x.http ? { ...x, by: { ...callerOf(x.http.h && x.http.h['user-agent']), ...fromPage(me, x) } } : x) : sendJson(res, 404, { error: 'not found' });
+      const root = x && Array.isArray(x.steps) && x.steps.some((s) => s && s.src) ? { root: S.rootOf(x) || undefined } : {};
+      return x ? sendJson(res, 200, x.http ? { ...x, ...root, by: { ...callerOf(x.http.h && x.http.h['user-agent']), ...fromPage(me, x) } } : { ...x, ...root }) : sendJson(res, 404, { error: 'not found' });
     }
 
     // 기간: from·to (ms). 없으면 최근 10분.

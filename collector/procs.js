@@ -68,6 +68,14 @@ module.exports = function createProcs({ storage }) {
   }
 
   const live = (name) => { const s = now.get(name); return s && s.rows.length ? { t: s.t, rows: s.rows } : null; };
+  // 그 시각에 돌던 프로세스의 바뀌지 않는 정보. 번호는 다시 쓰이므로 그 시각보다 먼저 뜬 것 가운데 가장 나중 것을 고른다
+  const oldDef = db.prepare('SELECT json FROM proc_defs WHERE name = ? AND pid = ? AND start <= ? AND seen >= ? ORDER BY start DESC LIMIT 1');
+  function def(name, p, t) {
+    const s = now.get(name), d = s && s.defs.get(p);
+    if (d && d.start <= t + 5000) return d;
+    const r = oldDef.get(name, p, t + 5000, t - 5 * MINUTE);
+    return r ? JSON.parse(r.json) : null;
+  }
   // 고른 시각에 가장 가까운 기록 (앞뒤 5분 안). 없으면 그 앞 · 뒤의 기록이 언제인지 알려 준다
   function at(name, t) {
     const a = db.prepare('SELECT * FROM proc_hist WHERE name = ? AND t <= ? ORDER BY t DESC LIMIT 1').get(name, t), b = db.prepare('SELECT * FROM proc_hist WHERE name = ? AND t > ? ORDER BY t LIMIT 1').get(name, t);
@@ -89,5 +97,5 @@ module.exports = function createProcs({ storage }) {
   }
   const purge = () => { const cut = Date.now() - storage.keepMs; storage.purgeOld('proc_hist', ['name'], 't', cut); storage.purgeOld('proc_defs', ['name'], 'seen', cut); };
   setInterval(() => { try { purge(); } catch { /* 다음에 다시 */ } }, 3600000).unref();
-  return { take, live, at, trail, purge, drop: (name) => now.delete(name) };
+  return { take, live, def, at, trail, purge, drop: (name) => now.delete(name) };
 };

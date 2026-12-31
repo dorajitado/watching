@@ -1221,7 +1221,7 @@ async function loadTrace(x, box, flow) {
   const up = x.parent && byId.get(x.parent.slice(0, 12));
   const who = box.querySelector('#txWho');
   if (up && who) who.innerHTML = window.requestView.whoHtml(x, up);
-  else if (up) { el.insertAdjacentHTML('afterbegin', `<div style="margin-top:8px"><button class="chip" id="traceUp">← 이 요청을 부른 쪽(${esc(up.app)} · ${esc(up.service)}) 보기</button></div>`); $('traceUp').addEventListener('click', () => loadTx(up.id)); }
+  else if (up) { el.insertAdjacentHTML('afterbegin', `<div style="margin-top:8px"><button class="chip" id="traceUp">← 이 요청을 부른 쪽(${esc(up.app)} · ${esc(up.service)}) 보기</button></div>`); $('traceUp').addEventListener('click', () => window.txView.move(up.id)); }
 }
 
 // 트랜잭션 검색

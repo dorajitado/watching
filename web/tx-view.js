@@ -240,8 +240,8 @@
       slim.addEventListener('click', () => { const on = !head.classList.contains('slim'); if (mainOf(x, last) === 'look') memo('wTxSlim', on ? '1' : '0'); set(on); });
     }
     const back = box.querySelector('[data-back]');
-    if (back) back.onclick = () => { const b = trail.pop(); mt = b.mt; last = 'multi'; loadTx(b.id); };
-    box.onclick = (e) => { const s = e.target.closest('[data-stat]'); if (s) window.statsFor(s.dataset.app || x.agent, s.dataset.stat, s.dataset.q); };
+    if (back) back.onclick = () => { const b = trail.pop(); mt = b.mt; last = b.tab; loadTx(b.id); };
+    box.onclick = (e) => { const f = e.target.closest('[data-path-copy]'); if (f) return copy(f, f.dataset.pathCopy); const s = e.target.closest('[data-stat]'); if (s) window.statsFor(s.dataset.app || x.agent, s.dataset.stat, s.dataset.q); };
     box.querySelectorAll('[data-totab]').forEach((t) => t.addEventListener('click', () => show(t.dataset.totab)));
     { const y = box.scrollTop; show(last, false); box.scrollTop = y; } // 보던 탭을 여느라 맨 위의 결론이 밀려 올라가지 않게
     loadLogs(x);
@@ -389,7 +389,7 @@
     };
     const g = grid(el.querySelector('.gth'), cols, rows, { sort: 3, more, cls: (r) => (r.err ? 'bad' : '') });
     el.querySelector('[data-csv]').onclick = () => save(fileOf(x, `${kind}.csv`), g.csv(), 'text/csv');
-    el.onclick = (e) => { const b = e.target.closest('[data-go]'); if (b) loadTx(b.dataset.go); };
+    el.onclick = (e) => { const b = e.target.closest('[data-go]'); if (b) move(b.dataset.go); };
   }
 
   // ---------- 메소드 요약 ----------
@@ -441,6 +441,13 @@
     mt = { trace: st.x.trace, id: null, k: '', on: null, hand: false };
     st.clear();
     return true;
+  }
+  // 단추를 눌러 다른 요청으로 옮긴다. 돌아올 때 보던 탭으로 오게 적어 둔다. tab: 옮긴 뒤 처음 보일 탭 (없으면 보던 탭)
+  function move(id, tab) {
+    if (st.x && st.x.id !== id) trail.push({ to: id, id: st.x.id, name: st.x.service, mt, tab: last });
+    if (tab) last = tab;
+    st.box.scrollTop = 0;
+    return loadTx(id);
   }
   // "상세 전체 보기"로 옮겨 온 길. 맨 위가 지금 요청이면 돌아가는 단추를 보인다
   let trail = [];
@@ -573,8 +580,7 @@
       if (b.dataset.whole) { // 그 요청으로 옮긴다. 바뀐 것이 바로 보이게 "한눈에"부터 연다
         st.box.scrollTop = 0;
         if (b.dataset.whole === x.id) return show('look');
-        trail.push({ to: b.dataset.whole, id: x.id, name: x.service, mt });
-        last = 'look'; return loadTx(b.dataset.whole);
+        return move(b.dataset.whole, 'look');
       }
       if (b.dataset.csv !== undefined) return save(`watching-trace-${x.trace}.csv`, g.csv(), 'text/csv');
       if (b.dataset.copyid !== undefined) return copy(b, x.trace);
@@ -676,7 +682,7 @@
     ];
     el.innerHTML = `<div class="quick gtbar" style="margin-top:14px"><b>모든 값</b><span class="note" title="레코드 요약">이 요청에 대해 가진 값을 모두 적었습니다</span><span class="fright"><button class="chip" type="button" data-ctxt>모두 복사</button><button class="chip" type="button" data-json title="구간 · 스택까지 담긴 원본 자료입니다">JSON 받기</button></span></div>` +
       `<div class="allg">${T.map(([t, r]) => `<section><h2 class="rh">${t}</h2><dl class="rq">${r.filter(Boolean).map(([k, v]) => `<dt>${k}</dt><dd>${v}</dd>`).join('')}</dl></section>`).join('')}</div>`;
-    el.onclick = (e) => { const b = e.target.closest('button'); if (!b) return; if (b.dataset.go) loadTx(b.dataset.go); else if (b.dataset.ctxt !== undefined) copy(b, [...el.querySelectorAll('section')].map((v) => `[${v.querySelector('h2').textContent}]\n` + [...v.querySelectorAll('dt')].map((d) => { const dd = d.nextElementSibling.cloneNode(true); dd.querySelectorAll('button').forEach((n) => n.remove()); return `${d.textContent}: ${dd.textContent.trim()}`; }).join('\n')).join('\n\n')); else if (b.dataset.json !== undefined) save(fileOf(x, 'json'), JSON.stringify(x, null, 2), 'application/json'); };
+    el.onclick = (e) => { const b = e.target.closest('button'); if (!b) return; if (b.dataset.go) move(b.dataset.go); else if (b.dataset.ctxt !== undefined) copy(b, [...el.querySelectorAll('section')].map((v) => `[${v.querySelector('h2').textContent}]\n` + [...v.querySelectorAll('dt')].map((d) => { const dd = d.nextElementSibling.cloneNode(true); dd.querySelectorAll('button').forEach((n) => n.remove()); return `${d.textContent}: ${dd.textContent.trim()}`; }).join('\n')).join('\n\n')); else if (b.dataset.json !== undefined) save(fileOf(x, 'json'), JSON.stringify(x, null, 2), 'application/json'); };
   }
 
   const PANE = { step: stepPane, fn: fnPane, sql: (el, x) => sumPane(el, x, 'sql'), api: (el, x) => sumPane(el, x, 'api'), mq: (el, x) => sumPane(el, x, 'mq'), multi: multiPane, stk: stkPane, log: logPane, all: allPane };
@@ -700,5 +706,5 @@
 
   // 다음에 여는 요청에서 먼저 보일 탭. 비우면 마지막에 보던 탭
   const first = (id) => { last = id || memo('wTxTab') || 'look'; };
-  window.txView = { first, pickTx, unpick, joined, shell, tabs, wire, show, facts, gotTrace, timeline, group, fill, chain, mine, stackHtml, stateOf, txt, sqlFile, ms };
+  window.txView = { first, move, pickTx, unpick, joined, shell, tabs, wire, show, facts, gotTrace, timeline, group, fill, chain, mine, stackHtml, stateOf, txt, sqlFile, ms };
 })();
