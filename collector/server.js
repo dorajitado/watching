@@ -15,6 +15,7 @@
 //   store/    저장 파일(SQLite) · 문제 기록                              ingest/   에이전트 · OpenTelemetry · 로그 받기
 //   monitor/  URL · 정기 작업 · 미들웨어 · DB · 네트워크 · 프로세스       browser/  브라우저 모니터링
 //   app/      통계 · 몰림 막기 · 프로파일 · 배포 비교                     alert/    알림 판단과 전송
+//   ai/       AI 조사 (LLM 이 조회를 골라 원인을 찾는다)
 //   report/   보고서 · 예방 점검      ha/  수집 서버 이중화               ops/      감사 · 사용량 · 백업 · 자기 점검
 // 파일마다 맡은 일은 README 의 "수집 서버의 구성"에 있다.
 // 예비 서버로 켜야 하면 여기서 멈추고 주 서버를 따라간다. 이어받을 때 이 파일을 처음부터 다시 읽는다 (standby.js)
@@ -153,6 +154,7 @@ S.removeTarget = function removeTarget(kind, name) {
 const { rtInfo, diagQueue, autoDiagAt, removeUrl, topology } = S;
 
 require('./http/http-access')(S);
+require('./ai/agent')(S);
 require('./ha/ha')(S);
 require('./http/http-agent')(S);
 require('./http/http-read')(S);

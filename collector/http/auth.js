@@ -314,5 +314,8 @@ module.exports = function createAuth(storage, opt = {}) {
     return null;
   }
 
-  return { userOf, handle, takeReset, setupCode, empty: () => users.length === 0, list: () => users.map(pub) };
+  // 이름으로 지금의 권한을 본다 (요청이 끝난 뒤에도 이어지는 일에서 쓴다). 지워진 계정이면 null
+  const who = (name) => { const u = find(name); return u ? { name: u.name, role: u.role, scope: scopeOf(u) } : null; };
+
+  return { userOf, who, handle, takeReset, setupCode, empty: () => users.length === 0, list: () => users.map(pub) };
 };

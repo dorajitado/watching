@@ -31,6 +31,7 @@ module.exports = function createAdminRoutes(S) {
       const a = auth.handle(req, res, url.pathname, body, me, local);
       if (a) {
         if (a[2] !== false) ops.auth(me, req.method, url.pathname, body, a[0], S.hopIp(req)); // false: 아직 끝나지 않은 단계라 남길 것이 없다
+        if (req.method === 'DELETE' && url.pathname.startsWith('/api/users/') && a[0] === 200) S.ai.forget(dec(url.pathname.slice(11)));
         return sendJson(res, a[0], a[1]);
       }
       if (!me) return sendJson(res, 401, { error: '로그인이 필요합니다' });
@@ -47,6 +48,12 @@ module.exports = function createAdminRoutes(S) {
         if (req.method === 'DELETE') { S.unackAlert(key); return sendJson(res, 200, { ok: true, ack: null }); }
         return sendJson(res, 200, { ok: true, ack: S.ackAlert(key, me.name, body.owner, body.note) });
       }
+      // AI 에게 묻기: 로그인한 사람이면 자기가 볼 수 있는 대상에 대해 물을 수 있다. 설정은 아래에서 관리자만 바꾼다
+      const ai = S.ai.write(me, req.method, url.pathname, body, S.hopIp(req));
+      if (ai) {
+        if (url.pathname === '/api/ai/ask') ops.request(me, 'POST', url.pathname, body, S.hopIp(req), ai[0] < 400);
+        return sendJson(res, ai[0], ai[1]);
+      }
       if (me.role !== 'admin') return sendJson(res, 403, { error: '보기 전용 계정은 설정을 바꿀 수 없습니다' });
       if (url.pathname === '/api/control' && body.preview) return sendJson(res, 200, { html: S.control.preview(body) }); // 안내 화면 미리 보기: 아무것도 바꾸지 않는다
       // 감사 기록은 결과를 보고 남긴다: 거절된 변경이 성공한 것처럼 남으면 안 된다. 답을 보내기 직전에 남기고, 답 없이 끊겼으면 끊길 때 남긴다.
@@ -55,6 +62,10 @@ module.exports = function createAdminRoutes(S) {
       const note = (ok) => { if (noted) return; noted = true; try { ops.request(me, req.method, url.pathname, body, ip, ok); } catch (e) { console.error('감사 기록을 남기지 못했습니다:', e.message); } };
       res.end = function (...a) { note(res.statusCode < 400); return end.apply(this, a); };
       res.once('close', () => note(false));
+      if (req.method === 'POST' && ['/api/ai/settings', '/api/ai/test', '/api/ai/models'].includes(url.pathname)) {
+        const r = url.pathname === '/api/ai/settings' ? S.ai.save(body) : url.pathname === '/api/ai/test' ? await S.ai.test(body) : await S.ai.models(body);
+        return sendJson(res, r.error ? 400 : 200, r);
+      }
       if (url.pathname === '/api/projects' && req.method === 'POST') {
         const name = String(body.name || '').replace(/[\u0000-\u001f]/g, '').trim().slice(0, 40);
         if (!name) return sendJson(res, 400, { error: '프로젝트 이름을 적어 주세요' });

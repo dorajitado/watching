@@ -49,7 +49,7 @@
       <dt>시각</dt><dd>${fmtWhen(r.t)}${r.until && !r.once ? ` → ${fmtWhen(r.until)} (${dur(span)})` : ''}</dd>
       ${r.muted ? '<dt>전송</dt><dd>점검 중이라 보내지 않았습니다</dd>' : ''}
       ${r.ack ? `<dt>확인</dt><dd>${esc(r.ack.owner || r.ack.by)} · ${fmtWhen(r.ack.at)}${r.ack.note ? ` · ${esc(r.ack.note)}` : ''}</dd>` : ''}</dl>
-      ${tg ? `<div class="quick" style="margin-top:8px"><button class="btn primary" type="button" data-incat="${r.id}">그때의 화면 보기</button><button class="btn" type="button" data-inclike="${r.id}">이 대상의 같은 문제만</button></div>` : ''}</td></tr>`;
+      ${tg ? `<div class="quick" style="margin-top:8px"><button class="btn primary" type="button" data-incat="${r.id}">그때의 화면 보기</button><button class="btn" type="button" data-inclike="${r.id}">이 대상의 같은 문제만</button><button class="btn aionly" type="button" data-incai="${r.id}">AI로 원인 분석</button></div>` : ''}</td></tr>`;
   }
   function render() {
     if (!showing('events') || !shell()) return;
@@ -81,8 +81,9 @@
     if (m) { st.mode = m.dataset.evmode; try { localStorage.setItem('wEvMode', st.mode); } catch { /* 이번만 */ } render(); if (st.mode === 'log') renderEvents(); return; }
     if (e.target.id === 'incCsv') return csv();
     if (e.target.id === 'incMore') return load(true);
-    const at = e.target.closest('[data-incat]'), like = e.target.closest('[data-inclike]'), r0 = (id) => (st.rows || []).find((x) => x.id === Number(id));
+    const at = e.target.closest('[data-incat]'), like = e.target.closest('[data-inclike]'), ai = e.target.closest('[data-incai]'), r0 = (id) => (st.rows || []).find((x) => x.id === Number(id));
     if (at) { const r = r0(at.dataset.incat); setPeriod({ from: r.t - 5 * 60000, to: Math.min(Date.now(), Math.min(r.until || Date.now(), r.t + 6 * 3600000) + 5 * 60000) }, true); return go(r.target.kind, r.target.name); }
+    if (ai) { const r = r0(ai.dataset.incai); return window.askAi('이 알림이 왜 켜졌는지 원인을 찾아 줘', { kind: r.target.kind, name: r.target.name, title: `${r.title} · ${r.detail || ''}`.slice(0, 300), from: r.t - 30 * 60000, to: Math.min(Date.now(), Math.min(r.until || Date.now(), r.t + 6 * 3600000) + 10 * 60000) }); }
     if (like) { const r = r0(like.dataset.inclike), f = $('incBar'); f.kind.value = r.target.kind; f.q.value = r.target.name; f.state.value = ''; f.level.value = ''; f.days.value = '30'; return read(); }
     const row = e.target.closest('[data-inc]');
     if (row) { const id = Number(row.dataset.inc); st.open = st.open === id ? 0 : id; render(); }
