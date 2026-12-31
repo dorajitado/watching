@@ -115,7 +115,10 @@ window.dbMore = (() => {
   const RISK = { fsync: (v) => v === 'off' && '정전 때 데이터가 깨질 수 있습니다', full_page_writes: (v) => v === 'off' && '쓰는 도중 정전되면 되살리지 못할 수 있습니다', autovacuum: (v) => v === 'off' && '지운 행이 정리되지 않아 테이블이 계속 커집니다', performance_schema: (v) => /^off$/i.test(v) && '문장 통계와 락 정보를 모을 수 없습니다', xp_cmdshell: (v) => v === '1' && 'DB 계정이 뚫리면 운영체제까지 넘어갈 수 있습니다', 'priority boost': (v) => v === '1' && '운영체제의 일이 밀릴 수 있어 켜지 않기를 권합니다', is_auto_shrink_on: (v) => v === 'on' && '파일을 줄였다 늘리기를 되풀이해 느려지고 인덱스가 흩어집니다', is_auto_close_on: (v) => v === 'on' && 'DB 를 여닫느라 첫 요청이 느려집니다', is_auto_update_stats_on: (v) => v === 'off' && '통계가 낡아 나쁜 실행 계획을 고를 수 있습니다', page_verify_option_desc: (v) => v !== 'CHECKSUM' && '디스크에서 깨진 데이터를 늦게 알아챌 수 있습니다', undo_management: (v) => v === 'MANUAL' && '되돌리기 공간을 사람이 관리해야 합니다',
     innodb_deadlock_detect: (v) => /^off$/i.test(v) && '교착 상태가 시간 초과까지 이어집니다' };
   const bare = (name) => name.replace(/^\[.*\] /, ''); // "[shop] is_auto_shrink_on" 처럼 DB 이름이 붙은 설정
-  function conf(R, q) {
+  function conf(R, q, link) {
+    return `${confBits.db(R, link)}<h2 class="cfH">DB 서버의 설정</h2>${params(R, q)}`;
+  }
+  function params(R, q) {
     const st = R.stats, list = (st && st.params) || [], log = R.paramLog || [];
     if (!list.length && st && ((R.last && R.last.limits) || []).includes('process')) return `<div class="verdict"><span class="st warning">! DB 설정을 볼 수 없음</span> DB 에이전트의 계정에 권한이 없습니다. <span class="mono">${esc(DBE.of(R.last.engine).need.process)}</span> 을 주면 보입니다.</div>`;
     if (!list.length) return '<div class="empty">DB 설정을 아직 받지 못했습니다. 새 버전의 DB 에이전트가 1분마다 보냅니다.</div>';

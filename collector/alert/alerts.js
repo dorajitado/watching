@@ -331,6 +331,8 @@ module.exports = function createAlerts(S) {
   let customRules = cleanCustom(storage.getSetting('customRules'));
   const counts = new Map(); // "몇 번" 조건: 알림 이름표 → { 지금 넘어 있나, 넘은 때들 }
   const inRule = (want, kind, name) => { if (!want || want === name) return true; if (!want.startsWith('group:')) return false; const m = S.meta.of(kind, name); return !!m && m.group === want.slice(6); };
+  // 대상 하나에 걸리는 조건 ("설정" 탭). 다른 대상이 울리는지는 넣지 않는다
+  S.customRulesOf = (kind, name) => customRules.filter((r) => r.kind === kind && inRule(r.target, kind, name)).map(({ id, target, ...r }) => ({ ...r, own: target === name }));
   const customKey = (r, name) => `custom:${r.id}:${name}`;
   S.svcRules = (name) => [...new Set(customRules.filter((r) => r.svc && r.on !== false && r.kind === 'app' && r.target === name).map((r) => r.svc))];
   function checkCustom(kind, name, values, svc = '') {

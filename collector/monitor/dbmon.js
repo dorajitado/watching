@@ -4,6 +4,7 @@
 // 에이전트가 보낸 값은 믿지 않는다: 숫자는 숫자로, 글자는 길이를 자르고, 목록은 개수를 제한한다.
 const crypto = require('node:crypto');
 const zlib = require('node:zlib');
+const { envSafe } = require('../core/clean');
 
 const SNAP_MS = (Number(process.env.WATCHING_DB_SNAP_DAYS) || 3) * 24 * 3600 * 1000; // 세션 상황을 남겨 두는 기간 (지표의 보관 기간보다 길 수는 없다)
 const SNAP_MAX = 100; // 한 번에 남기는 세션 수
@@ -63,6 +64,8 @@ module.exports = function createDbmon({ note, storage, touch, broadcast, setAler
       replicas: arr(r.replicas, 20).map((x) => ({ name: str(x.name, 60), client: str(x.client, 60), state: str(x.state, 20), sync: str(x.sync, 20), lagSec: opt(x.lagSec), lagBytes: opt(x.lagBytes) })),
     };
   };
+  // 어떻게 접속했나 ("설정" 탭). 비밀번호는 에이전트가 처음부터 보내지 않는다
+  const cleanLink = (l) => (l && typeof l === 'object' ? { port: nn(l.port), user: str(l.user, 80), db: str(l.db, 80), opts: (Array.isArray(l.opts) ? l.opts : []).filter(Array.isArray).slice(0, 8).map(([k, v]) => [str(k, 40), envSafe(str(k, 40), str(v, 80))]) } : null);
   const cleanStats = (st, now) => {
     if (st.error) return { t: now, error: str(st.error, 200), tables: [], unused: [], stmts: [], stmtState: 'error', notes: [] };
     return {
@@ -103,7 +106,7 @@ module.exports = function createDbmon({ note, storage, touch, broadcast, setAler
     const now = Date.now();
     const s = {
       t: now, engine: /^[a-z][a-z0-9]{1,19}$/.test(msg.engine) ? msg.engine : 'postgresql', version: String(msg.version || '').slice(0, 80), dbname: String(msg.dbname || '').slice(0, 80), dbhost: String(msg.dbhost || '').slice(0, 120),
-      control: msg.control !== false, slowMs: Number(msg.slowMs) || 1000, down: msg.down ? String(msg.down).slice(0, 300) : '',
+      link: cleanLink(msg.link), control: msg.control !== false, slowMs: Number(msg.slowMs) || 1000, down: msg.down ? String(msg.down).slice(0, 300) : '',
       m: numbers(msg.m, 40), x: numbers(msg.x, 12), // x: 그 DB 에만 있는 지표 (이름과 단위는 화면의 db-engines.js 에)
       sessions: arr(msg.sessions, 500).map((x) => ({
         id: Number(x.id) || 0, user: String(x.user || '').slice(0, 60), app: String(x.app || '').slice(0, 80), client: String(x.client || '').slice(0, 80),
@@ -116,7 +119,7 @@ module.exports = function createDbmon({ note, storage, touch, broadcast, setAler
       limits: (Array.isArray(msg.limits) ? msg.limits : []).slice(0, 10).map((x) => str(x, 20)), // 권한이 모자라 못 본 것
     };
     const prev = state.get(name);
-    if (s.down && prev) { s.version = prev.version; s.dbname = prev.dbname; s.repl = prev.repl; s.limits = prev.limits; s.x = prev.x; }
+    if (s.down && prev) { s.version = prev.version; s.dbname = prev.dbname; s.repl = prev.repl; s.limits = prev.limits; s.x = prev.x; if (!s.link) { s.link = prev.link; s.dbhost = prev.dbhost; } }
     state.set(name, s);
     // 대기 이벤트: 5초치씩 받아 최근 10분만 메모리에 둔다
     if (msg.waits && typeof msg.waits === 'object' && !s.down) {
