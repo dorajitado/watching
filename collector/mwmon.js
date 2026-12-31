@@ -21,7 +21,7 @@ module.exports = function createMwmon(S) {
   const db = storage.db;
   db.exec('CREATE TABLE IF NOT EXISTS mw_samples (name TEXT, t REAL, ok REAL, body TEXT); CREATE INDEX IF NOT EXISTS mw_samples_i ON mw_samples (name, t);');
   const ins = db.prepare('INSERT INTO mw_samples VALUES (?, ?, ?, ?)');
-  const clean = () => db.prepare('DELETE FROM mw_samples WHERE t < ?').run(Date.now() - KEEP_MS);
+  const clean = () => storage.purgeOld('mw_samples', ['name'], 't', Date.now() - KEEP_MS);
   setInterval(clean, 3600000).unref();
 
   const templates = require('./templates')([path.join(__dirname, 'templates'), path.join(DATA_DIR, 'templates')]);

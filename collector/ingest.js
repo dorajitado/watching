@@ -11,6 +11,7 @@ module.exports = function createIngest(S) {
   const autoDiagAt = new Map();
 
   // ---------- 서버 ----------
+  const gpuAt = new Map(); // 서버 -> GPU 값이 마지막으로 온 시각
   function checkServer(m) {
     const a = m.agent;
     const tg = { kind: 'server', name: a };
@@ -31,13 +32,19 @@ module.exports = function createIngest(S) {
       check('gpuMem', gm, 'warning', 'GPU 메모리 부족', `${gm.toFixed(0)}% 사용`);
       const temp = Math.max(...gpus.map((g) => g.temp || 0));
       check('gpuTemp', temp, 'serious', 'GPU 온도 높음', `${temp.toFixed(0)}℃`);
+      gpuAt.set(a, Date.now());
+    } else if (Date.now() - (gpuAt.get(a) || gpuAt.set(a, Date.now()).get(a)) > 60000) { // 그래픽 카드를 떼었거나 드라이버가 멈췄다: 1분 넘게 값이 없으면 그 알림은 내린다
+      for (const [k, title] of [['gpu', 'GPU 사용률 높음'], ['gpuMem', 'GPU 메모리 부족'], ['gpuTemp', 'GPU 온도 높음']]) if (S.alertState.get(`${k}:${a}`)) setAlert(`${k}:${a}`, false, 'warning', title, 'GPU 값이 더 오지 않음', tg);
     }
-    for (const d of m.disks || []) {
+    const disks = (m.disks || []).filter((d) => d.total > 0);
+    for (const d of disks) {
       const pct = (d.used / d.total) * 100;
       check('disk', pct, 'critical', `디스크 여유 공간 부족 (${d.name})`, `${pct.toFixed(0)}% 사용`, `:${d.name}`);
     }
+    // 떼어 낸 디스크의 알림이 영원히 켜져 있지 않게
+    if (disks.length) for (const [k, f] of S.firing) if (k.startsWith(`disk:${a}:`) && f.target && f.target.name === a && !disks.some((d) => k === `disk:${a}:${d.name}`)) setAlert(k, false, 'critical', f.title, '디스크가 더 보이지 않음 (떼어 냈거나 연결이 풀림)', tg);
     checkCustom('server', a, {
-      cpu: m.cpu, mem: memPct, disk: (m.disks || []).length ? Math.max(...m.disks.map((d) => (d.used / d.total) * 100)) : null,
+      cpu: m.cpu, mem: memPct, disk: disks.length ? Math.max(...disks.map((d) => (d.used / d.total) * 100)) : null,
       rx: m.netRx / 1024, tx: m.netTx / 1024, procs: m.procCount != null ? m.procCount : Array.isArray(m.procs) ? m.procs.length : null,
       gpu: gpus.length ? Math.max(...gpus.map((g) => g.util || 0)) : null, gpuTemp: gpus.length ? Math.max(...gpus.map((g) => g.temp || 0)) : null,
       ioUtil: m.io ? m.io.util : null, inode: (m.disks || []).some((d) => d.inodes) ? Math.max(...m.disks.filter((d) => d.inodes).map((d) => (d.inodesUsed / d.inodes) * 100)) : null,
@@ -254,10 +261,13 @@ module.exports = function createIngest(S) {
           const x = cleanTx(raw);
           if (!x) continue; // 형식이 맞지 않는 기록은 버린다
           x.agent = name;
+          if (!x.rum && S.wanted.delete(x.id)) x.rum = x.id; // 이 요청을 부른 브라우저의 소식이 먼저 와 있다
           // 이미 받은 요청이 다시 온 것이다 (저장까지 했는데 답이 끊겨 에이전트가 같은 묶음을 또 보냈다). 통계에 두 번 더하지 않는다
           const had = txById.get(x.id);
+          if (had && had.agent && had.agent !== name) continue; // 다른 애플리케이션의 요청 번호를 덮어쓰지 못한다
           if (had && had.agent === name && had.service === x.service && had.elapsed === x.elapsed) continue;
           if (skew) { x.start += skew; x.end += skew; }
+          if (x.end > now + 5000) { const over = x.end - now; x.start -= over; x.end -= over; } // 아직 오지 않은 시각은 없다 (그대로 두면 메모리에서 지워지지 않는다)
           if (typeof x.trace === 'string' && x.trace.length === 32 && !traceRoot.has(x.trace)) { traceRoot.set(x.trace, x.id); if (traceRoot.size > 30000) traceRoot.delete(traceRoot.keys().next().value); }
           stats.note(name, x); // 기능 · 외부 호출 · 부른 쪽 · 접속 IP 별 합계 (접속 IP 는 여기서 다듬는다)
           app.tx.push(x);

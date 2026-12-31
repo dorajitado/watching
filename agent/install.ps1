@@ -43,7 +43,7 @@ $Task = $TaskName
 $List = @($Db) + @($Snmp) | Where-Object { $_ }
 $Packages = @()
 if ($List -match '=postgres') { $Packages += 'pg@8' }
-if ($List -match '=mysql:') { $Packages += 'mysql2@3' }
+if ($List -match '=(mysql|mariadb):') { $Packages += 'mysql2@3' }
 
 function Test-Admin {
   ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
@@ -162,7 +162,15 @@ if ($Uninstall) {
     Stop-ScheduledTask -TaskName $Task -ErrorAction SilentlyContinue
     Unregister-ScheduledTask -TaskName $Task -Confirm:$false
   }
-  if (Test-Path $Dir) { Remove-Item -Recurse -Force $Dir }
+  # Only what this script put there is removed: with -Dir the folder may hold other files.
+  if (Test-Path -LiteralPath $Dir) {
+    foreach ($f in 'node', 'node.tmp', 'node_modules', 'node.zip', 'package.json', 'package-lock.json', 'agent.new.js', 'agent.log', 'watching.conf', 'watching.conf.bad', $Kind.File, "$($Kind.File).bak", "$($Kind.File).new") {
+      $p = Join-Path $Dir $f
+      if (Test-Path -LiteralPath $p) { Remove-Item -Recurse -Force -LiteralPath $p }
+    }
+    if (@(Get-ChildItem -Force -LiteralPath $Dir).Count) { Write-Host "$Dir holds files this script did not create, so the folder was kept." }
+    else { Remove-Item -Force -LiteralPath $Dir }
+  }
   Write-Host "$($Kind.Label) removed."
   return
 }

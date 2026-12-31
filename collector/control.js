@@ -24,7 +24,7 @@ module.exports = function createControl(S) {
   const db = storage.db;
   db.exec('CREATE TABLE IF NOT EXISTS block_stats (name TEXT, minute REAL, service TEXT, n REAL, PRIMARY KEY (name, minute, service))');
   const ins = db.prepare('INSERT INTO block_stats VALUES (?, ?, ?, ?) ON CONFLICT DO UPDATE SET n = n + excluded.n');
-  storage.onPurge.push(() => db.prepare('DELETE FROM block_stats WHERE minute < ?').run(Date.now() - KEEP_MS));
+  storage.onPurge.push(() => storage.purgeOld('block_stats', ['name'], 'minute', Date.now() - KEEP_MS));
   let all = storage.getSetting('controls') || {}; // 애플리케이션 → 설정
   const own = (name) => (Object.hasOwn(all, name) ? all[name] : undefined);
   const seen = new Map(); // 애플리케이션 → Map(프로세스 → { v, t })

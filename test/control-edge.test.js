@@ -36,7 +36,7 @@ async function app(cmd, args, name, env = {}) {
   const open = (p) => new Promise((ok, no) => { const q = http.get(base + p, (r) => { r.resume(); ok(q); }); q.on('error', no); });
   // 이름에 그 글자가 든 기록: [{ service, elapsed }]
   const rows = async (part) => { await sleep(1500); return (await c.get(`/api/app/${name}/tx?limit=200`)).json.rows.map((r) => ({ elapsed: r[2], service: r[4] })).filter((r) => r.service.includes(part)); };
-  return { c, hit, burst, limit, open, rows, view, log: () => log };
+  return { c, url: base, hit, burst, limit, open, rows, view, log: () => log };
 }
 
 test('Node: 안쪽 서버로 넘긴 요청은 한 번만 세고, 한글 주소의 규칙도 지키고, 이어 보내는 응답(SSE)은 자리를 붙잡지 않는다', async () => {
@@ -103,4 +103,8 @@ test('실제 Tomcat: 비동기 요청은 답이 나갈 때까지 자리를 잡�
   assert.ok(list.every((t) => t.elapsed >= 550 && t.elapsed < 3000), JSON.stringify(list.map((t) => t.elapsed)));
   assert.deepEqual((await a.rows('bad')).map((t) => t.service), ['GET /bad']);
   assert.equal((await a.rows('/error')).length, 0);
+  // 실제 서블릿 컨테이너에서도 화면의 스크립트가 부른 요청에만 번호를 적는다
+  const timing = async (h) => (await fetch(a.url + '/peak', { headers: h })).headers.get('server-timing');
+  assert.match(String(await timing({ referer: 'http://shop.local/', accept: 'application/json' })), /^watching;desc="[0-9a-f]{12}"$/);
+  assert.equal(await timing({ accept: 'text/html' }), null);
 });

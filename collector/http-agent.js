@@ -10,6 +10,8 @@ module.exports = function createAgentRoutes(S) {
   function agentRoutes(req, res, url) {
     // 상태 확인: 로그인 없이 열린다 (바깥의 감시 도구 · 로드밸런서용). 살아 있는지만 알려 주고 다른 정보는 주지 않는다.
     if (url.pathname === '/health' && (req.method === 'GET' || req.method === 'HEAD')) { const h = { ...S.health(), role: 'active' }; return sendJson(res, h.ok ? 200 : 503, h); }
+    // 정기 작업(백업 · 배치)이 끝났다는 신호. 작업마다 다른 주소를 아는 것만 받는다.
+    if (url.pathname.startsWith('/job/')) { if (S.ha.busy()) { req.resume(); return sendJson(res, 503, { error: 'moving' }); } S.jobmon.route(req, res, url); return; }
     // 예비 서버로 넘기는 몇 초 동안은 받지 않는다 (에이전트가 들고 있다가 넘어간 쪽에 보낸다)
     if (req.method === 'POST' && S.ha.busy()) { req.resume(); return sendJson(res, 503, { error: 'moving' }); }
     // OpenTelemetry 표준 형식(OTLP/HTTP JSON)의 추적 데이터
@@ -110,7 +112,10 @@ module.exports = function createAgentRoutes(S) {
         const u = auth.userOf(req), o = req.headers.origin;
         return !!u && u.role === 'admin' && (isLocal(req) || !!tlsFiles) && String(req.headers['content-type'] || '').startsWith('application/json') && (!o || o === `${SCHEME}://${req.headers.host}`);
       };
-      if (!keyOk(req) && !byAdmin()) return sendJson(res, auth.userOf(req) ? 403 : 401, { error: auth.userOf(req) ? '소스맵은 관리자만 올릴 수 있습니다' : '프로젝트 키(x-watching-key)나 관리자 로그인이 필요합니다' });
+      const proj = projectOfKey(req.headers['x-watching-key']);
+      if (!proj && !byAdmin()) return sendJson(res, auth.userOf(req) ? 403 : 401, { error: auth.userOf(req) ? '소스맵은 관리자만 올릴 수 있습니다' : '프로젝트 키(x-watching-key)나 관리자 로그인이 필요합니다' });
+      const owner = targets.get(`web:${String(url.searchParams.get('app') || '').trim()}`);
+      if (proj && owner && (owner.project || 'default') !== proj) return sendJson(res, 403, { error: '다른 프로젝트의 사이트입니다. 그 프로젝트의 키를 쓰세요' });
       const chunks = [];
       let size = 0, over = false;
       req.on('data', (c) => { size += c.length; if (size > sourcemaps.MAX_SIZE) over = true; else chunks.push(c); });

@@ -6,7 +6,9 @@ module.exports = function createOtelMore({ storage, logs, touch, skip = null, tx
   const db = storage.db;
   db.exec(`CREATE TABLE IF NOT EXISTS otel_metric (name TEXT, metric TEXT, t REAL, v REAL, unit TEXT);
     CREATE INDEX IF NOT EXISTS otel_metric_i ON otel_metric (name, metric, t);`);
-  const ins = db.prepare('INSERT INTO otel_metric (name, metric, t, v, unit) VALUES (?, ?, ?, ?, ?)');
+  // inst: 같은 이름으로 도는 여러 대를 구분하는 값,  agg: 여러 대의 값을 합치는 방법 (sum 더하기 · avg 평균)
+  for (const c of ['inst', 'agg']) { try { db.exec(`ALTER TABLE otel_metric ADD COLUMN ${c} TEXT`); } catch { /* 이미 있다 */ } }
+  const ins = db.prepare('INSERT INTO otel_metric (name, metric, t, v, unit, inst, agg) VALUES (?, ?, ?, ?, ?, ?, ?)');
   const val = (v) => (v == null ? undefined : v.stringValue ?? v.intValue ?? v.doubleValue ?? v.boolValue ?? (v.arrayValue || v.kvlistValue ? JSON.stringify(v.arrayValue || v.kvlistValue) : undefined));
   const attrs = (list) => { const o = {}; for (const a of Array.isArray(list) ? list : []) if (a && a.key != null) o[a.key] = val(a.value); return o; };
   const ms = (v) => { try { return Number(BigInt(String(v || 0)) / 1000000n); } catch { return 0; } };
@@ -51,6 +53,8 @@ module.exports = function createOtelMore({ storage, logs, touch, skip = null, tx
         let set = known.get(name);
         if (!set) known.set(name, (set = new Set(db.prepare('SELECT DISTINCT metric FROM otel_metric WHERE name = ?').all(name).map((r) => r.metric))));
         let any = false;
+        const ra = attrs(rm.resource && rm.resource.attributes);
+        const id = String(ra['service.instance.id'] || [ra['host.name'] || ra['container.id'] || '', ra['process.pid'] || ''].filter(Boolean).join(':')).slice(0, 120);
         for (const sm of arr(rm.scopeMetrics)) for (const m of arr(sm.metrics)) {
           if (!m || !m.name) continue;
           const kind = m.gauge ? 'gauge' : m.sum ? 'sum' : m.histogram ? 'hist' : '';
@@ -58,20 +62,32 @@ module.exports = function createOtelMore({ storage, logs, touch, skip = null, tx
           // 같은 지표의 여러 줄(속성별)은 한 값으로 합친다: 합계형은 더하고, 그 밖에는 평균
           const pts = arr((m.gauge || m.sum || m.histogram).dataPoints).filter((p) => p && typeof p === 'object');
           if (!pts.length) continue;
-          let v, t = 0;
+          let v, t = 0, t0 = Infinity;
+          for (const p of pts) { const x = ms(p.startTimeUnixNano); if (x && x < t0) t0 = x; }
+          const inst = id || (Number.isFinite(t0) ? String(t0) : ''); // 구분할 이름이 없으면 세기 시작한 시각으로 구분한다 (프로세스마다 다르다)
+          const src = m.sum || m.histogram || {}, delta = Number(src.aggregationTemporality) === 1 || src.aggregationTemporality === 'AGGREGATION_TEMPORALITY_DELTA'; // 지난번 이후의 양만 보내는 방식
+          const key = [name, m.name, inst].join('\u0000');
           if (kind === 'hist') {
             let c = 0, s = 0;
             for (const p of pts) { c += Number(p.count) || 0; s += Number(p.sum) || 0; t = Math.max(t, ms(p.timeUnixNano)); }
-            const key = name + '\u0000' + m.name, o = prev.get(key);
-            prev.set(key, { c, s });
-            if (!o || c <= o.c) continue; // 이번 주기에 새로 잰 것의 평균
-            v = (s - o.s) / (c - o.c);
+            if (delta) { if (!c) continue; v = s / c; }
+            else {
+              const o = prev.get(key);
+              prev.set(key, { c, s });
+              if (!o || c <= o.c) continue; // 이번 주기에 새로 잰 것의 평균
+              v = (s - o.s) / (c - o.c);
+            }
           } else {
             const nums = pts.map((p) => { t = Math.max(t, ms(p.timeUnixNano)); return p.asDouble != null ? Number(p.asDouble) : Number(p.asInt); }).filter(Number.isFinite);
             if (!nums.length) continue;
             v = kind === 'sum' ? nums.reduce((a, b) => a + b, 0) : nums.reduce((a, b) => a + b, 0) / nums.length;
-            if (kind === 'sum' && m.sum.isMonotonic && Number(m.sum.aggregationTemporality) !== 1) {
-              const key = name + '\u0000' + m.name, o = prev.get(key);
+            if (kind === 'sum' && m.sum.isMonotonic && delta) {
+              const o = prev.get(key), from = Number.isFinite(t0) ? t0 : o ? o.t : 0; // 이 양이 쌓인 동안의 길이로 나눈다
+              prev.set(key, { t: t || now });
+              if (!from || (t || now) <= from) continue;
+              v = v / (((t || now) - from) / 1000);
+            } else if (kind === 'sum' && m.sum.isMonotonic) {
+              const o = prev.get(key);
               prev.set(key, { v, t: t || now });
               if (!o || v < o.v || (t || now) <= o.t) continue;
               v = (v - o.v) / (((t || now) - o.t) / 1000);
@@ -82,7 +98,8 @@ module.exports = function createOtelMore({ storage, logs, touch, skip = null, tx
           if (!set.has(metric)) { if (set.size >= 300) continue; set.add(metric); }
           const tt = t && Math.abs(t - now) < 3600000 ? t : now;
           const unit = kind === 'sum' && m.sum.isMonotonic ? `${String(m.unit || '').slice(0, 16)}/초` : String(m.unit || '').slice(0, 20);
-          ins.run(name, metric, tt, v, unit);
+          ins.run(name, metric, tt, v, unit, inst, kind === 'sum' ? 'sum' : 'avg');
+          if (prev.size > 50000) prev.delete(prev.keys().next().value);
           n++; any = true;
         }
         if (any) { touch('app', name); services.push(name); }
@@ -91,12 +108,12 @@ module.exports = function createOtelMore({ storage, logs, touch, skip = null, tx
     } catch (e) { db.exec('ROLLBACK'); throw e; }
     return { services, points: n };
   }
-  setInterval(() => db.prepare('DELETE FROM otel_metric WHERE t < ?').run(Date.now() - storage.keepMs), 3600000).unref();
+  setInterval(() => storage.purgeOld('otel_metric', ['name', 'metric'], 't', Date.now() - storage.keepMs), 3600000).unref();
 
   function view(name, from, to) {
     const list = db.prepare('SELECT metric, max(unit) AS unit, count(*) AS n, max(t) AS last FROM otel_metric WHERE name = ? AND t BETWEEN ? AND ? GROUP BY metric ORDER BY metric LIMIT 300').all(name, from, to);
     const bucket = Math.max(1000, Math.ceil((to - from) / 60 / 1000) * 1000);
-    const q = db.prepare('SELECT CAST(t / ? AS INTEGER) * ? AS t, avg(v) AS v FROM otel_metric WHERE name = ? AND metric = ? AND t BETWEEN ? AND ? GROUP BY 1 ORDER BY 1');
+    const q = db.prepare("SELECT t, CASE WHEN max(agg) = 'sum' THEN sum(v) ELSE avg(v) END AS v FROM (SELECT CAST(t / ? AS INTEGER) * ? AS t, avg(v) AS v, max(agg) AS agg FROM otel_metric WHERE name = ? AND metric = ? AND t BETWEEN ? AND ? GROUP BY 1, inst) GROUP BY 1 ORDER BY 1");
     return { from, to, metrics: list.map((m) => { const pts = q.all(bucket, bucket, name, m.metric, from, to); return { metric: m.metric, unit: m.unit || '', last: pts.length ? pts[pts.length - 1].v : null, lastT: m.last, points: pts.map((p) => [p.t, p.v]) }; }) };
   }
   return { logs: logsIn, metrics: metricsIn, view };

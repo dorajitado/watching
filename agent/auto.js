@@ -32,6 +32,7 @@ const http = require('node:http');
 const https = require('node:https');
 const path = require('node:path');
 const Module = require('node:module');
+const { isMainThread } = require('node:worker_threads');
 const { AsyncResource } = require('node:async_hooks');
 const { createTracer } = require('./tracer');
 
@@ -90,7 +91,25 @@ function causeOf(steps) {
 // 연결을 열어 두고 소식을 흘려보내는 응답(SSE)은 처리 중인 자리로 세지 않는다. 화면을 켜 둔 사람 수만큼 자리가 차서 모두가 막히지 않게 한다
 const SLOT = Symbol('watching.slot'), SEEN = Symbol('watching.seen');
 const writeHead = http.ServerResponse.prototype.writeHead;
+// 브라우저 화면의 서버 호출과 이 요청을 잇는 번호. 요청에 헤더를 보태는 대신 응답의 Server-Timing 에 적어 준다
+// (요청에 헤더를 보태면, 파일 저장소로 넘겨주는 내려받기처럼 다른 사이트로 옮겨 가는 요청이 브라우저에서 막힌다).
+// 화면의 스크립트가 부른 것(fetch · XHR)에만 적는다. WATCHING_RUM_LINK=0 이면 적지 않는다.
+const LINK = Symbol('watching.link'), LINK_ON = process.env.WATCHING_RUM_LINK !== '0';
+const fromScript = (h) => (h['sec-fetch-dest'] ? h['sec-fetch-dest'] === 'empty' && h['sec-fetch-site'] === 'same-origin' : !!h.referer && !/^(text\/html|text\/css|image\/)/.test(h.accept || '')); // 뒤쪽: http 사이트에서는 브라우저가 sec-fetch-* 를 보내지 않는다
+function withLink(res, args, id) {
+  const mine = `watching;desc="${id}"`, at = typeof args[1] === 'string' ? 2 : 1, h = args[at];
+  const add = (v) => (v ? `${Array.isArray(v) ? v.join(', ') : v}, ${mine}` : mine);
+  if (Array.isArray(h)) { // [이름, 값, 이름, 값 …] 또는 [[이름, 값] …]
+    args[at] = Array.isArray(h[0]) ? [...h, ['Server-Timing', mine]] : [...h, 'Server-Timing', mine];
+  } else if (h && typeof h === 'object') {
+    const k = Object.keys(h).find((x) => x.toLowerCase() === 'server-timing');
+    args[at] = { ...h, [k || 'Server-Timing']: add(k ? h[k] : res.getHeader('server-timing')) };
+  } else { res.setHeader('Server-Timing', add(res.getHeader('server-timing'))); return args.length; }
+  return Math.max(args.length, at + 1);
+}
 http.ServerResponse.prototype.writeHead = function () {
+  const id = this[LINK];
+  if (id) { this[LINK] = null; try { arguments.length = withLink(this, arguments, id); } catch { /* 잇지 못해도 응답은 그대로 나간다 */ } }
   const r = writeHead.apply(this, arguments);
   const leave = this[SLOT];
   if (leave) {
@@ -125,6 +144,7 @@ Server.prototype.emit = function (event, req, res) {
     .transaction(`${req.method} ${routeOf(req.url)}`, () =>
       new Promise((resolve, reject) => {
         const tx = tracer.current();
+        if (LINK_ON && !tx.rum && fromScript(req.headers)) res[LINK] = tx.id;
         res.once('finish', () => {
           if (res.statusCode < 500) return resolve();
           // 응답이 5xx 이면 에러로 기록하고, 원인이 된 구간의 메시지를 함께 남긴다
@@ -160,10 +180,12 @@ Server.prototype.emit = function (event, req, res) {
 //   dollar  $$…$$ · $tag$…$tag$ 문자열 (PostgreSQL)
 //   br      [이름] 식별자 (SQL Server)
 //   nest    /* 주석 안의 /* 주석 */ */
+//   oq      q'[…]' 문자열 (Oracle)
 const PG = { estr: true, dollar: true, nest: true };
 const MY = { bs: true, dq: true, my: true };
 const MS = { br: true, nest: true };
-const NUM = /(?<![$\w])(?:0x[0-9a-f]+|\d+(?:\.\d+)?(?:e[+-]?\d+)?)\b/gi; // $1 같은 자리 표시는 그대로 둔다
+const ORACLE = { oq: true };
+const NUM = /(?<![$\w])(?:0x[0-9a-f]+|\d(?:_?\d)*(?:\.\d+)?(?:e[+-]?\d+)?)(?!\w)/gi; // $1 같은 자리 표시는 그대로 둔다
 // 돌려주는 값: out = 값을 가린 문장, open = 끝나지 않은 문자열이 있었거나 문자열 밖에 역슬래시가 남았는가(= 잘못 읽었다), amb = "역슬래시 바로 뒤 따옴표"가 든 첫 문자열의 out 안 위치(없으면 -1)
 function scan(s, o, bs) {
   const n = s.length;
@@ -222,6 +244,17 @@ function scan(s, o, bs) {
         let j = s.indexOf(m[0], i + m[0].length);
         if (j < 0) { open = true; j = n; } else j += m[0].length;
         flush(i, '?');
+        i = from = j;
+        continue;
+      }
+    }
+    if (c === "'" && o.oq) {
+      const pm = /(?:^|[^\w$])(n?q)$/i.exec(s.slice(Math.max(from, i - 3), i));
+      if (pm && i + 1 < n) {
+        const end = { '[': ']', '{': '}', '(': ')', '<': '>' }[d] || d;
+        let j = s.indexOf(end + "'", i + 2);
+        if (j < 0) { open = true; j = n; } else j += 2;
+        flush(i - pm[1].length, '?');
         i = from = j;
         continue;
       }
@@ -519,7 +552,7 @@ function patchOracle(ora) {
   const P = ora.Connection && ora.Connection.prototype;
   const o = {
     // :1 같은 자리 표시는 그대로 둔다
-    shape: (q) => shape(String(q).replace(/:(\d+)/g, ':b$1'), {}).replace(/:b(\d+)/g, ':$1'),
+    shape: (q) => shape(String(q).replace(/:(\d+)/g, ':b$1'), ORACLE).replace(/:b(\d+)/g, ':$1'),
     sqlOf: (a) => (typeof a[0] === 'string' ? a[0] : a[0] && typeof a[0].statement === 'string' ? a[0].statement : ''),
     targetOf: (c) => `${c.serviceName || c.dbName || 'oracle'}@${c.hostName || c.dbDomain || 'db'}`,
     paramsOf: (c, a) => (Array.isArray(a[1]) ? a[1] : a[1] && typeof a[1] === 'object' ? Object.values(a[1]).map((v) => (v && typeof v === 'object' && 'val' in v ? v.val : v)) : null),
@@ -577,6 +610,14 @@ Module._load = function (request, parent) {
 
 // ---------- 나가는 fetch 호출 ----------
 const nativeFetch = globalThis.fetch;
+// fetch(주소, 설정) 의 설정을 베낀다. 설정 자리에 Request 나 클래스로 만든 객체를 넣어도 되는데, 그런 값은 { ...init } 으로 옮겨지지 않는다
+// (메서드와 본문이 사라져 POST 가 GET 이 된다). fetch 가 읽는 이름을 하나씩 꺼내 옮긴다.
+const FETCH_KEYS = ['method', 'body', 'mode', 'credentials', 'cache', 'redirect', 'referrer', 'referrerPolicy', 'integrity', 'keepalive', 'signal', 'duplex', 'priority', 'window', 'dispatcher'];
+const options = (init) => {
+  const o = { ...(init || {}) };
+  if (init) for (const k of FETCH_KEYS) if (!(k in o) && init[k] !== undefined) o[k] = init[k];
+  return o;
+};
 globalThis.fetch = function (input, init) {
   const raw = typeof input === 'string' ? input : input && (input.url || String(input));
   // 수집 서버로 보내는 자기 자신의 전송은 기록하지 않는다
@@ -587,14 +628,14 @@ globalThis.fetch = function (input, init) {
   } catch {
     return nativeFetch.apply(this, arguments);
   }
-  const method = ((init && init.method) || (input && input.method) || 'GET').toUpperCase();
+  const method = String((init && init.method) || (input && input.method) || 'GET').toUpperCase();
   return tracer.api(u.host, `${method} ${routeOf(u.pathname)}`, async (rec) => {
     // 받는 쪽 서비스가 같은 추적 번호로 이어 붙일 수 있게 표준 헤더(traceparent)를 싣는다
     let res;
     try {
       const h = new Headers((init && init.headers) || (input && typeof input === 'object' && input.headers) || undefined);
       if (!h.has('traceparent')) h.set('traceparent', tracer.traceHeader(rec));
-      res = await nativeFetch.call(this, input, { ...(init || {}), headers: h });
+      res = await nativeFetch.call(this, input, { ...options(init), headers: h });
     } catch (e) {
       if (!(e instanceof TypeError) || !/header/i.test(e.message)) throw e;
       res = await nativeFetch.apply(this, arguments);
@@ -676,7 +717,8 @@ try { Module.syncBuiltinESMExports(); } catch { /* 없는 버전이면 넘어간
 // ---------- 로그 ----------
 // console 로 찍는 줄을 그대로 두면서 수집 서버로도 보낸다. 요청을 처리하다 찍은 줄에는 그 요청 번호가 붙어
 // 요청 상세에서 "이 요청이 남긴 로그"로 보인다. WATCHING_LOGS=0 이면 보내지 않는다.
-if (process.env.WATCHING_LOGS !== '0') {
+// 일꾼 스레드(worker_threads)가 찍은 줄은 주 스레드의 화면으로 나오므로 주 스레드에서만 받는다 (두 번 보내지 않게).
+if (process.env.WATCHING_LOGS !== '0' && isMainThread) {
   const util = require('node:util');
   let direct = 0; // console 이 화면에 쓰는 중
   for (const [fn, lv] of [['log', 'info'], ['info', 'info'], ['warn', 'warn'], ['error', 'error'], ['debug', 'debug']]) {
@@ -735,4 +777,5 @@ if (process.env.WATCHING_LOGS !== '0') {
   onSonic = (Boom) => wrapped.get(Boom) || (wrapped.set(Boom, new Proxy(Boom, { construct: make, apply: (T, self, args) => make(T, args, T) })), wrapped.get(Boom));
 }
 
-console.log(`[watching] 자동 부착 에이전트 시작: ${APP} → ${COLLECTOR}`);
+// 표준 출력은 애플리케이션의 것이다 (결과를 파일이나 다른 명령으로 넘기는 프로그램이 있다). 안내는 표준 에러로 쓴다
+if (isMainThread) console.error(`[watching] 자동 부착 에이전트 시작: ${APP} → ${COLLECTOR}`);

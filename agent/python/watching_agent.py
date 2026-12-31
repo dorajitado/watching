@@ -97,8 +97,10 @@ class Tx(object):
 # 관심 있는 함수에만 걸 수 있어 라이브러리 코드는 느려지지 않는다.
 FN_STEPS = 300    # 요청 하나에 줄로 남기는 함수 수 (남은 자리는 SQL · 외부 호출의 몫)
 FN_CALLS = 5000  # 요청 하나에서 재는 횟수의 한도
+FN_HOT = 20000   # 2초 안에 이만큼 불린 함수는 더 재지 않는다: 글자를 하나씩 보는 것 같은 작은 함수는 재는 일이 함수보다 오래 걸려 애플리케이션이 느려진다
+_hot = set()     # 그렇게 뺀 함수
 _fn_var = contextvars.ContextVar('watching_fn', default=None)  # 지금 실행 중인 함수. 비동기 작업마다 따로 이어진다
-_own = {}  # id(코드 객체) → (이름, 모듈, 파일:줄, 코드 객체)
+_own = {}  # id(코드 객체) → [이름, 모듈, 파일:줄, 코드 객체, 불린 횟수, 세기 시작한 때]
 
 
 class _Fn(object):
@@ -121,6 +123,14 @@ def _fn_start(code, offset):
     info = _own.get(id(code))
     if info is None:
         return _fn_seen(code)
+    info[4] += 1
+    if info[4] >= FN_HOT:
+        now = time.perf_counter()
+        if now - info[5] < 2 or id(code) in _hot:
+            _hot.add(id(code))
+            sys.monitoring.set_local_events(_TOOL, code, 0)
+            return sys.monitoring.DISABLE
+        info[4], info[5] = 0, now
     tx = _tx_var.get()
     if tx is None or tx.over:
         return None
@@ -149,8 +159,15 @@ def _fn_start(code, offset):
 
 def _fn_end(code, error):
     f = _fn_var.get()
-    if f is None or f.code is not code:
+    if f is None:
         return
+    if f.code is not code:  # 안쪽 함수가 도는 사이에 "더 재지 않는 함수"가 되면 끝났다는 소식이 오지 않는다: 바깥 함수가 끝날 때 함께 접는다
+        g = f.up
+        while g is not None and g.code is not None and g.code is not code:
+            g = g.up
+        if g is None or g.code is None:
+            return
+        f = g
     if f.rec is not None:
         f.rec['el'] = round(f.rec['el'] + (time.perf_counter() - f.t0) * 1000, 2)
         tx = f.tx
@@ -198,7 +215,7 @@ def _fn_hook(code, mod):
             continue
         if any(p.match(mod + '.' + name) for p in _fn_skip):
             continue
-        _own[id(c)] = (name, mod, '%s:%d' % (_rel(c.co_filename), c.co_firstlineno), c)
+        _own[id(c)] = [name, mod, '%s:%d' % (_rel(c.co_filename), c.co_firstlineno), c, 0, 0.0]
         sys.monitoring.set_local_events(_TOOL, c, ev.PY_START | ev.PY_RETURN)
 
 
@@ -414,13 +431,20 @@ def end_tx(tx, token, error=None):
 
 
 def _err_text(e):
-    return ('%s: %s' % (type(e).__name__, e))[:500]
+    try:
+        return ('%s: %s' % (type(e).__name__, e))[:500]
+    except Exception:  # __str__ 이 고장 난 예외도 있다
+        return type(e).__name__
 
 
 def _stack_text(e):
     """예외가 난 곳부터 바깥쪽으로. 다른 언어와 같은 모양(at 함수 (파일:줄:칸))으로 적어 같은 에러끼리 묶이게 한다."""
     rows = []
-    for f in reversed(traceback.extract_tb(e.__traceback__)[-30:]):
+    try:
+        frames = traceback.extract_tb(e.__traceback__)[-30:]
+    except Exception:
+        frames = []
+    for f in reversed(frames):
         p = f.filename.replace('\\', '/')
         i = p.lower().rfind('site-packages/')
         rows.append('    at %s (%s:%d:1)' % (f.name, p[i:] if i >= 0 else p, f.lineno or 0))
@@ -513,6 +537,9 @@ class Step(object):
 
 
 # ---------------------------------------------------------------- SQL 값 가리기
+_DOLLAR = re.compile(r'\$(?:[^\W\d]\w*)?\$')
+
+
 def shape(sql, dq_is_string=True):
     """문장에 적힌 값(문자열 · 숫자)을 ? 로 바꾼다. 가릴 수 없는 모양이면 그 뒤를 모두 가린다 (값이 새는 것보다 낫다)."""
     s = str(sql)[:20000]
@@ -538,14 +565,14 @@ def shape(sql, dq_is_string=True):
             if not closed:
                 break
             i = j + 1
-        elif c == '$' and re.match(r'\$[A-Za-z_]*\$', s[i:]):  # PostgreSQL 의 $$ … $$
-            tag = re.match(r'\$[A-Za-z_]*\$', s[i:]).group(0)
+        elif c == '$' and (i == 0 or not (s[i - 1].isalnum() or s[i - 1] in '_$')) and _DOLLAR.match(s, i):  # PostgreSQL 의 $$ … $$ · $tag1$ … $tag1$
+            tag = _DOLLAR.match(s, i).group(0)
             j = s.find(tag, i + len(tag))
             out.append('?')
             if j < 0:
                 break
             i = j + len(tag)
-        elif c == '-' and s[i:i + 2] == '--':
+        elif (c == '-' and s[i:i + 2] == '--') or (c == '#' and dq_is_string):  # # 은 MySQL 의 주석
             j = s.find('\n', i)
             i = n if j < 0 else j
         elif c == '/' and s[i:i + 2] == '/*':
@@ -1059,6 +1086,25 @@ class _Body(object):
             self._finish(None)
 
 
+class _BodyLen(_Body):
+    """조각 수를 알 수 있는 본문(목록 등): 서버가 이 수를 보고 Content-Length 를 붙인다. 가리면 응답 모양이 달라지고 연결이 매번 끊긴다."""
+
+    def __len__(self):
+        return len(self._it)
+
+
+# 브라우저 화면의 서버 호출과 이 요청을 잇는 번호를 응답의 Server-Timing 에 적는다. 화면의 스크립트(fetch · XHR)가 부른 것에만 적는다.
+# http 사이트에서는 브라우저가 sec-fetch-* 를 보내지 않으므로 referer 와 accept 로 본다. WATCHING_RUM_LINK=0 이면 적지 않는다.
+def _link(tx, dest, site, referer, accept):
+    if not CFG.get('rum_link', True) or tx.rum:
+        return None
+    if dest:
+        ok = dest == 'empty' and site == 'same-origin'
+    else:
+        ok = bool(referer) and not str(accept or '').startswith(('text/html', 'text/css', 'image/'))
+    return 'watching;desc="%s"' % tx.id if ok else None
+
+
 def _utf8(s):
     """WSGI 는 주소의 바이트를 latin-1 글자로 넘겨준다. 한글 주소가 깨진 글자로 보이지 않게 되돌린다."""
     try:
@@ -1082,18 +1128,26 @@ def wrap_wsgi(app):
             start_response('503 Service Unavailable', headers)
             return [body]
         tx, token = begin_tx('%s %s' % (method, route(path)), environ.get('HTTP_TRACEPARENT'), environ.get('HTTP_X_WATCHING_RUM'), environ.get('REMOTE_ADDR'), environ.get('HTTP_X_FORWARDED_FOR'), leave)
+        link = _link(tx, environ.get('HTTP_SEC_FETCH_DEST'), environ.get('HTTP_SEC_FETCH_SITE'), environ.get('HTTP_REFERER'), environ.get('HTTP_ACCEPT'))
 
         def sr(status, headers, exc_info=None):
             try:
                 tx.status = int(str(status).split(' ')[0])
                 if any(str(k).lower() == 'content-type' and str(v).startswith('text/event-stream') for k, v in headers):
                     leave_gate(tx)  # 연결을 열어 두고 소식을 흘려보내는 응답(SSE)은 처리 중인 자리로 세지 않는다
+                if link:
+                    headers = list(headers) + [('Server-Timing', link)]
             except Exception:
                 pass
             return start_response(status, headers, exc_info) if exc_info else start_response(status, headers)
 
         try:
-            body = _Body(app(environ, sr), lambda e: end_tx(tx, token, _err_text(e) if e else None))
+            it = app(environ, sr)
+            sender = environ.get('wsgi.file_wrapper')
+            if isinstance(sender, type) and isinstance(it, sender):  # 파일을 통째로 보내는 응답: 감싸면 서버의 빠른 길(sendfile)을 못 쓴다
+                end_tx(tx, token)
+                return it
+            body = (_BodyLen if hasattr(it, '__len__') else _Body)(it, lambda e: end_tx(tx, token, _err_text(e) if e else None))
         except BaseException as e:
             note_exception(e)
             end_tx(tx, token, _err_text(e))
@@ -1154,12 +1208,15 @@ def _patch_starlette(mod):
                 await send({'type': 'http.response.body', 'body': body})
                 return None
             tx, token = begin_tx('%s %s' % (method, route(path)), headers.get('traceparent'), headers.get('x-watching-rum'), (scope.get('client') or [None])[0], headers.get('x-forwarded-for'), leave)
+            link = _link(tx, headers.get('sec-fetch-dest'), headers.get('sec-fetch-site'), headers.get('referer'), headers.get('accept'))
 
             async def tsend(message):
                 if message.get('type') == 'http.response.start':
                     tx.status = int(message.get('status') or 0)
                     if any(k.lower() == b'content-type' and v.startswith(b'text/event-stream') for k, v in message.get('headers') or []):
                         leave_gate(tx)  # 연결을 열어 두고 소식을 흘려보내는 응답(SSE)은 처리 중인 자리로 세지 않는다
+                    if link:
+                        message = dict(message, headers=list(message.get('headers') or []) + [(b'server-timing', link.encode('latin-1'))])
                 await send(message)
                 if message.get('type') == 'http.response.body' and not message.get('more_body'):
                     end_tx(tx, token)  # 답을 다 보냈다. 그 뒤에 도는 BackgroundTasks 는 요청의 시간에 넣지 않는다
@@ -1212,6 +1269,7 @@ def _patch_http_server(mod):
                         self.close_connection = True
                         return False  # 이미 답했다: 처리 함수(do_GET 등)를 부르지 않는다
                     self._watching = begin_tx('%s %s' % (self.command, route(self.path)), self.headers.get('traceparent'), self.headers.get('x-watching-rum'), self.client_address[0], self.headers.get('x-forwarded-for'), leave)
+                    self._watching_link = _link(self._watching[0], self.headers.get('sec-fetch-dest'), self.headers.get('sec-fetch-site'), self.headers.get('referer'), self.headers.get('accept'))
                 except Exception:
                     pass
             return ok
@@ -1225,7 +1283,11 @@ def _patch_http_server(mod):
                     w[0].status = int(code)
                 except Exception:
                     pass
-            return orig(self, code, message)
+            r = orig(self, code, message)
+            link = self.__dict__.pop('_watching_link', None)
+            if link:
+                self.send_header('Server-Timing', link)
+            return r
         return send_response
 
     def make_handle(orig):
@@ -1614,6 +1676,45 @@ def _learn(text):
             CFG['urls'].append(u)
 
 
+MAX_BODY = 4000000  # 한 번에 보내는 크기. 수집 서버는 5MB 까지 받는다
+
+
+def _slim(x):
+    """요청 하나가 너무 크면 긴 글을 줄이고, 그래도 크면 뒤쪽 구간을 뺀다. 더 줄일 것이 없으면 False."""
+    steps = x.get('steps') or []
+    big = [s for s in steps if len(s.get('name') or '') > 1000 or s.get('raw') or s.get('stack')]
+    if big:
+        for s in big:
+            s['name'] = str(s.get('name') or '')[:1000]
+            s.pop('raw', None)
+            s.pop('stack', None)
+        return True
+    if len(steps) <= 20:
+        return False
+    n = len(steps) // 2
+    x['moreSteps'] = (x.get('moreSteps') or 0) + len(steps) - n
+    x['steps'] = steps[:n]
+    return True
+
+
+def _pack(msg, batch):
+    """보낼 글(바이트)로 바꾼다. 크면 뒤쪽 절반을 다음 차례로 미룬다. batch 는 이번에 실제로 보내는 것만 남는다."""
+    while True:
+        body = json.dumps(msg, ensure_ascii=False, default=str).encode('utf-8', 'replace')
+        if len(body) <= MAX_BODY:
+            return body
+        if len(batch) > 1:
+            half = batch[(len(batch) + 1) // 2:]
+            del batch[(len(batch) + 1) // 2:]
+            with _lock:
+                _finished[:0] = half
+        elif batch:
+            if not _slim(batch[0]):
+                del batch[:]
+        elif msg.pop('logs', None) is None:
+            return body
+
+
 def _post(obj, learn=False):
     import http.client
     import urllib.parse
@@ -1621,7 +1722,7 @@ def _post(obj, learn=False):
     _local.internal = True
     conn = None
     try:
-        body = json.dumps(obj, ensure_ascii=False, default=str).encode('utf-8')
+        body = obj if isinstance(obj, bytes) else json.dumps(obj, ensure_ascii=False, default=str).encode('utf-8', 'replace')
         if u.scheme == 'https':
             import ssl
             ctx = ssl.create_default_context(cafile=CFG.get('ca') or None)
@@ -1679,10 +1780,11 @@ def _send_loop():
                 stopped[k] = _blocked.pop(k, 0)
             if stopped:
                 msg['blocked'] = stopped
-            ok = False
+            ok = gone = False
             try:
-                code = _post(msg, True)
+                code = _post(_pack(msg, batch), True)
                 ok = code in (200, 204)
+                gone = 400 <= code < 500 and code != 429  # 받지 않겠다고 했다: 다시 보내도 같으므로 버린다 (끝없이 되풀이해 보내지 않게)
                 if ok:
                     CFG['missed'] = 0
                     _ctl_ok[0] = time.time()
@@ -1696,12 +1798,22 @@ def _send_loop():
             if not ok:
                 for k, n in stopped.items():
                     _blocked[k] = _blocked.get(k, 0) + n
-            if not ok and batch:  # 수집 서버에 닿지 않으면 모아 두었다가 다음에 다시 보낸다
+            if gone:
+                _lost += len(batch)
+            elif not ok and batch:  # 수집 서버에 닿지 않으면 모아 두었다가 다음에 다시 보낸다
                 with _lock:
                     _finished[:0] = batch
                     if len(_finished) > MAX_HELD:
                         _lost += len(_finished) - MAX_HELD
                         del _finished[:len(_finished) - MAX_HELD]
+                    # 구간이 많은 요청은 건수가 적어도 메모리를 많이 쓴다: 구간 수로도 막는다
+                    n, i = 0, len(_finished)
+                    while i > 0 and n <= MAX_HELD * 20:
+                        i -= 1
+                        n += len(_finished[i].get('steps') or ())
+                    if i > 0:
+                        _lost += i
+                        del _finished[:i]
             if _lost > said and tick % 60 == 0:
                 sys.stderr.write('[watching] 요청 기록 %d건을 보내지 못하고 버렸습니다 (수집 서버에 닿지 않음). 애플리케이션에는 영향이 없습니다.\n' % (_lost - said))
                 said = _lost
@@ -1762,6 +1874,7 @@ def install(entry=None):
     CFG.update({
         'urls': [u.strip().rstrip('/') for u in (env.get('WATCHING_URL') or 'http://127.0.0.1:7700').split(',') if u.strip()] or ['http://127.0.0.1:7700'],
         'client_ip': env.get('WATCHING_CLIENT_IP') != '0',
+        'rum_link': env.get('WATCHING_RUM_LINK') != '0',
         'control': env.get('WATCHING_CONTROL') != '0',
         'control_lost': max(1.0, float(env.get('WATCHING_CONTROL_LOST_MS') or 300000) / 1000),
         'key': env.get('WATCHING_KEY', ''),

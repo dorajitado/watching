@@ -20,7 +20,7 @@ module.exports = function createCheckup(S) {
   const pct = (v) => (v >= 10 ? Math.round(v) : Math.round(v * 10) / 10) + '%';
 
   function build(now = Date.now(), can = () => true) {
-    const from = now - 7 * DAY + 3600000; // 초 단위 원본이 남아 있는 구간 (그보다 오래된 요약에는 디스크 값이 없다)
+    const from = now - 7 * DAY;
     const items = [];
     const add = (level, area, target, title, detail, todo) => items.push({ level, area, target: target || null, title, detail, todo: todo || '' });
     const mine = [...targets.values()].filter((t) => can(t.kind, t.name));
@@ -69,9 +69,7 @@ module.exports = function createCheckup(S) {
       const rows = storage.history('app', t.name, from, now);
       const secs = rows.length;
       if (!secs) { add('info', '애플리케이션', tg, '최근 7일 동안 받은 요청 기록이 없습니다', '', '더 쓰지 않는 애플리케이션이면 지우세요.'); continue; }
-      const st = storage.db.prepare('SELECT sum(tps) AS n, sum(err) AS e, CASE WHEN sum(tps) > 0 THEN sum(avg * tps) / sum(tps) END AS avg FROM app_stats WHERE name = ? AND t BETWEEN ? AND ?').get(t.name, from, now) || {};
-      const old = storage.db.prepare('SELECT sum(reqs) AS n, sum(err) AS e, CASE WHEN sum(reqs) > 0 THEN sum(wsum) / sum(reqs) END AS avg FROM app_roll WHERE name = ? AND t BETWEEN ? AND ?').get(t.name, from, now) || {};
-      const n = Math.max(st.n || 0, old.n || 0), e = (st.n || 0) >= (old.n || 0) ? st.e || 0 : old.e || 0, avgMs = (st.n || 0) >= (old.n || 0) ? st.avg : old.avg;
+      const st = storage.appTotals(t.name, from, now), n = st.reqs, e = st.err, avgMs = st.avg;
       if (n >= 20) {
         const rate = (e / n) * 100;
         if (rate >= 5) add('fail', '애플리케이션', tg, `요청 ${Math.round(n).toLocaleString()}건 중 ${pct(rate)} 가 실패했습니다`, '사용자 스무 명 중 한 명 이상이 오류를 보고 있습니다.', '"에러" 메뉴에서 가장 많은 종류부터 고치세요.');

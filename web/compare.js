@@ -385,7 +385,7 @@ const COMPARE = [
        [2, "문자·메일·푸시 앱·음성 메일·슬랙·Teams (BRMS 글 기준)", "https://www.brainz.co.kr/tech-story/view/id/411"],
        [2, "메일 · 웹훅(슬랙 형식 포함) · 문자(발송 모듈 직접 구현)", "https://pinpoint-apm.gitbook.io/pinpoint/documents/alarm"],
        [2, "플러그인: 메일 · 텔레그램 · 슬랙 · 라인 · 딩톡 · Teams · 팀업", "https://github.com/scouter-project/scouter/blob/master/README_kr.md"]]],
-    ["점검 중 알림 끄기", [2, ""],
+    ["점검 중 알림 끄기", [2, "바로 끄기 · 매주 되풀이 예약"],
       [[2, "정비 계획, 반복 일정 가능", "https://docs.whatap.io/management/maintenance"],
        [1, "외부 발송 끄기 예약 · 요일별 반복 끄기", "https://docs.jennifersoft.com/ko/jennifer5_releasenote/5_6_1"],
        [2, "exemONE: 알림 제외 기간 등록", "https://docs.exemone.com/docs/기능_가이드/알람/alert-notification"],
@@ -563,7 +563,7 @@ const COMPARE_EXTRA = [
     ["교착상태 감지 알림", "새 데드락이 생기면 알람", "https://pinpoint-apm.gitbook.io/pinpoint/documents/alarm", [1,"스레드 덤프에서 표시만, 알림은 없음"]],
   ]],
   ["스카우터", [
-    ["자바 배치 감시", "단독 실행 배치의 시간 · SQL 통계 · 스택 수집", "https://github.com/scouter-project/scouter/blob/master/scouter.document/main/Stand-alone-Java-Batch-Agent_kr.md", [0,""]],
+    ["자바 배치 감시", "단독 실행 배치의 시간 · SQL 통계 · 스택 수집", "https://github.com/scouter-project/scouter/blob/master/scouter.document/main/Stand-alone-Java-Batch-Agent_kr.md", [1,"정기 작업 감시: 돌았는지 · 실패 · 걸린 시간까지만"]],
     ["스크립트 알림 규칙", "자바 문법으로 규칙을 화면에서 작성", "https://github.com/scouter-project/scouter/blob/master/scouter.document/main/Alert-Plugin-Guide_kr.md", [0,""]],
     ["위버(Weaver)", "코드에서 XLog · 프로파일을 직접 제어", "https://github.com/scouter-project/scouter/blob/master/scouter.document/weaver/Weaver-Guide_kr.md", [1,"코드에 직접 구간을 표시할 수 있음"]],
     ["서버 플러그인", "수집 데이터 선처리 · 다른 도구로 전송", "https://github.com/scouter-project/scouter/blob/master/scouter.document/main/Plugin-Guide_kr.md", [0,""]],

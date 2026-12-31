@@ -35,6 +35,7 @@ final class WatchingWeaver implements ClassFileTransformer {
   static final String EXIT = "(Ljava/lang/Object;Ljava/lang/Object;Ljava/lang/Throwable;J)V";
   static final String SUFFIX = "$watching";
   static final int PREPARE = 100; // Connection.prepareStatement: try 없이 결과만 넘겨주는 다른 모양
+  static final int CARRY = 101; // 감싸지 않고, 들어온 요청(첫째 인자)을 추적 번호가 실린 것으로 바꾸는 명령만 앞에 넣는다
 
   // 이름이 정해져 있는 대상: 클래스 → { 종류, 메서드 이름, 인자 부분 }
   static final Object[][] FIXED = {
@@ -48,6 +49,10 @@ final class WatchingWeaver implements ClassFileTransformer {
     { "org/apache/jasper/runtime/HttpJspBase", Hooks.SERVLET, "service", "(Ljakarta/servlet/http/HttpServletRequest;Ljakarta/servlet/http/HttpServletResponse;)" },
     { "com/sun/net/httpserver/Filter$Chain", Hooks.EXCHANGE, "doFilter", "(Lcom/sun/net/httpserver/HttpExchange;)" },
     { "sun/net/www/protocol/http/HttpURLConnection", Hooks.URLCONN, "getInputStream", "()" },
+    // 본문을 보내는 호출(POST)은 여기서 먼저 연결한다. 추적 번호는 연결하기 전에만 실을 수 있다.
+    { "sun/net/www/protocol/http/HttpURLConnection", Hooks.URLOPEN, "getOutputStream", "()" },
+    { "sun/net/www/protocol/http/HttpURLConnection", Hooks.URLOPEN, "connect", "()" },
+    { "sun/net/www/protocol/https/AbstractDelegateHttpsURLConnection", Hooks.URLOPEN, "connect", "()" },
     { "jdk/internal/net/http/HttpClientImpl", Hooks.HTTPCLIENT, "send", "(Ljava/net/http/HttpRequest;Ljava/net/http/HttpResponse$BodyHandler;)" },
     // 기다리지 않는 호출(sendAsync): 돌려준 CompletableFuture 가 끝날 때 걸린 시간을 적는다. Spring 의 RestClient 도 이 길로 나간다.
     { "jdk/internal/net/http/HttpClientImpl", Hooks.HTTPASYNC, "sendAsync", "(Ljava/net/http/HttpRequest;Ljava/net/http/HttpResponse$BodyHandler;)" },
@@ -60,6 +65,8 @@ final class WatchingWeaver implements ClassFileTransformer {
     { "okhttp3/RealCall", Hooks.OKENQ, "enqueue", "(Lokhttp3/Callback;)" },
     { "okhttp3/internal/connection/RealCall", Hooks.OKCHAIN, "getResponseWithInterceptorChain$okhttp", "()" },
     { "okhttp3/RealCall", Hooks.OKCHAIN, "getResponseWithInterceptorChain", "()" },
+    // OkHttp 의 요청이 처음 지나는 자리: 추적 번호를 싣는다 (요청 객체는 바꿀 수 없어서 새로 만든다)
+    { "okhttp3/internal/http/RealInterceptorChain", CARRY, "proceed", "(Lokhttp3/Request;)" },
     // Apache HttpClient 4.x · 5.x (Spring 의 RestTemplate 이 흔히 쓴다): 모든 execute 가 거쳐 가는 doExecute
     { "org/apache/http/impl/client/InternalHttpClient", Hooks.APACHE4, "doExecute", "(Lorg/apache/http/HttpHost;Lorg/apache/http/HttpRequest;Lorg/apache/http/protocol/HttpContext;)" },
     { "org/apache/http/impl/client/MinimalHttpClient", Hooks.APACHE4, "doExecute", "(Lorg/apache/http/HttpHost;Lorg/apache/http/HttpRequest;Lorg/apache/http/protocol/HttpContext;)" },
@@ -378,6 +385,10 @@ final class WatchingWeaver implements ClassFileTransformer {
         if (!want) return super.visitMethod(access, name, desc, signature, exceptions);
         final int kind = k;
         count[0]++;
+        if (kind == CARRY) return new MethodVisitor(API, super.visitMethod(access, name, desc, signature, exceptions)) {
+          @Override public void visitCode() { super.visitCode(); carry(mv, kind, desc); }
+          @Override public void visitMaxs(int stack, int locals) { super.visitMaxs(Math.max(stack, 3), locals); }
+        };
         // 바깥(원래 이름): 접근 범위 · 선언은 그대로, 잠금(synchronized)은 안쪽 메서드가 그대로 갖고 있으니 뺀다
         final MethodVisitor outer = cw.visitMethod(access & ~Opcodes.ACC_SYNCHRONIZED, name, desc, signature, exceptions);
         // 안쪽(원래 본문): 이름만 바꾸고 private 으로
@@ -391,6 +402,8 @@ final class WatchingWeaver implements ClassFileTransformer {
           @Override public AnnotationVisitor visitTypeAnnotation(int typeRef, TypePath typePath, String d, boolean visible) { return outer.visitTypeAnnotation(typeRef, typePath, d, visible); }
           @Override public void visitAnnotableParameterCount(int n, boolean visible) { outer.visitAnnotableParameterCount(n, visible); }
           @Override public AnnotationVisitor visitParameterAnnotation(int p, String d, boolean visible) { return outer.visitParameterAnnotation(p, d, visible); }
+          @Override public void visitCode() { super.visitCode(); if (kind == Hooks.HTTPCLIENT || kind == Hooks.HTTPASYNC) carry(mv, kind, desc); }
+          @Override public void visitMaxs(int stack, int locals) { super.visitMaxs(Math.max(stack, 3), locals); }
           @Override public void visitEnd() {
             super.visitEnd();
             if (kind == PREPARE) prepareBody(outer, owner, name, desc);
@@ -410,6 +423,16 @@ final class WatchingWeaver implements ClassFileTransformer {
   }
 
   static boolean isRef(Type t) { return t.getSort() == Type.OBJECT || t.getSort() == Type.ARRAY; }
+
+  // 첫째 인자 = (그 형) Hooks.carry(종류, this, 첫째 인자)
+  static void carry(MethodVisitor mv, int kind, String desc) {
+    mv.visitIntInsn(Opcodes.BIPUSH, kind);
+    mv.visitVarInsn(Opcodes.ALOAD, 0);
+    mv.visitVarInsn(Opcodes.ALOAD, 1);
+    mv.visitMethodInsn(Opcodes.INVOKESTATIC, HOOKS, "carry", "(ILjava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;", false);
+    mv.visitTypeInsn(Opcodes.CHECKCAST, Type.getArgumentTypes(desc)[0].getInternalName());
+    mv.visitVarInsn(Opcodes.ASTORE, 1);
+  }
 
   // 결과 = this.원래(인자들); Hooks.prepared(결과, sql); return 결과;
   static void prepareBody(MethodVisitor mv, String owner, String name, String desc) {

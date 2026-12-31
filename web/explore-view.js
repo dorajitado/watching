@@ -3,7 +3,7 @@
 (() => {
   'use strict';
   const MAX = 6;
-  const COLORS = ['#338ced', '#e76624', '#00a888', '#d28e05', '#e24d8b', '#0aac23'];
+  const COLORS = C.series;
   const MB = 1048576;
   // [이름, 단위, 값을 꺼내는 법, 어디서(h = 기간 지표, rt = 런타임, db, net), 알림 조건으로 만들 때의 지표 이름]
   const METRIC = {
@@ -20,15 +20,15 @@
       pcpu: ['프로세스 CPU', '%', (r) => r.cpu, 'rt'], threads: ['스레드 수 (Java)', '개', (r) => r.threads, 'rt', 'threads'],
     },
     db: {
-      conn: ['연결 수', '개', (r) => r.conn, 'db'], dactive: ['실행 중인 세션', '개', (r) => r.active, 'db'], waiting: ['락을 기다리는 세션', '개', (r) => r.waiting, 'db'],
-      dtps: ['초당 트랜잭션', '건/초', (r) => r.tps, 'db'], qps: ['초당 쿼리', '건/초', (r) => r.qps, 'db'], hit: ['캐시 적중률', '%', (r) => r.hit, 'db'],
+      conn: ['연결 수', '개', (r) => r.conn, 'db', 'conn'], dactive: ['실행 중인 세션', '개', (r) => r.active, 'db', 'active'], waiting: ['락을 기다리는 세션', '개', (r) => r.waiting, 'db', 'waiting'],
+      dtps: ['초당 트랜잭션', '건/초', (r) => r.tps, 'db', 'tps'], qps: ['초당 쿼리', '건/초', (r) => r.qps, 'db', 'qps'], hit: ['캐시 적중률', '%', (r) => r.hit, 'db', 'hit'],
     },
-    url: { ms: ['응답시간', 'ms', (r) => r.ms, 'h'], up: ['접속 성공률', '%', (r) => r.up, 'h'] },
+    url: { ms: ['응답시간', 'ms', (r) => r.ms, 'h', 'ms'], up: ['접속 성공률', '%', (r) => r.up, 'h'] },
     web: {
-      pv: ['페이지 보기 (1분당)', '회', (r) => r.pv, 'h'], load: ['페이지 로딩 시간', 'ms', (r) => r.load, 'h'],
-      err: ['화면 에러 (1분당)', '건', (r) => r.err, 'h'], ajaxAvg: ['서버 호출 평균', 'ms', (r) => r.ajaxAvg, 'h'],
+      pv: ['페이지 보기 (1분당)', '회', (r) => r.pv, 'h', 'pv'], load: ['페이지 로딩 시간', 'ms', (r) => r.load, 'h', 'load'],
+      err: ['화면 에러 (1분당)', '건', (r) => r.err, 'h', 'err'], ajaxAvg: ['서버 호출 평균', 'ms', (r) => r.ajaxAvg, 'h', 'ajaxAvg'],
     },
-    net: { inBps: ['받는 양', 'Mbps', (r) => (r.inBps == null ? null : r.inBps / 1e6), 'net'], outBps: ['보내는 양', 'Mbps', (r) => (r.outBps == null ? null : r.outBps / 1e6), 'net'] },
+    net: { inBps: ['받는 양', 'Mbps', (r) => (r.inBps == null ? null : r.inBps / 1e6), 'net', 'inMbps'], outBps: ['보내는 양', 'Mbps', (r) => (r.outBps == null ? null : r.outBps / 1e6), 'net', 'outMbps'] },
   };
   const SRC = {
     h: (s, p) => `/api/history?kind=${s.kind}&name=${encodeURIComponent(s.name)}&from=${p.from}&to=${p.to}`,
@@ -132,20 +132,21 @@
           <span style="flex:1"></span>
           ${list.length ? '<button class="btn" data-ex="csv" title="지금 보이는 수치를 표 파일로 받습니다">CSV 로 받기</button><button class="btn" data-ex="clear">모두 빼기</button>' : ''}
         </div>
-        <div class="note" style="margin-top:8px">${FIXED ? `${fmtStamp(p.from)} ~ ${fmtStamp(p.to)}` : RANGE ? '위쪽 "기간"에서 고른 구간' : '최근 30분'} · 기간을 바꾸려면 위쪽 "기간"을 누르세요</div>
+        <div class="note" style="margin-top:8px">${FIXED ? fmtSpan(p.from, p.to) : RANGE ? '위쪽 "기간"에서 고른 구간' : '최근 30분'} · 기간을 바꾸려면 위쪽 "기간"을 누르세요</div>
       </div>` +
       (list.length
         ? groups.map((grp, gi) => `<div class="panel" style="margin-top:10px"><h2>${grp.items.length === 1 ? esc(label(grp.items[0])) : `${grp.items.length}개 지표`} <span class="note">단위 ${esc(grp.unit)}</span></h2>
             <div style="height:240px"><canvas id="exC${gi}" style="height:100%" aria-label="${esc(grp.items.map(label).join(', '))} 그래프"></canvas></div>${grp.items.length > 1 ? `<div class="legend">${grp.items.map((s) => `<span><i style="display:inline-block;width:12px;height:3px;border-radius:2px;background:${COLORS[s.c]}"></i>${esc(label(s))}</span>`).join('')}</div>` : ''}</div>`).join('') +
           `<div class="panel" style="margin-top:10px"><h2>이 기간의 수치</h2><div style="overflow-x:auto"><table><thead><tr><th>지표</th><th class="fit" style="text-align:right">지금</th><th class="fit" style="text-align:right">평균</th><th class="fit" style="text-align:right">최저</th><th class="fit" style="text-align:right">최고</th><th></th></tr></thead>
             <tbody id="exRows"></tbody></table></div></div>`
-        : `<div class="empty" style="margin-top:10px">${targets.length ? '위에서 대상과 지표를 고르고 "겹쳐 보기"를 누르세요.' : '아직 지켜보는 대상이 없습니다. 먼저 대상을 추가하세요.'}</div>`);
+        : `<div class="empty" style="margin-top:10px">${targets.length ? `위에서 대상과 지표를 고르고 "겹쳐 보기"를 누르세요.<div class="quick" style="justify-content:center;margin-top:12px"><span class="note">바로 해 보기</span>${samples().map((x, i) => `<button class="chip" type="button" data-ex="sample" data-i="${i}">${esc(x[0])}</button>`).join('')}</div>` : '아직 지켜보는 대상이 없습니다. 먼저 대상을 추가하세요.'}</div>`);
     fillMetric();
     groups.forEach((_, gi) => {
       const cv = document.getElementById(`exC${gi}`);
+      dragZoom(cv, () => ({ from: span.from, to: span.to, L: 46, R: 10, w: cv.clientWidth }));
       cv.addEventListener('mousemove', (e) => {
-        const w = cv.getBoundingClientRect().width, win = span.to - span.from;
-        hover = { t: span.from + Math.max(0, Math.min(1, (e.offsetX - 46) / (w - 56))) * win };
+        const w = cv.getBoundingClientRect().width / zoomed(), win = span.to - span.from;
+        hover = { t: span.from + Math.max(0, Math.min(1, (mouseAt(e).x - 46) / (w - 56))) * win };
         redraw();
         const lines = list.map((s) => { const pt = near(data.get(idOf(s)), hover.t, win); return pt ? `<span style="color:${COLORS[s.c]}">●</span> ${esc(label(s))} <b>${esc(num(pt.v, def(s)[1]))}</b>` : ''; }).filter(Boolean);
         if (lines.length) showTip(e, `<span class="k">${fmtStamp(hover.t)}</span><br>${lines.join('<br>')}`); else hideTip();
@@ -155,6 +156,18 @@
     renderRows();
     redraw();
   }
+  // 처음 온 사람이 바로 눌러 볼 조합. 지금 데이터가 오는 대상으로만 만든다
+  function samples() {
+    const live = [...D.targets.values()].filter(alive), sv = live.filter((t) => t.kind === 'server').slice(0, MAX), ap = live.find((t) => t.kind === 'app'), db = live.find((t) => t.kind === 'db');
+    const of = (t, m) => ({ kind: t.kind, name: t.name, metric: m });
+    const host = ap && sv.find((t) => t.name === ap.host || t.host === ap.host) || sv[0];
+    return [
+      sv.length > 1 && [`서버 ${sv.length}대의 CPU 견주기`, sv.map((t) => of(t, 'cpu'))],
+      ap && [`${ap.name} 이 느려질 때 서버도 바빴나`, [of(ap, 'avg'), ...(host ? [of(host, 'cpu')] : []), ...(db ? [of(db, 'dactive')] : [])]],
+      ap && [`${ap.name} 의 요청 수와 에러율`, [of(ap, 'tps'), of(ap, 'errRate')]],
+      !ap && sv.length === 1 && [`${sv[0].name} 의 CPU 와 메모리`, [of(sv[0], 'cpu'), of(sv[0], 'mem')]],
+    ].filter(Boolean);
+  }
   function renderRows() {
     const tb = document.getElementById('exRows');
     if (!tb) return;
@@ -162,8 +175,8 @@
     tb.innerHTML = list.map((s, i) => {
       const m = def(s), st = stats(data.get(idOf(s))), u = m[1];
       const gone = !D.targets.has(`${s.kind}:${s.name}`);
-      const canRule = admin && m[4] && (s.kind === 'server' || s.kind === 'app');
-      return `<tr><td><span style="display:inline-block;width:10px;height:10px;border-radius:2px;background:${COLORS[s.c]};margin-right:8px"></span><button class="chip" data-go="${s.kind}/${encodeURIComponent(s.name)}" title="이 대상의 화면으로">${KIND[s.kind]} · ${esc(s.name)}</button> ${esc(m[0])}${gone ? ' <span class="note">(지워진 대상)</span>' : ''}</td>
+      const canRule = admin && m[4];
+      return `<tr><td><span style="display:inline-block;width:10px;height:10px;border-radius:2px;background:${COLORS[s.c]};margin-right:8px"></span><button class="chip" data-go="${s.kind}/${esc(s.name)}" title="이 대상의 화면으로">${KIND[s.kind]} · ${esc(s.name)}</button> ${esc(m[0])}${gone ? ' <span class="note">(지워진 대상)</span>' : ''}</td>
         ${st ? `<td class="fit" style="text-align:right"><b>${esc(num(st.last, u))}</b></td><td class="fit" style="text-align:right">${esc(num(st.avg, u))}</td><td class="fit" style="text-align:right">${esc(num(st.min, u))}</td><td class="fit" style="text-align:right">${esc(num(st.max, u))}</td>` : '<td colspan="4" class="note">이 기간에 기록이 없습니다</td>'}
         <td class="fit" style="text-align:right">${canRule && st ? `<button class="chip" data-ex="rule" data-i="${i}" title="이 지표가 기준을 넘으면 알리는 조건을 만듭니다">알림 만들기</button> ` : ''}<button class="chip" data-ex="del" data-i="${i}" aria-label="${esc(label(s))} 빼기">빼기</button></td></tr>`;
     }).join('');
@@ -179,12 +192,12 @@
 
   async function refresh() {
     if (!showing('explore')) return;
-    const p = period(), mine = list.slice();
+    const p = period(), mine = list.slice(), same = still();
     // 같은 주소는 한 번만 부른다 (한 대상의 지표 여러 개는 한 번의 조회로 온다)
     const urls = new Map();
     for (const s of mine) { const u = SRC[def(s)[3]](s, p); if (!urls.has(u)) urls.set(u, fetch(u).then((r) => (r.ok ? r.json() : null)).catch(() => null)); }
     const got = new Map(await Promise.all([...urls].map(async ([u, pr]) => [u, await pr])));
-    if (mine.length !== list.length || mine.some((s, i) => s !== list[i])) return; // 그 사이에 목록이 바뀌었다
+    if (!same() || mine.length !== list.length || mine.some((s, i) => s !== list[i])) return; // 그 사이에 목록이 바뀌었다
     span = p;
     data = new Map(mine.map((s) => {
       const m = def(s), body = got.get(SRC[m[3]](s, p));
@@ -213,21 +226,10 @@
   // 알림 조건으로: 알림 설정 화면의 "직접 만드는 조건" 칸을 채워서 보여 준다 (저장은 사용자가 누른다)
   function toRule(s) {
     const m = def(s), st = stats(data.get(idOf(s)));
-    go('alerts', '');
-    const fill = () => {
-      const k = $('crKind');
-      if (!k) return;
-      k.value = s.kind; k.dispatchEvent(new Event('change'));
-      $('crTarget').value = s.name; $('crMetric').value = m[4]; $('crOp').value = '>=';
-      // 기준값: 이 기간 최고값보다 조금 높게 (지금 상태에서는 울리지 않는 값에서 시작)
-      const base = st ? st.max * 1.1 : 0;
-      $('crValue').value = m[1] === '%' ? Math.min(100, Math.ceil(base)) : base >= 10 ? Math.ceil(base) : +base.toFixed(1);
-      $('crFor').value = 60;
-      $('crForm').scrollIntoView({ block: 'center' });
-      $('crMsg').textContent = `"${label(s)}" 로 채웠습니다. 기준값은 이 기간 최고(${num(st ? st.max : null, m[1])})보다 조금 높게 넣었습니다. 확인하고 추가를 누르세요.`;
-      $('crValue').focus();
-    };
-    setTimeout(fill, 300);
+    // 기준값: 이 기간 최고값보다 조금 높게 (지금 상태에서는 울리지 않는 값에서 시작)
+    const base = st ? st.max * 1.1 : 0;
+    window.newRule({ kind: s.kind, target: s.name, metric: m[4], value: m[1] === '%' ? Math.min(100, Math.ceil(base)) : base >= 10 ? Math.ceil(base) : +base.toFixed(1) },
+      `"${label(s)}" 로 채웠습니다. 기준값은 이 기간 최고(${num(st ? st.max : null, m[1])})보다 조금 높게 넣었습니다. 확인하고 추가를 누르세요.`);
   }
 
   document.addEventListener('change', (e) => { if (e.target.id === 'exTarget') fillMetric(); });
@@ -242,6 +244,7 @@
       list.push({ kind, name, metric, c: slotOf() });
     } else if (act === 'del') list.splice(i, 1);
     else if (act === 'clear') list = [];
+    else if (act === 'sample') { const x = samples()[i]; if (!x) return; list = []; for (const s of x[1].slice(0, MAX)) list.push({ ...s, c: slotOf() }); }
     else if (act === 'csv') return csv();
     else if (act === 'rule') return toRule(list[i]);
     keep(); render(); refresh();

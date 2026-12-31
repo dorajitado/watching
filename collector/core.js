@@ -121,15 +121,17 @@ module.exports = function createCore(S) {
   const scoped = (me) => !!(me && me.role !== 'admin' && me.scope && me.scope.length);
   // scope 에는 대상('app:shop-api'), 종류 전체('server:*'), 프로젝트 전체('project:<id>') 를 적을 수 있다
   const can = (me, kind, name) => { if (!scoped(me)) return true; if (me.scope.includes(`${kind}:${name}`) || me.scope.includes(`${kind}:*`)) return true; const t = targets.get(`${kind}:${name}`); return !!t && me.scope.includes(`project:${t.project || 'default'}`); };
-  const EVENT_KIND = { server: 'server', procs: 'server', stat: 'app', tx: 'app', active: 'app', topology: 'app', game: 'game', url: 'url', web: 'web', db: 'db', net: 'net', mw: 'mw', 'mw-conf': 'mw' };
+  const EVENT_KIND = { server: 'server', procs: 'server', stat: 'app', tx: 'app', active: 'app', topology: 'app', game: 'game', url: 'url', web: 'web', db: 'db', net: 'net', mw: 'mw', 'mw-conf': 'mw', job: 'job' };
   function broadcast(event, data) {
     const msg = `event: ${event}\ndata: ${JSON.stringify(data)}\n\n`;
     for (const res of clients) {
       if (scoped(res.me)) {
         const d = data || {};
-        const tg = event === 'event' ? d.target : event === 'target' || event === 'target-gone' ? d : { kind: EVENT_KIND[event], name: d.agent || d.name };
+        const tg = event === 'event' ? d.target : event === 'target' || event === 'target-gone' || event === 'meta' ? d : { kind: EVENT_KIND[event], name: d.agent || d.name };
         if (!tg || !tg.kind || !can(res.me, tg.kind, tg.name)) continue; // 모르는 종류는 보내지 않는다
       }
+      // 받는 쪽이 멈춰 있으면(잠든 노트북 등) 보낼 것이 끝없이 쌓인다. 8MB 를 넘으면 끊는다. 화면은 스스로 다시 연결해 처음부터 받는다
+      if (res.writableLength > 8e6) { clients.delete(res); res.destroy(); continue; }
       res.write(msg);
     }
   }

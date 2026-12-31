@@ -68,8 +68,13 @@ module.exports = function createAdminRoutes(S) {
         for (const t of targets.values()) if (t.project === id) { setProj(t, ''); broadcast('target', t); }
         return sendJson(res, 200, {});
       }
+      if (url.pathname === '/api/target-meta' && req.method === 'POST') { const r = S.meta.set(String(body.kind || ''), String(body.name || ''), body); return sendJson(res, r.error ? 404 : 200, r); }
       if (url.pathname === '/api/reports') return sendJson(res, 200, { sched: report.setSched(body) });
-      if (url.pathname === '/api/dashboards') return sendJson(res, 200, { boards: report.setBoards(body.boards) });
+      if (url.pathname === '/api/dashboards') {
+        if (body.ver && body.ver !== S.verOf(report.boards())) return sendJson(res, 409, { error: '그 사이에 다른 사람이 대시보드를 고쳤습니다', stale: true, boards: report.boards(), ver: S.verOf(report.boards()) });
+        const boards = report.setBoards(body.boards);
+        return sendJson(res, 200, { boards, ver: S.verOf(boards) });
+      }
       // 외부 연동용 API 키: 만들 때 한 번만 전체 값을 돌려주고, 저장은 해시로만 한다
       if (url.pathname === '/api/api-keys' && req.method === 'POST') {
         const name = oneLine(body.name, 40);
@@ -122,8 +127,9 @@ module.exports = function createAdminRoutes(S) {
         return sendJson(res, 200, { rules: logs.rules() });
       }
       if (url.pathname === '/api/custom-rules') {
-        setCustomRules(body.rules);
-        return sendJson(res, 200, { rules: customState() });
+        if (!body.add && !body.del && !Array.isArray(body.rules)) return sendJson(res, 400, { error: '조건 목록이 올바르지 않습니다' });
+        const r = body.add ? S.addCustomRule(body.add) : body.del ? S.delCustomRule(String(body.del)) || { error: '이미 지워진 조건입니다' } : setCustomRules(body.rules) || {};
+        return sendJson(res, r.error ? 400 : 200, { error: r.error, rules: customState() });
       }
       // 점검 중 알림 끄기 / 다시 켜기
       if (url.pathname === '/api/mute' && req.method === 'POST') {
@@ -131,6 +137,8 @@ module.exports = function createAdminRoutes(S) {
         return sendJson(res, 200, { mute: m });
       }
       if (url.pathname === '/api/mute' && req.method === 'DELETE') { S.endMute(); return sendJson(res, 200, { mute: null }); }
+      if (url.pathname === '/api/mute-sched' && req.method === 'POST') { const r = S.setMuteSched(body.list, me.name); return sendJson(res, r.error ? 400 : 200, r); }
+      if (url.pathname === '/api/jobs' && req.method === 'POST') { const r = S.jobmon.put(body); return sendJson(res, r.error ? 400 : 200, r); }
       // 수집 서버 관리: 살아 있다는 신호, 백업, 인증서
       if (url.pathname === '/api/ha' && req.method === 'POST') { const r = await S.ha.act(String(body.do || '')); return sendJson(res, r.error ? 409 : 200, r); }
       if (url.pathname === '/api/upkeep' && req.method === 'POST') return sendJson(res, 200, S.upkeep.set(body));
@@ -140,9 +148,11 @@ module.exports = function createAdminRoutes(S) {
         return r ? sendJson(res, 200, r) : sendJson(res, 400, { error: '신호를 보낼 주소를 먼저 저장하세요' });
       }
       if (url.pathname === '/api/settings') {
+        // 내가 화면을 연 뒤에 다른 사람이 고쳤으면 덮어쓰지 않고 알려 준다
+        if (body.ver && body.ver !== S.verOf(S.rules)) return sendJson(res, 409, { error: '그 사이에 다른 사람이 알림 설정을 바꿨습니다. 새로 불러온 뒤 다시 고쳐 주세요', stale: true });
         S.rules = mergeRules(body.rules, S.rules.mail.pass);
         storage.setSetting('rules', S.rules);
-        return sendJson(res, 200, { rules: publicRules() });
+        return sendJson(res, 200, { rules: publicRules(), ver: S.verOf(S.rules) });
       }
       if (url.pathname === '/api/mail-test') {
         const m = mergeRules({ mail: body.mail || {} }, S.rules.mail.pass).mail;
@@ -169,7 +179,9 @@ module.exports = function createAdminRoutes(S) {
         const target = String(body.url || '').trim().slice(0, 500);
         const interval = Math.min(3600, Math.max(10, Number(body.interval) || 30));
         if (!name || /[\/]/.test(name)) return sendJson(res, 400, { error: '이름을 넣으세요 (/ 는 쓸 수 없습니다)' });
-        if (!/^https?:\/\//i.test(target)) return sendJson(res, 400, { error: 'http:// 또는 https:// 로 시작하는 주소를 넣으세요' });
+        const tcp = /^tcp:\/\/(\[[0-9a-f:.]+\]|[^/:\s]+):(\d{1,5})$/i.exec(target); // 포트가 열려 있는지만 본다 (웹이 아닌 것: DB · 메일 · 자체 프로토콜)
+        if (/^tcp:/i.test(target) && !(tcp && tcp[2] > 0 && tcp[2] < 65536)) return sendJson(res, 400, { error: '포트 확인은 주소:포트 로 적어 주세요 (예: 192.168.0.10:5432)' });
+        if (!tcp && !/^https?:\/\//i.test(target)) return sendJson(res, 400, { error: 'http:// 또는 https:// 로 시작하는 주소를 넣으세요' });
         const slow = Math.min(60000, Math.max(0, Math.round(Number(body.slow)) || 0)); // 이 시간(ms) 넘게 걸리면 느림으로 알린다 (0 = 보지 않음)
         const expect = String(body.expect == null ? '' : body.expect).replace(/[\r\n]/g, ' ').trim().slice(0, 200); // 응답에 이 글자가 있어야 정상
         const old = S.urls.find((u) => u.name === name);
@@ -214,7 +226,7 @@ module.exports = function createAdminRoutes(S) {
       }
       if (url.pathname === '/api/web-funnel') {
         const app = String(body.app || '').slice(0, 40);
-        if (!rum.has(app)) return sendJson(res, 404, { error: '없는 사이트입니다' });
+        if (!rum.has(app) && !S.targets.has(`web:${app}`)) return sendJson(res, 404, { error: '없는 사이트입니다' });
         const steps = cleanSteps(body.steps);
         const fname = String(body.name || '기본').replace(/[\u0000-\u001f]/g, '').trim().slice(0, 30) || '기본';
         const list = funnelsOf(app).filter((f) => f.name !== fname);

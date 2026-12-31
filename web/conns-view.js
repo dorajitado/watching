@@ -13,7 +13,7 @@
     if (!rows.length) return `<div class="empty">${dir === 'out' ? '지금 이 서버가 걸어 둔 연결이 없습니다.' : '지금 이 서버로 들어와 있는 연결이 없습니다.'}</div>`;
     const max = Math.max(...rows.map((r) => r.n));
     return `<div style="overflow-x:auto"><table><thead><tr><th>${dir === 'out' ? '부르는 곳' : '부르는 쪽'}</th><th class="fit">${dir === 'out' ? '상대의 포트' : '받는 포트'}</th><th style="width:38%">연결 수</th></tr></thead><tbody>` +
-      rows.slice(0, 60).map((r) => `<tr><td>${peer(r)}</td><td class="fit">${port(r)}</td><td><div style="display:flex;align-items:center;gap:8px"><div class="stack" style="flex:1;display:flex;height:8px;border-radius:4px;overflow:hidden;background:var(--surface-2)"><i style="width:${Math.max(2, (r.n / max) * 100).toFixed(1)}%;background:${C.blue}"></i></div><b style="min-width:28px;text-align:right">${r.n}</b></div></td></tr>`).join('') +
+      rows.slice(0, 60).map((r) => `<tr><td>${peer(r)}</td><td class="fit">${port(r)}</td><td><div style="display:flex;align-items:center;gap:8px"><div class="stack" style="flex:1;display:flex;height:8px;border-radius:4px;overflow:hidden;background:var(--surface-2)"><i style="width:${Math.max(2, (r.n / max) * 100).toFixed(1)}%;background:var(--blue)"></i></div><b style="min-width:28px;text-align:right">${r.n}</b></div></td></tr>`).join('') +
       `</tbody></table></div>${rows.length > 60 ? `<div class="note" style="margin-top:6px">연결이 많은 순으로 60곳만 보여 줍니다 (전체 ${rows.length}곳).</div>` : ''}`;
   }
 

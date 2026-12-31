@@ -76,9 +76,9 @@
   function setFrame(html) { const fr = box().querySelector('.ctFrame'); if (fr) fr.srcdoc = st.frame = html; }
 
   async function load(again) {
-    const name = cur.name;
+    const name = cur.name, same = still(() => cur.page);
     const r = await fetch(`/api/app/${encodeURIComponent(name)}/control?${rangeQuery()}`).catch(() => null);
-    if (!here() || cur.name !== name) return;
+    if (!here() || !same()) return;
     if (!r || !r.ok) { if (!st.d) box().innerHTML = `<div class="empty">${r && r.status === 404 ? '수집 서버를 새 버전으로 다시 켜면 쓸 수 있습니다.' : '설정을 불러오지 못했습니다. 잠시 뒤 다시 시도합니다.'}</div>`; return; }
     const q = new URLSearchParams(rangeQuery()), d = await r.json();
     d.from = Number(q.get('from')); d.to = Number(q.get('to'));

@@ -22,6 +22,19 @@ public class HttpDemo {
     x.close();
   }
 
+  // 옛날부터 쓰는 HttpURLConnection
+  static String url(String how) throws Exception {
+    String path = how.equals("404") ? "/nowhere?token=secret-q" : how.equals("503") ? "/fail?token=secret-q" : how.equals("get") ? "/slow/12345" : "/echo";
+    java.net.HttpURLConnection c = (java.net.HttpURLConnection) new java.net.URL("http://127.0.0.1:" + port + path).openConnection();
+    if (how.equals("post")) {
+      c.setRequestMethod("POST");
+      c.setRequestProperty("X-App", "a2");
+      c.setDoOutput(true);
+      try (java.io.OutputStream o = c.getOutputStream()) { o.write("보냄".getBytes("UTF-8")); }
+    } else if (how.equals("connect")) c.connect();
+    try (java.io.InputStream in = c.getInputStream()) { return new String(in.readAllBytes(), "UTF-8"); } catch (java.io.IOException e) { return e.getClass().getSimpleName() + " " + c.getResponseCode(); }
+  }
+
   public static void main(String[] a) throws Exception {
     port = Integer.parseInt(a[0]);
     HttpServer s = HttpServer.create(new InetSocketAddress("127.0.0.1", port), 0);
@@ -29,6 +42,11 @@ public class HttpDemo {
     // 불리는 쪽: 0.3초 걸리는 것과 실패하는 것
     s.createContext("/slow", x -> { try { Thread.sleep(300); reply(x, 200, "ok"); } catch (Exception e) { } });
     s.createContext("/fail", x -> { try { reply(x, 503, "no"); } catch (Exception e) { } });
+    // 받은 것을 그대로 돌려준다: 방식 · 본문 · 애플리케이션이 넣은 머리글 · 추적 번호가 왔는지
+    s.createContext("/echo", x -> { try {
+      String body = new String(x.getRequestBody().readAllBytes(), "UTF-8");
+      reply(x, 200, x.getRequestMethod() + "|" + body + "|" + x.getRequestHeaders().getFirst("X-App") + "|" + x.getRequestHeaders().get("Traceparent"));
+    } catch (Exception e) { } });
     // 부르는 쪽
     s.createContext("/t/", x -> {
       String p = x.getRequestURI().getPath();
@@ -43,6 +61,10 @@ public class HttpDemo {
           var f2 = client.sendAsync(to("/slow/2"), HttpResponse.BodyHandlers.ofString());
           out = f1.join().statusCode() + "," + f2.join().statusCode();
         }
+        else if (p.equals("/t/jdk-post")) out = client.send(HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + port + "/echo")).header("X-App", "a1").timeout(java.time.Duration.ofSeconds(5)).POST(HttpRequest.BodyPublishers.ofString("본문")).build(), HttpResponse.BodyHandlers.ofString()).body();
+        else if (p.equals("/t/jdk-delete")) out = client.sendAsync(HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + port + "/echo")).DELETE().build(), HttpResponse.BodyHandlers.ofString()).join().body();
+        else if (p.equals("/t/jdk-own")) out = client.send(HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + port + "/echo")).header("traceparent", "own-value").build(), HttpResponse.BodyHandlers.ofString()).body();
+        else if (p.startsWith("/t/url-")) out = url(p.substring(7));
         else if (p.equals("/t/okhttp")) out = "" + new okhttp3.internal.connection.RealCall(new okhttp3.Request("GET", new okhttp3.HttpUrl("http", "127.0.0.1", port, "/slow/12345"))).execute().code();
         else out = "?";
         reply(x, 200, out);

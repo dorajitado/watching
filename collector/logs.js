@@ -136,8 +136,8 @@ module.exports = function createLogs({ storage, setAlert, txFind }) {
       args.push(`%${likeEsc((neg ? w.slice(1) : w).replace(/^"|"$/g, ''))}%`);
     }
     const W = where.join(' AND ');
-    const limit = Math.min(500, Math.max(1, Number(p.limit) || 200));
-    const before = Number(p.before) || 0;
+    const limit = Math.min(500, Math.max(1, Math.round(Number(p.limit)) || 200));
+    const before = Math.max(0, Math.round(Number(p.before)) || 0);
     const rows = db.prepare(`SELECT id, t, src, lv, tx, msg, kind, name FROM logs WHERE ${W}${before ? ' AND id < ?' : ''} ORDER BY id DESC LIMIT ?`).all(...args, ...(before ? [before] : []), limit);
     if (p.tx) return { rows: rows.reverse(), total: rows.length };
     const from = args[2];
@@ -150,7 +150,7 @@ module.exports = function createLogs({ storage, setAlert, txFind }) {
   }
 
   setInterval(() => {
-    db.prepare('DELETE FROM logs WHERE t < ?').run(Date.now() - KEEP_MS);
+    storage.purgeOld('logs', ['kind', 'name'], 't', Date.now() - KEEP_MS);
     const max = db.prepare('SELECT MAX(id) AS m FROM logs').get().m || 0;
     if (max > MAX_ROWS) db.prepare('DELETE FROM logs WHERE id <= ?').run(max - MAX_ROWS);
   }, 600000).unref();

@@ -8,12 +8,16 @@
 //     OTEL_SERVICE_NAME=<대시보드에 나올 이름>
 const KIND_SERVER = 2, KIND_CLIENT = 3, KIND_PRODUCER = 4, KIND_CONSUMER = 5;
 
-module.exports = function createOtel({ ingest }) {
+module.exports = function createOtel({ ingest, scope = { get: () => null, run: (_, f) => f() }, waitMs = 120000 }) {
+  // 안쪽 구간(SQL · 외부 호출 등)은 바깥 구간보다 먼저 끝나므로, 묶음이 나뉘면 부모보다 먼저 도착한다. 그것을 따로 "요청"으로 세지 않고 부모가 올 때까지 들고 있는다.
+  const pend = new Map(); // 서비스|추적번호 -> { at, service, spans, who }
+  let pendN = 0;
+  const PEND_MAX = 50000;
   // 다른 서비스가 부른 요청을 호출한 쪽 단계에 잇기 위한 표: 호출 구간(span) 번호 → "요청번호+단계번호"
   const links = new Map();
   // 구간 번호 → 그 구간이 속한 요청 번호 (로그를 요청과 잇는 데 쓴다)
   const spanTx = new Map();
-  const own = (spanId, txId) => { spanTx.set(spanId, txId); if (spanTx.size > 50000) spanTx.delete(spanTx.keys().next().value); };
+  const own = (spanId, tx, svc) => { spanTx.set(spanId, { tx, svc }); if (spanTx.size > 50000) spanTx.delete(spanTx.keys().next().value); };
   const remember = (spanId, ref) => { links.set(spanId, ref); if (links.size > 20000) links.delete(links.keys().next().value); };
 
   const val = (v) => (v == null ? undefined : v.stringValue ?? v.intValue ?? v.doubleValue ?? v.boolValue ?? (v.arrayValue ? JSON.stringify(v.arrayValue.values || []) : undefined));
@@ -42,8 +46,8 @@ module.exports = function createOtel({ ingest }) {
     return { t: 'method', name: String(sp.name).slice(0, 200), off, el, err };
   }
 
-  // 받은 묶음 → 서비스별 요청 목록
-  function convert(body) {
+  // 받은 묶음 → 서비스별 요청 목록. force: 부모를 더 기다리지 않는다
+  function convert(body, force) {
     const out = new Map(); // 서비스 이름 → tx[]
     let spans = 0;
     for (const rs of body.resourceSpans || []) {
@@ -52,11 +56,26 @@ module.exports = function createOtel({ ingest }) {
       const all = [];
       for (const ss of rs.scopeSpans || rs.instrumentationLibrarySpans || []) for (const sp of ss.spans || []) all.push({ ...sp, spanId: hex(sp.spanId), parentSpanId: sp.parentSpanId ? hex(sp.parentSpanId) : '', traceId: hex(sp.traceId) });
       spans += all.length;
+      const at = new Map();
+      for (const id of new Set(all.map((s) => s.traceId))) { const k = service + '|' + id, p = pend.get(k); if (p) { all.push(...p.spans); at.set(id, p.at); pend.delete(k); pendN -= p.spans.length; } }
       const byId = new Map(all.map((s) => [s.spanId, s]));
       const kids = new Map();
       for (const s of all) if (s.parentSpanId && byId.has(s.parentSpanId)) kids.set(s.parentSpanId, [...(kids.get(s.parentSpanId) || []), s]);
       // 요청의 시작점: 밖에서 들어온 구간(SERVER · CONSUMER)이거나, 이 묶음 안에 부모가 없는 구간
-      const roots = all.filter((s) => s.kind === KIND_SERVER || s.kind === KIND_CONSUMER || !s.parentSpanId || !byId.has(s.parentSpanId));
+      const entry = (s) => s.kind === KIND_SERVER || s.kind === KIND_CONSUMER || !s.parentSpanId;
+      const held = new Set();
+      const under = (s, f) => { const go = [s]; while (go.length) { const x = go.pop(); if (held.has(x)) continue; held.add(x); f(x); for (const c of kids.get(x.spanId) || []) if (!entry(c)) go.push(c); } };
+      if (!force) for (const s of all) {
+        if (entry(s) || byId.has(s.parentSpanId)) continue;
+        const parent = spanTx.get(s.parentSpanId);
+        if (parent && parent.svc === service) { under(s, (x) => own(x.spanId, parent.tx, service)); continue; } // 이미 기록한 요청이 끝난 뒤에 이어서 한 일: 새 요청이 아니다
+        if (parent || pendN >= PEND_MAX) continue; // 다른 서비스가 부른 것이면 여기가 이 서비스의 시작점이다
+        const k = service + '|' + s.traceId;
+        let p = pend.get(k);
+        if (!p) pend.set(k, (p = { at: at.get(s.traceId) || Date.now(), service, spans: [], who: scope.get() }));
+        under(s, (x) => { p.spans.push(x); pendN++; });
+      }
+      const roots = all.filter((s) => !held.has(s) && (entry(s) || !byId.has(s.parentSpanId)));
       for (const r of roots) {
         const a = attrs(r.attributes);
         // 시각이 비었거나 잘못된 구간은 걸린 시간 0 으로 받는다 (평균이 터무니없이 커지지 않게)
@@ -82,12 +101,12 @@ module.exports = function createOtel({ ingest }) {
             if (c.kind === KIND_SERVER || c.kind === KIND_CONSUMER) continue;
             const st = stepOf(c, attrs(c.attributes), start);
             if (st.t === 'sql') { tx.sqlTime += st.el; tx.sqlCount++; } else if (st.t === 'api') { tx.apiTime += st.el; remember(c.spanId, tx.id + tx.steps.length.toString(16).padStart(4, '0')); }
-            own(c.spanId, tx.id);
+            own(c.spanId, tx.id, service);
             if (tx.steps.length < 300) tx.steps.push(st);
             walk(c.spanId);
           }
         };
-        own(r.spanId, tx.id);
+        own(r.spanId, tx.id, service);
         walk(r.spanId);
         if (!out.has(service)) out.set(service, []);
         out.get(service).push(tx);
@@ -96,13 +115,21 @@ module.exports = function createOtel({ ingest }) {
     return { out, spans };
   }
 
-  return {
-    txOf: (spanId) => spanTx.get(spanId) || null,
-    traces(body) {
-      const { out, spans } = convert(body || {});
-      let tx = 0;
-      for (const [service, list] of out) { tx += list.length; ingest({ type: 'app', agent: service, tx: list, active: [], otel: true }); }
-      return { spans, tx, services: [...out.keys()] };
-    },
-  };
+  function traces(body, force) {
+    const { out, spans } = convert(body || {}, force);
+    let tx = 0;
+    for (const [service, list] of out) { tx += list.length; ingest({ type: 'app', agent: service, tx: list, active: [], otel: true }); }
+    return { spans, tx, services: [...out.keys()] };
+  }
+  // 끝내 부모가 오지 않은 것(부모가 유실됐거나 아주 오래 걸리는 일)은 그것만으로 요청 하나를 만든다
+  function late(now = Date.now()) {
+    for (const [k, p] of [...pend]) {
+      if (now - p.at < waitMs) continue;
+      pend.delete(k); pendN -= p.spans.length;
+      try { scope.run(p.who, () => traces({ resourceSpans: [{ resource: { attributes: [{ key: 'service.name', value: { stringValue: p.service } }] }, scopeSpans: [{ spans: p.spans }] }] }, true)); } catch (e) { console.error('OpenTelemetry 기록을 처리하지 못했습니다: ' + e.message); }
+    }
+  }
+  setInterval(late, Math.min(5000, waitMs)).unref();
+
+  return { txOf: (spanId) => (spanTx.get(spanId) || {}).tx || null, traces, late };
 };

@@ -11,10 +11,11 @@
   async function load() {
     const el = $('rtOtel'), name = cur.name;
     if (!el || !showing('app-runtime')) return;
+    const same = still(() => cur.page);
     const to = FIXED ? FIXED.to : Date.now(), from = FIXED ? FIXED.from : to - (RANGE || 1800000);
     const res = await fetch(`/api/app/${encodeURIComponent(name)}/otel-metrics?from=${from}&to=${to}`).catch(() => null);
-    if (!res || !res.ok || name !== cur.name) return;
-    const d = await res.json();
+    const d = res && res.ok ? await res.json() : null;
+    if (!d || !same()) return;
     el.hidden = !d.metrics.length; // 표준 에이전트를 쓰지 않는 애플리케이션에는 아예 보이지 않는다
     if (!d.metrics.length) return;
     const list = d.metrics.filter((m) => !q || m.metric.toLowerCase().includes(q.toLowerCase()));

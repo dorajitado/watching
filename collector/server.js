@@ -38,6 +38,8 @@ const storage = require('./storage'); // 디스크 저장 (메모리에는 최�
 const S = { ...cfg, storage, PASS: Symbol('이 모듈이 맡는 주소가 아님') };
 const auth = (S.auth = require('./auth')(storage, { secure: !!tlsFiles, port: PORT }));
 require('./core')(S);
+require('./meta')(S);
+S.verOf = (v) => S.sha256(JSON.stringify(v)).slice(0, 12); // 여럿이 함께 고치는 설정의 판 번호
 require('./alerts')(S);
 const { targets, apps, touch, broadcast, setAlert, held, pushEvent, checkCustom, ruleOf, foreign, txById, traceRoot, firing, alertState, heldSince, servers, games } = S;
 
@@ -55,7 +57,7 @@ for (const ev of ['uncaughtException', 'unhandledRejection']) {
 
 // ---------- 이상 탐지 · OpenTelemetry ----------
 S.anomaly = require('./anomaly')({ storage, setAlert, targets });
-S.otel = require('./otel')({ ingest: (m) => S.ingest(m) });
+S.otel = require('./otel')({ ingest: (m) => S.ingest(m), scope: { get: () => [S.ingestProject, S.ingestKeyed], run: (v, f) => { [S.ingestProject, S.ingestKeyed] = v; try { f(); } finally { S.ingestProject = null; S.ingestKeyed = false; } } } });
 
 // ---------- 보고서 · 사용자 지정 대시보드 ----------
 const report = (S.report = require('./report')({ storage, targets }));
@@ -80,7 +82,7 @@ S.otelMore = require('./otel-more')({ storage, logs, touch, skip: (name) => badN
 const dbmon = (S.dbmon = require('./dbmon')({ storage, touch, broadcast, setAlert, held, pushEvent, checkCustom }));
 for (const n of dbmon.names()) if (!targets.has(`db:${n}`)) targets.set(`db:${n}`, { kind: 'db', name: n, first: Date.now(), last: 0 });
 S.profiles = require('./profiles')({ storage });
-const netmon = (S.netmon = require('./netmon')({ storage, touch, broadcast, setAlert }));
+const netmon = (S.netmon = require('./netmon')({ storage, touch, broadcast, setAlert, checkCustom }));
 for (const n of netmon.names()) if (!targets.has(`net:${n}`)) targets.set(`net:${n}`, { kind: 'net', name: n, first: Date.now(), last: 0 });
 
 // ---------- 브라우저 ----------
@@ -93,7 +95,20 @@ S.funnelsOf = (app) => { const v = S.webFunnels[app]; if (!Array.isArray(v) || !
 // 접속 지역: 방문자 IP 를 나라로 바꾼다 (IP 는 저장하지 않는다)
 const geo = (S.geo = require('./geo')({ dataDir: DATA_DIR }));
 const clientIp = (req) => { const f = TRUST_PROXY ? String(req.headers['x-forwarded-for'] || '').split(',')[0].trim() : ''; return f || req.socket.remoteAddress || ''; };
-const rum = (S.rum = require('./rum')({ whereIs: (req) => geo.lookup(clientIp(req)), storage, key: project.browserKey, touch, broadcast, setAlert, ruleOf, held, sm: sourcemaps, originList: () => S.webOrigins, usage: (k, n, b) => ops.usage(k, n, b) }));
+// 접속 제한은 프록시가 적어 준 맨 오른쪽 주소로 센다 (왼쪽은 방문자가 지어낼 수 있다)
+const hopIp = (req) => (TRUST_PROXY ? String(req.headers['x-forwarded-for'] || '').split(',').pop().trim() : '') || req.socket.remoteAddress || '';
+// 브라우저의 서버 호출과 서버 쪽 요청 잇기: 에이전트가 응답의 Server-Timing 에 적은 요청 번호를 브라우저가 알려 온다.
+// 이은 요청은 상세(구간)를 남긴다. 요청 기록보다 브라우저의 소식이 먼저 오면 기록이 올 때까지 기억해 둔다.
+const wanted = (S.wanted = new Map());
+const claim = (id) => {
+  const x = txById.get(id);
+  if (x) { if (x.rum) return false; x.rum = id; storage.txKeep(x); storage.link(id, id, x.agent, x.end); return true; }
+  if (wanted.has(id) || storage.linkOf(id)) return false;
+  wanted.set(id, Date.now());
+  if (wanted.size > 5000) wanted.delete(wanted.keys().next().value);
+  return true;
+};
+const rum = (S.rum = require('./rum')({ checkCustom, claim, ipOf: hopIp, whereIs: (req) => geo.lookup(clientIp(req)), storage, key: project.browserKey, touch, broadcast, setAlert, ruleOf, held, sm: sourcemaps, originList: () => S.webOrigins, usage: (k, n, b) => ops.usage(k, n, b) }));
 // 방문자가 없는 동안 다시 떠도 목록에서 사라지지 않게, 기록이 남아 있는 사이트는 대상으로 올려 둔다
 for (const a of storage.rumApps()) if (!targets.has(`web:${a.name}`)) targets.set(`web:${a.name}`, { kind: 'web', name: a.name, first: a.first, last: a.last });
 S.retag();
@@ -105,13 +120,15 @@ require('./urlmon')(S);
 require('./upkeep')(S);
 S.checkup = require('./checkup')(S);
 require('./mwmon')(S);
+require('./jobmon')(S);
 require('./control')(S);
 
 // 대상 지우기: 목록에서 빼고 그 대상의 기록을 모두 지운다. 에이전트가 아직 데이터를 보내고 있으면 다음 데이터가 올 때 새 대상으로 다시 생긴다.
-const DROP_KINDS = ['server', 'app', 'web', 'db', 'net', 'game', 'url', 'mw'];
+const DROP_KINDS = ['server', 'app', 'web', 'db', 'net', 'game', 'url', 'mw', 'job'];
 S.removeTarget = function removeTarget(kind, name) {
   const key = `${kind}:${name}`;
   if (!DROP_KINDS.includes(kind) || !targets.has(key)) return null;
+  S.meta.drop(kind, name);
   if (kind === 'url') { removeUrl(name); return { rows: storage.dropData(kind, name) }; }
   const rows = storage.dropData(kind, name);
   storage.dropTarget(kind, name);
@@ -120,10 +137,11 @@ S.removeTarget = function removeTarget(kind, name) {
   if (kind === 'app') { apps.delete(name); for (const [id, x] of txById) if (x && x.agent === name) txById.delete(id); rtInfo.delete(name); diagQueue.delete(name); autoDiagAt.delete(name); }
   if (kind === 'app') { S.control.drop(name); S.stats.drop(name); }
   if (kind === 'game') games.delete(name);
-  if (kind === 'web') { rum.drop(name); if (S.webFunnels && S.webFunnels[name]) { delete S.webFunnels[name]; storage.setSetting('webFunnels', S.webFunnels); } }
+  if (kind === 'web') { rum.drop(name); sourcemaps.drop(name); if (S.webFunnels && S.webFunnels[name]) { delete S.webFunnels[name]; storage.setSetting('webFunnels', S.webFunnels); } }
   if (kind === 'db') dbmon.drop(name);
   if (kind === 'net') netmon.drop(name);
   if (kind === 'mw') S.removeMw(name);
+  if (kind === 'job') S.jobmon.drop(name);
   for (const [k, f] of firing) if (f && f.target && f.target.kind === kind && f.target.name === name) { firing.delete(k); alertState.delete(k); }
   for (const k of [...heldSince.keys()]) if (String(k).includes(key)) heldSince.delete(k);
   if (S.projTags && S.projTags[key]) { delete S.projTags[key]; storage.setSetting('targetProjects', S.projTags); }

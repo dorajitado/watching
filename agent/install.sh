@@ -68,10 +68,25 @@ case "$ROLE" in
   *) echo "--role 은 server · db · snmp 중 하나입니다." >&2; exit 1 ;;
 esac
 [ -n "$DIR" ] || DIR="/opt/$SVC"
+DIR="${DIR%/}"
+case "$DIR" in
+  *[\"\\%\$\`]*) echo "설치 폴더 이름에 쓸 수 없는 글자가 있습니다: $DIR" >&2; exit 1 ;;
+  /?*) ;;
+  *) echo "--dir 에는 / 로 시작하는 폴더를 적어 주세요 (예: /opt/watching-agent)." >&2; exit 1 ;;
+esac
 UNIT="/etc/systemd/system/$SVC.service"
 
 # systemd 가 실제로 돌고 있는 서버인지 (컨테이너에는 보통 없다)
 has_systemd() { command -v systemctl >/dev/null 2>&1 && [ -d /run/systemd/system ]; }
+
+# 백그라운드로 띄운 에이전트를 끈다. 번호표는 재부팅하면 남의 번호가 될 수 있으므로, 그 번호가 정말 이 에이전트인지 보고 끈다.
+stop_bg() {
+  [ -f "$DIR/agent.pid" ] || return 0
+  P="$(cat "$DIR/agent.pid" 2>/dev/null)"
+  case "$P" in ''|*[!0-9]*) return 0 ;; esac
+  if tr '\0' ' ' < "/proc/$P/cmdline" 2>/dev/null | grep -qF "$DIR/$AGENT"; then kill "$P" 2>/dev/null || true; fi
+  rm -f "$DIR/agent.pid"
+}
 
 if [ -n "$UNINSTALL" ]; then
   if has_systemd && [ -f "$UNIT" ]; then
@@ -79,15 +94,17 @@ if [ -n "$UNINSTALL" ]; then
     rm -f "$UNIT"
     systemctl daemon-reload
   fi
-  [ -f "$DIR/agent.pid" ] && kill "$(cat "$DIR/agent.pid")" 2>/dev/null || true
-  rm -rf "$DIR"
+  stop_bg
+  # 이 스크립트가 만든 것만 지운다: --dir 로 다른 것이 든 폴더를 정했어도 그 안의 다른 파일은 남는다
+  for F in node node_modules package.json package-lock.json node.tar.gz ca.pem agent.log agent.pid watching.conf watching.conf.bad "$AGENT" "$AGENT.bak" "$AGENT.new" "$AGENT.new.js"; do rm -rf "${DIR:?}/$F"; done
+  if [ -d "$DIR" ] && ! rmdir "$DIR" 2>/dev/null; then echo "$DIR 에 이 프로그램이 만들지 않은 파일이 있어 폴더는 남겨 두었습니다."; fi
   echo "Watching $WHAT 을(를) 삭제했습니다."
   exit 0
 fi
 
 # DB 드라이버: 적은 주소에 맞는 것만 받는다
 case "$LIST" in *=postgres*) PKGS="$PKGS pg@8" ;; esac
-case "$LIST" in *=mysql:*) PKGS="$PKGS mysql2@3" ;; esac
+case "$LIST" in *=mysql:*|*=mariadb:*) PKGS="$PKGS mysql2@3" ;; esac
 if [ "$ROLE" != server ] && [ -z "$LIST$REMOVE" ] && [ ! -f "$DIR/watching.conf" ]; then
   echo "무엇을 지켜볼지 적어 주세요. 예: --db '이름=postgres://계정:비밀번호@주소:5432/DB이름'  또는  --snmp '이름=주소@커뮤니티'" >&2
   exit 1
@@ -202,7 +219,7 @@ NAME="$(W_URL="$URL$PEERS" W_KEY="$KEY" W_NAME="$NAME" W_NAME_SET="$NAME_SET" W_
 
 if [ "$ROLE" != server ] && [ -z "$NAME" ]; then
   if has_systemd && [ -f "$UNIT" ]; then systemctl disable --now "$SVC" >/dev/null 2>&1 || true; fi
-  [ -f "$DIR/agent.pid" ] && kill "$(cat "$DIR/agent.pid")" 2>/dev/null || true
+  stop_bg
   echo "지켜볼 대상이 남지 않아 $WHAT 을(를) 멈췄습니다. 완전히 지우려면 --role $ROLE --uninstall 을 쓰세요."
   exit 0
 fi
@@ -221,7 +238,7 @@ After=network-online.target
 Wants=network-online.target
 
 [Service]
-ExecStart=$NODE $DIR/$AGENT
+ExecStart="$NODE" "$DIR/$AGENT"
 WorkingDirectory=$DIR
 Restart=always
 RestartSec=5
@@ -239,7 +256,7 @@ EOF
     journalctl -u "$SVC" --since "-4s" -o cat --no-pager 2>/dev/null | grep '\[watching\]' | tail -n 5 || true
   fi
 else
-  [ -f "$DIR/agent.pid" ] && kill "$(cat "$DIR/agent.pid")" 2>/dev/null || true
+  stop_bg
   cd "$DIR"
   nohup "$NODE" "$DIR/$AGENT" >> "$DIR/agent.log" 2>&1 &
   echo $! > "$DIR/agent.pid"

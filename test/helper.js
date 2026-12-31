@@ -155,6 +155,23 @@ function fakeCollector() {
   });
 }
 
+// 요청을 받아 적어 두는 작은 서버. reply(req, 몇 번째) 가 { status, body, wait } 를 정한다.
+function receiver(reply = () => ({})) {
+  return new Promise((ok) => {
+    const hits = [];
+    const s = http.createServer((req, res) => {
+      let b = '';
+      req.on('data', (d) => (b += d));
+      req.on('end', () => {
+        hits.push({ method: req.method, url: req.url, body: b });
+        const r = reply(req, hits.filter((h) => h.url === req.url).length) || {};
+        setTimeout(() => { res.writeHead(r.status || 200, { 'content-type': 'text/html; charset=utf-8' }); res.end(r.body || 'ok'); }, r.wait || 0);
+      });
+    });
+    s.listen(0, '127.0.0.1', () => ok({ url: `http://127.0.0.1:${s.address().port}`, hits, at: (p) => hits.filter((h) => h.url === p), close: () => new Promise((r) => { s.closeAllConnections(); s.close(r); }) }));
+  });
+}
+
 // 프로그램 하나를 실행하고 끝날 때까지 기다린다
 function run(args, { env, cwd, ms = 20000 } = {}) {
   let child; // 돌려주는 약속에 kill() 을 붙여, 볼일이 끝나면 시간을 다 채우지 않고 끝낼 수 있게 한다
@@ -177,4 +194,4 @@ function pyLib(pkg) {
   return [path.join(v, 'Lib', 'site-packages'), ...inLib, v].find((d) => fs.existsSync(path.join(d, pkg)));
 }
 
-module.exports = { pyLib, ROOT, start, sleep, until, sample, tx, fakeCollector, run, freePort };
+module.exports = { receiver, pyLib, ROOT, start, sleep, until, sample, tx, fakeCollector, run, freePort };

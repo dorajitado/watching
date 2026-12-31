@@ -12,7 +12,10 @@
 //                      data-* 는 이름만 남기고(열림/닫힘 같은 화면 상태 낱말은 그대로), 링크 주소는 # 로, 그림 주소는 ? 뒤를 뗀다.
 //                      data-replay="mask" 일 때는 화면 전체가 이렇게 된다.
 //   data-noreplay      이 안은 아예 녹화하지 않는다 (같은 크기의 빈 상자로 보인다)
-//   data-replay-show   이 안의 입력 칸은 값을 그대로 보낸다 (검색어처럼 숨길 필요가 없는 칸). 비밀번호 칸은 그래도 보내지 않는다.
+//   data-replay-show   이 안의 입력 칸은 값을 그대로 보낸다 (검색어처럼 숨길 필요가 없는 칸).
+//                      비밀번호 칸은 그래도 보내지 않는다 ("비밀번호 보기"를 눌러 글자가 보이는 동안에도). 카드 번호 · 인증 번호 칸도 마찬가지다.
+//
+// 글을 써넣는 자리(contenteditable: 게시글 편집기 · 채팅 입력창)도 입력 칸으로 보고 글자를 ● 로 바꾼다.
 //
 // 녹화하는 것: 화면의 구조와 바뀐 부분, 마우스 움직임 · 누른 위치 · 스크롤 · 창 크기.
 // 녹화하지 않는 것: 입력한 값, 비밀번호, 숨은 입력 칸, 스크립트, 쿠키, 끼워 넣은 다른 화면(iframe) · 영상 · 캔버스의 내용.
@@ -34,10 +37,21 @@
   // ---------- 가리기 ----------
   var near = function (node, sel) { var el = node && (node.nodeType === 1 ? node : node.parentElement); return el && el.closest ? el.closest(sel) : null; };
   var blocked = function (node) { return !!near(node, '[data-noreplay]'); };
-  var hideText = function (node) { return cfg.mask || !!near(node, '[data-private], .w-private'); };
+  // 글을 써넣는 자리(편집기 · 채팅 입력창)인가: 입력 칸과 똑같이 가린다
+  var editable = function (node) { var el = near(node, '[contenteditable]'); return !!el && String(el.getAttribute('contenteditable')).toLowerCase() !== 'false' && !near(node, '[data-replay-show]'); };
+  var hideText = function (node) { return cfg.mask || !!near(node, '[data-private], .w-private') || editable(node); };
   var dots = function (s) { return String(s).replace(/[^\s]/g, '\u25cf'); };
+  // 한 번이라도 비밀번호 칸이었던 칸. "비밀번호 보기"를 누르면 type 이 text 로 바뀌므로, 지금의 type 만 보면 비밀번호가 새 나간다.
+  var secrets = new WeakSet();
+  var SECRET_AC = /password|one-time-code|\bcc-/i, SECRET_NAME = /pass-?_?(word|wd|code)|passwd|pwd|\bpin\b|cvc|cvv|card-?_?(no|num)|otp|jumin|\bssn\b|비밀번호|주민|카드\s?번호|인증\s?번호/i;
+  var isSecret = function (el) {
+    if (secrets.has(el)) return true;
+    var say = [el.name, el.id, el.getAttribute('aria-label'), el.getAttribute('placeholder')].join(' ');
+    if (/^password$/i.test(el.type || '') || SECRET_AC.test(el.getAttribute('autocomplete') || '') || SECRET_NAME.test(say)) { secrets.add(el); return true; }
+    return false;
+  };
   // 입력 칸의 값을 그대로 보내도 되는가: 사이트가 data-replay-show 로 표시한 칸만, 비밀번호 · 숨은 칸은 절대 아님
-  var showValue = function (el) { return !cfg.mask && !!near(el, '[data-replay-show]') && !/^(password|hidden)$/i.test(el.type || '') && !near(el, '[data-private], .w-private'); };
+  var showValue = function (el) { return !isSecret(el) && !cfg.mask && !!near(el, '[data-replay-show]') && !/^hidden$/i.test(el.type || '') && !near(el, '[data-private], .w-private'); };
 
   var abs = function (u) { try { var x = new URL(u, document.baseURI); return /^(https?:|data:image\/)/.test(x.href) ? x.href : ''; } catch (e) { return ''; } };
   var URL_ATTR = { href: 1, src: 1, poster: 1, action: 1, 'xlink:href': 1, background: 1 };
@@ -261,6 +275,7 @@
         if (m.addedNodes.length && ids.has(target) && !seenParent.has(target)) { seenParent.set(target, 1); addedParents.push(target); }
       } else if (m.type === 'attributes') {
         var tid = ids.get(target), an = m.attributeName, low = String(an).toLowerCase();
+        if (low === 'type' && target.nodeName === 'INPUT' && target.type === 'password') secrets.add(target); // 나중에 비밀번호 칸이 된 것
         if (!tid || blocked(target) || low.indexOf('on') === 0 || low === 'srcdoc' || low === 'srcset') continue;
         if (low === 'data-noreplay') continue;
         var v = target.getAttribute(an);

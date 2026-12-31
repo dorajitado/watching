@@ -121,8 +121,14 @@ module.exports = function createDbmon({ storage, touch, broadcast, setAlert, hel
     }
     if (!s.down) keepSnap(name, s);
     broadcast('db', sum);
-    // 알림: 접속 불가, 접속 수가 한도에 가까움, 락 대기가 이어짐
     const tg = { kind: 'db', name };
+    // 직접 만든 조건 (접속이 안 되는 동안에는 값을 알 수 없으므로 앞의 판정을 그대로 둔다)
+    if (!s.down) {
+      const runs = s.sessions.filter((x) => x.state === 'active' || x.state === 'lock').map((x) => x.runMs);
+      checkCustom('db', name, { conn: m.conn ?? null, connPct: m.maxConn ? (m.conn / m.maxConn) * 100 : null, active: sum.active, waiting: sum.waiting, idleTx: sum.idleTx, longest: runs.length ? Math.max(...runs) / 1000 : 0,
+        tps: m.tps ?? null, qps: m.qps ?? null, hit: m.hit ?? null, lagSec: s.repl && s.repl.role === 'replica' ? s.repl.lagSec ?? null : null, sizeGb: m.size != null ? m.size / 1073741824 : null });
+    }
+    // 알림: 접속 불가, 접속 수가 한도에 가까움, 락 대기가 이어짐
     setAlert(`db:${name}:down`, !!s.down, 'critical', 'DB 접속 불가', s.down || '', tg);
     if (!s.down) {
       const pct = m.maxConn ? (m.conn / m.maxConn) * 100 : 0;
@@ -212,9 +218,7 @@ module.exports = function createDbmon({ storage, touch, broadcast, setAlert, hel
   let purged = 0;
   setInterval(() => {
     const cutAt = Date.now() - KEEP_MS;
-    db.prepare('DELETE FROM db_samples WHERE t < ?').run(cutAt);
-    db.prepare('DELETE FROM db_slow WHERE t < ?').run(cutAt);
-    if (Date.now() - purged > 600000) { purged = Date.now(); db.prepare('DELETE FROM db_snaps WHERE t < ?').run(Date.now() - SNAP_MS); }
+    if (Date.now() - purged > 600000) { purged = Date.now(); for (const t of ['db_samples', 'db_slow']) storage.purgeOld(t, ['name'], 't', cutAt); storage.purgeOld('db_snaps', ['name'], 't', Date.now() - SNAP_MS); }
     for (const [id, c] of cmds) if (c.status === 'wait' && Date.now() - c.t > 30000) { c.status = 'fail'; c.result = { error: 'DB 에이전트가 30초 안에 답하지 않았습니다.' }; }
   }, 10000).unref();
 

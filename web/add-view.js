@@ -6,8 +6,9 @@
     ['server', '서버', 'CPU · 메모리 · 디스크 · 프로세스', '명령 한 줄', '리눅스 윈도우 linux windows ubuntu centos 우분투 pc 호스트 gpu'],
     ['app', '애플리케이션', '요청별 응답시간 · SQL · 에러', '명령 두 줄 · 코드 수정 없음', 'java 자바 spring boot 스프링 jsp tomcat 톰캣 was node nodejs 노드 express nest python 파이썬 flask django fastapi gunicorn apm jar 앱'],
     ['db', '데이터베이스', '접속 수 · 락 · 느린 쿼리', 'DB 에 설치할 것 없음', 'postgresql postgres mysql mariadb 디비 db sql'],
-    ['url', 'URL', '사이트가 열리는지 · 얼마나 걸리는지', '주소만 입력', '웹사이트 홈페이지 http https 사이트 인증서 핑'],
+    ['url', 'URL · 포트', '사이트가 열리는지 · 포트가 열려 있는지', '주소만 입력', 'tcp port 포트 열림 접속 메일 smtp ftp ssh 웹사이트 홈페이지 http https 사이트 인증서 핑'],
     ['web', '브라우저', '방문자가 겪는 로딩 속도 · 화면 에러', '스크립트 한 줄', '프론트 프론트엔드 웹페이지 rum 자바스크립트 react vue 방문자'],
+    ['job', '정기 작업', '백업 · 배치가 제때 끝났는지', '명령 한 줄', 'cron 크론 백업 backup 배치 batch 정산 스케줄 schedule 작업 스케줄러'],
     ['net', '네트워크 장비', '스위치 · 라우터의 포트와 통신량', '장비에 설치할 것 없음', 'snmp 스위치 라우터 방화벽 공유기 cisco'],
     ['game', '게임', '프레임 · 끊김 위치', 'Unity 프로젝트', 'unity 유니티'],
   ];
@@ -30,6 +31,8 @@
   }
   // 미들웨어 준비 안내의 빈칸도 같은 주소로 채운다
   window.collectorAddr = () => addrOf('other');
+  // 다른 서버가 부를 주소: 수집 서버가 이 PC 안에서 온 것만 받는 상태면 닿지 않으므로 이 PC 의 주소를 준다
+  window.signalAddr = () => (P().external ? { url: addrOf('other'), local: false } : { url: addrOf('here'), local: true });
 
   // ---------- 시작 ----------
   window.openAdd = (kind, sample) => {
@@ -257,11 +260,12 @@
       waitBox(3) +
       more('무엇을 보내고 무엇을 보내지 않나요?', '<p><b>보내지 않는 것</b>: 주소의 ? 뒤(검색어 등), 입력한 값, 쿠키, 화면 내용, 방문자의 IP 주소. 주소 안의 숫자는 <span class="mono">:id</span> 로 바꿔 보냅니다. 누른 것은 버튼 · 링크의 글자만, 입력 칸은 칸의 이름만 보냅니다.</p><p><b>브라우저 키</b>(<span class="mono">wb_</span>로 시작)는 페이지 소스에 그대로 보이는 공개 키입니다. 브라우저 데이터만 보낼 수 있고, 서버 · 애플리케이션용 키와는 다릅니다.</p>') +
       more('더 하고 싶을 때: 누가 겪었는지 · 화면 다시 보기 · 배포 버전', '<p><b>누가 겪은 문제인지</b>: 로그인한 뒤 <span class="mono">Watching.setUser(\'회원번호\')</span> 를 부르면 "방문" 메뉴에서 그 번호로 찾을 수 있습니다. 개인정보이므로 이메일 · 전화번호 대신 회원 번호를 권합니다.</p><p><b>화면 다시 보기</b>: 스크립트 줄에 <span class="mono">data-replay="on"</span> 을 덧붙입니다 (입력값은 ●로만 남습니다). <b>배포 버전</b>은 <span class="mono">data-release="1.4.2"</span>, 다른 주소의 API 서버와 이어 보려면 <span class="mono">data-trace-origins="https://api.example.com"</span> 입니다.</p><p><b>붙인 뒤에</b>: 그 사이트의 "설정" 메뉴에서 데이터를 받을 사이트 주소를 정해 두면 다른 사이트가 키를 가져다 써도 받지 않습니다. 스크립트를 압축해 배포한다면 같은 메뉴에 소스맵을 올려 두세요.</p>'),
-    url: () => head('URL 연결', '수집 서버가 이 주소를 주기적으로 열어 봅니다. 대상 쪽에 설치할 것은 없습니다.') +
-      `<form id="urlForm" autocomplete="off">${step(1, '어떤 주소를 볼까요?', `<div class="two"><label>주소<input class="inp mono" id="urlAddr" placeholder="https://example.com" required></label><label>화면에 나올 이름 <span class="note">비워 두면 회색 글자를 씁니다</span><input class="inp" id="urlName" maxlength="40" placeholder="example.com"></label></div>`)}
+    url: () => head('URL · 포트 연결', '수집 서버가 이 주소를 주기적으로 열어 봅니다. 대상 쪽에 설치할 것은 없습니다.') +
+      `<form id="urlForm" autocomplete="off">${step(1, '어떤 주소를 볼까요?', `<div class="seg" role="group" aria-label="확인 방법" style="margin:8px 0 4px"><button type="button" data-uhow="web" aria-pressed="true">웹 주소</button><button type="button" data-uhow="tcp" aria-pressed="false">포트 (TCP)</button></div><div class="note" id="urlHow">웹페이지나 API 가 제대로 응답하는지 봅니다.</div><div class="two"><label>주소<input class="inp mono" id="urlAddr" placeholder="https://example.com" required></label><label>화면에 나올 이름 <span class="note">비워 두면 회색 글자를 씁니다</span><input class="inp" id="urlName" maxlength="40" placeholder="example.com"></label></div>`)}
         ${step(2, '언제 알릴까요?', '<div class="two"><label>확인 주기 (초)<input class="inp" id="urlEvery" type="number" min="10" max="3600" value="30"></label><label>느림 기준 (ms) <span class="note">0 = 보지 않음</span><input class="inp" id="urlSlow" type="number" min="0" max="60000" step="100" value="3000"></label><label>들어 있어야 할 글자 <span class="note">선택 · 정상 코드로 뜨는 "점검 중" 페이지를 잡아냅니다</span><input class="inp" id="urlExpect" maxlength="200" placeholder="예: 로그인"></label></div>', '그대로 두어도 됩니다')}
         <div class="quick" style="margin-top:14px"><button class="btn primary" type="submit">추가</button><span class="msg" id="urlMsg" role="status"></span></div></form>
-        <p class="note">응답 코드가 400 이상이거나 8초 안에 응답이 없으면 실패로 봅니다. https 주소는 인증서 만료일도 함께 지켜봅니다.</p>`,
+        <p class="note" id="urlFail">응답 코드가 400 이상이거나 8초 안에 응답이 없으면 실패로 봅니다. https 주소는 인증서 만료일도 함께 지켜봅니다.</p>`,
+    job: () => window.jobAdd(head, step),
     game: () => head('게임 연결', '지금은 Unity 프로젝트만 지원합니다.') +
       `<ol><li>Wind Island 프로젝트에 들어 있는 <span class="mono">Assets/WindIsland/Scripts/Watching/WatchingAgent.cs</span> 를 대상 프로젝트로 복사합니다.</li>` +
       '<li>파일 위쪽의 수집 서버 주소(<span class="mono">Url</span>)와 이름(<span class="mono">agent</span>)을 맞춥니다.</li>' +
@@ -375,14 +379,27 @@
   $('addGuide').addEventListener('change', (e) => { const k = e.target.dataset.ck; if (k && S) { S[k] = e.target.checked; fill(); } });
   $('addGuide').addEventListener('input', (e) => { if (e.target.id === 'urlAddr') $('urlName').placeholder = hostOf(e.target.value) || 'example.com'; });
   // http:// 를 빼고 적었으면 채운다. 숫자 주소 · 포트가 붙은 주소 · localhost 는 사내 주소일 때가 많아 http 로 본다
-  const withScheme = (v) => (!v || /^https?:\/\//i.test(v) ? v : (/^(localhost|\d+(\.\d+){3})([:/]|$)|^[^/]+:\d+/i.test(v) ? 'http://' : 'https://') + v);
-  const hostOf = (v) => { try { return new URL(withScheme(v.trim())).hostname; } catch (e) { return ''; } };
+  const URL_FAIL = '응답 코드가 400 이상이거나 8초 안에 응답이 없으면 실패로 봅니다. https 주소는 인증서 만료일도 함께 지켜봅니다.';
+  const tcpMode = () => { const b = document.querySelector('#urlForm [data-uhow=tcp]'); return !!b && b.getAttribute('aria-pressed') === 'true'; };
+  $('addGuide').addEventListener('click', (e) => {
+    const b = e.target.closest('[data-uhow]');
+    if (!b) return;
+    for (const x of b.parentNode.children) x.setAttribute('aria-pressed', x === b);
+    const tcp = tcpMode();
+    $('urlHow').textContent = tcp ? 'DB · 메일 서버처럼 웹이 아닌 것의 포트에 연결되는지만 봅니다. 아무 내용도 보내지 않습니다.' : '웹페이지나 API 가 제대로 응답하는지 봅니다.';
+    $('urlAddr').placeholder = tcp ? '192.168.0.10:5432' : 'https://example.com';
+    $('urlFail').textContent = tcp ? '8초 안에 연결되지 않으면 실패로 봅니다.' : URL_FAIL;
+    $('urlExpect').closest('label').hidden = tcp;
+    $('urlName').placeholder = hostOf($('urlAddr').value) || (tcp ? '192.168.0.10:5432' : 'example.com');
+  });
+  const withScheme = (v) => (tcpMode() ? (v ? 'tcp://' + v.replace(/^[a-z]+:\/\//i, '').replace(/\/.*$/, '') : v) : !v || /^https?:\/\//i.test(v) ? v : (/^(localhost|\d+(\.\d+){3})([:/]|$)|^[^/]+:\d+/i.test(v) ? 'http://' : 'https://') + v);
+  const hostOf = (v) => { if (tcpMode()) return v.trim().replace(/^[a-z]+:\/\//i, '').replace(/\/.*$/, ''); try { return new URL(withScheme(v.trim())).hostname; } catch (e) { return ''; } };
   $('addGuide').addEventListener('submit', async (e) => {
     if (e.target.id !== 'urlForm') return;
     e.preventDefault();
     const url = withScheme($('urlAddr').value.trim());
     const name = $('urlName').value.trim() || hostOf(url);
-    const r = await postJson('/api/urls', { name, url, interval: Number($('urlEvery').value), slow: Number($('urlSlow').value), expect: $('urlExpect').value });
+    const r = await postJson('/api/urls', { name, url, interval: Number($('urlEvery').value), slow: Number($('urlSlow').value), expect: tcpMode() ? '' : $('urlExpect').value });
     if (!r.ok) { $('urlMsg').innerHTML = `<span class="st critical">✕ ${esc(r.error || '추가 실패')}</span>`; return; }
     $('urlMsg').innerHTML = '<span class="st ok">✓ 추가했습니다. 첫 확인을 기다리는 중…</span>';
     D.urls[name] = { url, interval: Number($('urlEvery').value), slowMs: Number($('urlSlow').value) || 0, expect: $('urlExpect').value.trim(), checks: [] };

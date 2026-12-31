@@ -19,7 +19,7 @@ before(async () => {
   assert.equal(c.status, 0, c.stderr);
   fake = await fakeCollector();
   port = await freePort();
-  child = spawn('java', ['-javaagent:' + path.join(ROOT, 'agent', 'java', 'watching-agent.jar'), '-Dwatching.url=' + fake.url, '-Dwatching.app=java-http', '-Dwatching.diag=0', '-cp', out, 'HttpDemo', String(port)], { stdio: ['ignore', 'pipe', 'pipe'] });
+  child = spawn('java', ['-javaagent:' + path.join(ROOT, 'agent', 'java', 'watching-agent.jar'), '-Dwatching.url=' + fake.url, '-Dwatching.app=java-http', '-Dwatching.diag=0', '-cp', out, 'HttpDemo', String(port), '--db.password=hidden-pw-1'], { stdio: ['ignore', 'pipe', 'pipe'] });
   child.stdout.on('data', (d) => (log += d));
   child.stderr.on('data', (d) => (log += d));
   assert.ok(await until(() => log.includes('READY'), 20000), '서버가 뜨지 않았습니다: ' + log);
@@ -75,6 +75,56 @@ test('sendAsync 두 개를 한꺼번에: 각각 따로 기록한다', { skip: !h
   assert.equal(body, '200,200');
   assert.equal(api.length, 2);
   for (const s of api) { assert.ok(s.el >= 250, String(s.el)); assert.equal(s.status, 200); }
+});
+
+test('브라우저 화면의 스크립트가 부른 요청에는 응답에 요청 번호(Server-Timing)를 적고, 다른 요청에는 적지 않는다', { skip: !hasJdk && 'JDK 가 없습니다' }, async () => {
+  const hit = (headers) => new Promise((ok, no) => require('node:http').get({ host: '127.0.0.1', port, path: '/t/send', headers }, (r) => { r.resume(); r.on('end', () => ok(r.headers['server-timing'])); }).on('error', no));
+  const v = await hit({ 'sec-fetch-dest': 'empty', 'sec-fetch-site': 'same-origin' });
+  const id = (/^watching;desc="([0-9a-f]{12})"$/.exec(v) || [])[1];
+  assert.ok(id, String(v));
+  assert.ok(await until(() => fake.got.flatMap((m) => m.tx || []).find((t) => t.id === id), 8000), '적어 준 번호의 요청 기록이 온다');
+  assert.equal(await hit({}), undefined);
+  assert.equal(await hit({ 'sec-fetch-dest': 'document', 'sec-fetch-site': 'none' }), undefined);
+});
+
+test('실행 명령에 적은 비밀번호는 보내지 않는다 (실행한 클래스 이름만)', { skip: !hasJdk && 'JDK 가 없습니다' }, async () => {
+  const m = await until(() => fake.got.find((g) => g.rtInfo), 15000);
+  assert.equal(m.rtInfo.entry, 'HttpDemo');
+  assert.ok(!JSON.stringify(fake.got).includes('hidden-pw-1'));
+});
+
+// 부른 쪽의 n번째 외부 호출을 받은 쪽의 기록이, 같은 추적 번호와 그 구간 번호를 달고 왔는가
+const calleeOf = (tx, step) => until(() => fake.got.flatMap((m) => m.tx || []).find((t) => t.trace === tx.trace && t.parent === tx.id + tx.steps.indexOf(step).toString(16).padStart(4, '0')), 8000);
+
+test('부른 서비스에 추적 번호를 넘겨 한 흐름으로 이어진다: JDK HttpClient (보내는 내용은 그대로)', { skip: !hasJdk && 'JDK 가 없습니다' }, async () => {
+  for (const [p, want] of [['jdk-post', 'POST|본문|a1|'], ['jdk-delete', 'DELETE||null|']]) {
+    const { body, tx } = await traced('/t/' + p);
+    assert.ok(body.startsWith(want), body);
+    const api = tx.steps.filter((x) => x.t === 'api');
+    assert.equal(api.length, 1, JSON.stringify(tx.steps));
+    assert.match(tx.trace, /^[0-9a-f]{32}$/);
+    assert.ok(body.includes('[00-' + tx.trace + '-' + tx.id), body);
+    assert.ok(await calleeOf(tx, api[0]), p + ': 받은 쪽 기록이 이어지지 않는다');
+  }
+  const own = await traced('/t/jdk-own');
+  assert.ok(own.body.endsWith('|[own-value]'), '애플리케이션이 직접 넣은 값은 그대로 둔다: ' + own.body);
+});
+
+test('HttpURLConnection: 본문을 보내는 호출도 한 번만, 응답까지의 시간과 상태로 기록하고 추적 번호를 넘긴다', { skip: !hasJdk && 'JDK 가 없습니다' }, async () => {
+  const one = async (how) => { const r = await traced('/t/url-' + how); const api = r.tx.steps.filter((x) => x.t === 'api'); assert.equal(api.length, 1, how + JSON.stringify(r.tx.steps)); return { ...r, api: api[0] }; };
+  const get = await one('get');
+  assert.equal(get.body, 'ok'); assert.equal(get.api.name, 'GET /slow/:id'); assert.equal(get.api.status, 200); assert.ok(get.api.el >= 250);
+  assert.ok(await calleeOf(get.tx, get.api));
+  const post = await one('post');
+  assert.ok(post.body.startsWith('POST|보냄|a2|[00-' + post.tx.trace), post.body); assert.equal(post.api.name, 'POST /echo'); assert.equal(post.api.status, 200);
+  assert.ok(await calleeOf(post.tx, post.api));
+  const conn = await one('connect');
+  assert.ok(conn.body.startsWith('GET||null|[00-' + conn.tx.trace), conn.body); assert.equal(conn.api.status, 200);
+  // 4xx · 5xx 는 예외로 오지만 받은 응답이다. 예외의 글에 든 주소(? 뒤 포함)를 남기지 않는다
+  const no = await one('404'); assert.match(no.body, / 404$/); assert.equal(no.api.status, 404); assert.equal(no.api.err, null);
+  const bad = await one('503'); assert.match(bad.body, / 503$/); assert.equal(bad.api.status, 503); assert.equal(bad.api.err, 'HTTP 503');
+  assert.ok(!JSON.stringify(fake.got).includes('secret-q'));
+  assert.ok(get.tx.apiTime < 2000 && post.tx.apiTime <= post.tx.elapsed + 5, JSON.stringify([post.tx.apiTime, post.tx.elapsed]));
 });
 
 test('OkHttp 의 execute(): 주소 · 시간 · 상태를 기록한다 (OkHttp 와 같은 모양의 대역으로 확인)', { skip: !hasJdk && 'JDK 가 없습니다' }, async () => {

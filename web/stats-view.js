@@ -2,7 +2,7 @@
 (() => {
   'use strict';
   const MAX = 5;
-  const COLORS = ['#338ced', '#e76624', '#00a888', '#d28e05', '#e24d8b']; // 지표 탐색과 같은 순서 (색약 검사를 통과한 묶음)
+  const COLORS = C.series; // 지표 탐색과 같은 순서 (색약 검사를 통과한 묶음)
   const TABS = [['svc', '기능'], ['sql', 'SQL'], ['api', '외부 호출'], ['caller', '부른 쪽'], ['ip', '접속 IP']];
   const METRIC = [['n', '1분당 횟수', '회'], ['avg', '평균 시간', 'ms'], ['err', '1분당 실패', '건']];
   const st = { app: '', tab: 'svc', metric: 'n', d: null, sel: {}, touched: {}, trend: null, open: new Set(), hover: null };
@@ -123,7 +123,7 @@
       ${st.tab === 'ip' && !old && d.admin ? `<div class="stbar"><span class="note">인터넷에서 온 IP 저장</span><span class="seg" role="group" aria-label="접속 IP 저장 방식">${[['mask', '끝자리 가림'], ['full', '전체 저장'], ['off', '모으지 않음']].map(([id, n]) => `<button type="button" data-st="ipmode" data-id="${id}" aria-pressed="${id === d.ipMode}">${n}</button>`).join('')}</span><span class="note">모든 애플리케이션에 함께 적용되고, 바꾼 뒤에 들어온 요청부터 달라집니다.</span></div>` : ''}`;
     const cv = $('stTrend');
     if (cv) {
-      cv.addEventListener('mousemove', (e) => { st.hover = e.offsetX; draw(); tipAt(e); });
+      cv.addEventListener('mousemove', (e) => { st.hover = mouseAt(e).x; draw(); tipAt(e); });
       cv.addEventListener('mouseleave', () => { st.hover = null; hideTip(); draw(); });
       draw();
     }
@@ -193,7 +193,7 @@
     const tab = st.tab, ks = picks().map((p) => p.k), no = ++asked;
     if (!ks.length) { st.trend = { tab, from: st.d.from, to: st.d.to, step: 60000, series: [] }; return draw(); }
     const r = await fetch(`/api/app/${encodeURIComponent(st.app)}/trend?dim=${tab}&k=${ks.join(',')}&from=${st.d.from}&to=${st.d.to}`).then((x) => (x.ok ? x.json() : null)).catch(() => null);
-    if (!r || no !== asked) return;
+    if (!r || no !== asked || !st.d) return;
     st.trend = { ...r, tab };
     draw();
   }
@@ -258,6 +258,7 @@
   window.addEventListener('resize', () => { if (here()) draw(); });
 
   // app.js 의 loadStats 가 받아 온 데이터로 그린다
+  window.failStats = (html) => { st.d = null; st.trend = null; if (box()) box().innerHTML = html; };
   window.renderStats = (d, name) => {
     if (st.app !== name) Object.assign(st, { app: name, sel: {}, touched: {}, open: new Set(), trend: null });
     st.d = d;

@@ -46,7 +46,7 @@
     if (t) { mode = t.dataset.rtab; return show(); }
     if (e.target.closest('#reportTabs [data-ckprint]')) return window.print();
     const a = e.target.closest('#checkupBox [data-ck-go]');
-    if (a) { e.preventDefault(); const [k, n] = a.dataset.ckGo.split('|'); go(k, n, 'dash'); }
+    if (a) { e.preventDefault(); const [k, ...n] = a.dataset.ckGo.split('|'); go(k, n.join('|'), 'dash'); }
   });
   let was = false;
   setInterval(() => { const on = showing('report'); if (on && !was) show(); was = on; }, 300);

@@ -7,13 +7,14 @@ const LEVEL = {
   ok: { label: '해소', icon: '✓', color: '#178a34', tint: '#e8f6ec' },
 };
 const ORDER = ['critical', 'serious', 'warning', 'ok'];
-const KIND = { server: '서버', net: '네트워크 장비', app: '애플리케이션', db: '데이터베이스', web: '브라우저', url: 'URL', mw: '미들웨어', game: '게임' };
+const KIND = { server: '서버', net: '네트워크 장비', app: '애플리케이션', db: '데이터베이스', web: '브라우저', url: 'URL', mw: '미들웨어', job: '정기 작업', game: '게임' };
 const FONT = "-apple-system,'Segoe UI','Malgun Gothic','Apple SD Gothic Neo',sans-serif";
 const esc = (v) => String(v == null ? '' : v).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]);
 const lv = (ev) => LEVEL[ev.level] || LEVEL.warning;
 const when = (t) => new Date(t).toLocaleString('ko-KR', { year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false });
-const targetText = (ev) => (ev.target ? `${KIND[ev.target.kind] || ''} · ${ev.target.name}` : '전체');
-const link = (base, ev) => (ev && ev.target ? `${base}/#/${ev.target.kind}/${encodeURIComponent(ev.target.name)}/dash` : `${base}/#/events`);
+const nm = (t) => t.label || t.name; // 이름표를 붙인 대상은 "이름표 (원래 이름)"
+const targetText = (ev) => (ev.target ? `${KIND[ev.target.kind] || ''} · ${nm(ev.target)}` : '전체');
+const link = (base, ev) => (ev && ev.target ? `${base}/#/${ev.target.kind}/${encodeURIComponent(ev.target.name)}/dash?at=${ev.t}` : `${base}/#/events`);
 const badge = (L) => `<span style="display:inline-block;background:${L.color};color:#ffffff;font-size:12px;font-weight:700;line-height:1;padding:5px 10px;border-radius:999px;white-space:nowrap">${L.icon}&nbsp;${L.label}</span>`;
 const fact = (k, v) => `<tr><td style="padding:7px 0;width:84px;color:#6b7280;font-size:13px;vertical-align:top">${k}</td><td style="padding:7px 0;color:#111827;font-size:14px;vertical-align:top">${v}</td></tr>`;
 
@@ -27,8 +28,8 @@ function buildMail(events, opt = {}) {
   const tag = opt.test ? '[Watching · 시험]' : '[Watching]';
 
   const subject = one
-    ? `${tag} ${lv(one).icon} ${lv(one).label} · ${one.target ? one.target.name + ' · ' : ''}${one.title}`
-    : `${tag} 알림 ${events.length}건 (${countText})${worst.target ? ` · ${worst.target.name}` : ''}`;
+    ? `${tag} ${lv(one).icon} ${lv(one).label} · ${one.target ? nm(one.target) + ' · ' : ''}${one.title}`
+    : `${tag} 알림 ${events.length}건 (${countText})${worst.target ? ` · ${nm(worst.target)}` : ''}`;
 
   const text =
     events.map((e) => `[${lv(e).label}] ${targetText(e)}\n${e.title}${e.detail ? ' — ' + e.detail : ''}\n${when(e.t)}`).join('\n\n') +
@@ -42,8 +43,9 @@ function buildMail(events, opt = {}) {
     : esc(countText);
   const body = one
     ? `<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="border-top:1px solid #e5e7eb;margin-top:18px">
-        ${fact('대상', `<b>${esc(one.target ? one.target.name : '전체')}</b> <span style="color:#6b7280;font-size:13px">${esc(one.target ? KIND[one.target.kind] || '' : '')}</span>`)}
+        ${fact('대상', `<b>${esc(one.target ? nm(one.target) : '전체')}</b> <span style="color:#6b7280;font-size:13px">${esc(one.target ? KIND[one.target.kind] || '' : '')}</span>`)}
         ${one.detail ? fact(one.level === 'ok' ? '지금 값' : '내용', `<b>${esc(one.detail)}</b>`) : ''}
+        ${one.target && one.target.owner ? fact('담당', esc(one.target.owner)) : ''}
         ${fact(one.level === 'ok' ? '해소 시각' : '발생 시각', esc(when(one.t)))}
       </table>`
     : `<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="margin-top:18px">${events
@@ -52,7 +54,7 @@ function buildMail(events, opt = {}) {
           return `<tr><td style="padding:0 0 8px 0"><table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="background:${L.tint};border-left:4px solid ${L.color};border-radius:6px"><tr>
             <td style="padding:11px 14px;vertical-align:top">
               <div style="font-size:14px;font-weight:700;color:#111827">${esc(e.title)}</div>
-              <div style="font-size:13px;color:#374151;margin-top:3px">${esc(targetText(e))}${e.detail ? ` · ${esc(e.detail)}` : ''}</div>
+              <div style="font-size:13px;color:#374151;margin-top:3px">${esc(targetText(e))}${e.detail ? ` · ${esc(e.detail)}` : ''}${e.target && e.target.owner ? ` · 담당 ${esc(e.target.owner)}` : ''}</div>
               <div style="font-size:12px;color:#6b7280;margin-top:3px">${esc(when(e.t))}</div>
             </td>
             <td style="padding:11px 14px;vertical-align:top;text-align:right;width:76px">${badge(L)}</td>

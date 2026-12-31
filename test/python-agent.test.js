@@ -107,6 +107,56 @@ test('PYTHONPATH 만으로 붙이기 + WSGI(wsgiref): 요청 하나를 한 번�
   assert.equal(fake.got.find((m) => m.type === 'app').agent, 'py-path');
 });
 
+test('앱의 예외 · 응답 모양 · 속도를 바꾸지 않는다: 글로 바꿀 수 없는 예외, Content-Length, 아주 자주 불리는 작은 함수', { skip }, async () => {
+  const { hit, fake, port } = await boot('app_load.py', 'path');
+  const plain = spawn(PY, [path.join(FIX, 'app_load.py'), String(await freePort())], { stdio: ['ignore', 'pipe', 'inherit'] });
+  const pport = plain.spawnargs.at(-1);
+  stops.push(async () => { plain.kill(); await new Promise((r) => plain.once('exit', r)); });
+  await until(async () => (await fetch(`http://127.0.0.1:${pport}/`).catch(() => null))?.ok, 10000);
+  assert.equal((await hit('/broken')).body, 'Broken', '앱의 except 가 받는 예외가 그대로여야 한다');
+  const head = async (p, q, h = {}) => { const r = await fetch(`http://127.0.0.1:${p}${q}`, { headers: h }); await r.text(); return r.headers; };
+  assert.equal((await head(port, '/')).get('content-length'), (await head(pport, '/')).get('content-length'));
+  assert.equal((await head(port, '/')).get('server-timing'), null);
+  const link = (await head(port, '/', { referer: 'http://shop.local/', accept: '*/*' })).get('server-timing');
+  assert.match(link, /^watching;desc="[0-9a-f]{12}"$/);
+  // 50만 번 불리는 한 줄짜리 함수: 처음 2만 번만 재고 그 뒤로는 손대지 않는다
+  const ms = async (p) => Number(await (await fetch(`http://127.0.0.1:${p}/hot`)).text());
+  const first = await ms(port), again = Math.min(await ms(port), await ms(port)), bare = Math.min(await ms(pport), await ms(pport));
+  assert.ok(first < bare * 3 + 150 && again < bare * 1.6 + 40, `에이전트 없이 ${bare}ms, 처음 ${first}ms, 그다음 ${again}ms`);
+  // 도중에 재기를 그만둔 뒤에도 함수의 관계가 어긋나지 않는다
+  const a = await hit('/after');
+  const names = a.tx.steps.filter((x) => x.t === 'method').map((x) => x.name + '<' + (x.p === undefined ? '' : a.tx.steps[x.p].name));
+  assert.deepEqual(names.filter((n) => /^(outer|inner|scan|tail)/.test(n)), ['outer<app', 'inner<outer', 'scan<inner', 'tail<inner']);
+  assert.ok(fake.got.length);
+});
+
+test('SQL 값 가리기와 큰 묶음 나눠 보내기 (Python)', { skip }, () => {
+  const code = `
+import sys, json
+sys.path.insert(0, sys.argv[1])
+import watching_agent as w
+w.CFG.update({'url': 'http://127.0.0.1:9'})
+S = lambda q, dq=True: w.shape(q, dq)
+batch = [{'id': str(i), 'steps': [{'name': '가' * 300, 't': 'sql'}] * 100} for i in range(200)]
+sent, rounds = [], 0
+w._finished[:] = batch
+while w._finished:
+    b = w._finished[:2000]; del w._finished[:len(b)]
+    body = w._pack({'tx': b}, b); rounds += 1
+    assert len(body) <= w.MAX_BODY, len(body)
+    sent += [x['id'] for x in json.loads(body)['tx']]
+one = [{'id': 'x', 'steps': [{'name': '나' * 9000, 't': 'sql'} for _ in range(500)]}]
+body = w._pack({'tx': one}, one)
+print(json.dumps({'my': S("SELECT 'a' # secret\\nFROM t"), 'tag': S("SELECT $a1$it's secret$a1$, 1", False), 'pgop': S("SELECT a #> '{x}' FROM t", False),
+  'sent': len(set(sent)), 'n': len(sent), 'rounds': rounds, 'one': len(json.loads(body)['tx']), 'size': len(body)}))`;
+  const r = spawnSync(PY, ['-c', code, AGENT], { encoding: 'utf8', env: { ...process.env, PYTHONIOENCODING: 'utf-8', PYTHONDONTWRITEBYTECODE: '1' } });
+  assert.equal(r.status, 0, r.stderr);
+  const o = JSON.parse(r.stdout);
+  assert.equal(o.my, 'SELECT ? FROM t'); assert.equal(o.tag, 'SELECT ?, ?'); assert.equal(o.pgop, 'SELECT a #> ? FROM t');
+  assert.equal(o.sent, 200); assert.equal(o.n, 200); assert.ok(o.rounds > 1);
+  assert.equal(o.one, 1); assert.ok(o.size <= 4e6);
+});
+
 test('상시 프로파일: 시간을 쓴 함수를 호출 경로와 함께 보내고, 기다리는 스레드는 쉬는 것으로 센다', { skip }, async () => {
   const { fake, port } = await boot('app_http.py', 'run', { WATCHING_PROFILE_EVERY_MS: '2000', WATCHING_PROFILE_STEP_MS: '20' });
   const t = setInterval(() => fetch(`http://127.0.0.1:${port}/burn`).catch(() => {}), 150);

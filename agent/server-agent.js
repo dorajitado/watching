@@ -497,7 +497,9 @@ function report(now, rx, tx, procs, extra = {}) {
   send({ type: 'procs', list: top, names, cmds: extra.cmds, ports: extra.ports, conns: extra.conns });
 }
 
+// 파워셸이 글자를 이 PC 의 옛 문자표(한국어 윈도우는 949)로 내보내면 한글 이름의 프로그램이 깨진다: UTF-8 로 내보내게 한다
 const PS_SCRIPT =
+  'try{[Console]::OutputEncoding=New-Object Text.UTF8Encoding $false}catch{};' +
   '$p=@(Get-Process|Select-Object Id,ProcessName,CPU,WorkingSet64);' +
   '$n=@(Get-NetAdapterStatistics -ErrorAction SilentlyContinue|Select-Object ReceivedBytes,SentBytes);' +
   // 프로그램별 GPU 사용률: 엔진별 값을 프로세스 번호로 합산한다. 엔진 종류별 합계 중 가장 큰 값이 전체 사용률(작업 관리자와 같은 방식).
@@ -519,18 +521,22 @@ const PS_SCRIPT =
   '@{p=$p;n=$n;l=$l;e=$e;g=$g;ga=$ga;gn=$v;gd=$doGpu;d=$d}|ConvertTo-Json -Compress -Depth 3';
 
 let winRuns = 0;
+let winBusy = false; // 앞서 부른 파워셸이 아직 끝나지 않았다
 let procGpu = {}; // 프로세스 번호 -> GPU 사용률 (마지막으로 읽은 값)
 function collectWindows() {
+  if (winBusy) return; // 느린 PC 에서 파워셸이 쌓이지 않게 한 번에 하나만
+  winBusy = true;
   const doGpu = winRuns++ % 3 === 1; // 두 번째 수집부터 30초마다
   execFile(
     POWERSHELL,
     ['-NoProfile', '-NonInteractive', '-Command', '$doGpu=$' + doGpu + ';$needAdapter=$' + !nvidia + ';' + PS_SCRIPT],
-    { maxBuffer: 16 * 1024 * 1024, windowsHide: true, ...CHILD_CWD },
+    { maxBuffer: 16 * 1024 * 1024, windowsHide: true, timeout: 45000, killSignal: 'SIGKILL', ...CHILD_CWD }, // 성능 카운터가 멈추면 끝나지 않는다
     (err, stdout) => {
+      winBusy = false;
       if (err) return;
       let data;
       try {
-        data = JSON.parse(stdout);
+        data = JSON.parse(stdout.replace(/^\uFEFF/, ''));
       } catch {
         return;
       }
@@ -549,6 +555,26 @@ function collectWindows() {
       report(Date.now(), rx, tx, procs, { ports: Array.isArray(data.l) ? data.l : undefined, conns });
     },
   );
+}
+
+// 명령줄에 적힌 비밀번호 · 토큰은 보내지 않는다: --password=abc, --token abc, -Ddb.password=abc, mysql -pabc, ://계정:비밀번호@
+const SECRET_ARG = /pass(?!ive|enger|age|es\b)|passwd|pwd|secret|token|api[-_]?key|access[-_]?key|private[-_]?key|credential/i;
+function safeCmd(line) {
+  const args = line.split('\0').filter(Boolean);
+  // 이름을 바꿔 쓰는 프로그램(nginx: worker process …)은 한 덩어리로 온다
+  const list = args.length === 1 && / /.test(args[0]) ? args[0].split(/\s+/) : args;
+  const db = /(^|[\\/])(mysql|mariadb)[\w-]*$/.test(list[0] || '');
+  const out = [];
+  for (let i = 0; i < list.length; i++) {
+    let a = list[i].replace(/(:\/\/[^\s:/@]*):[^\s@]+@/g, '$1:***@');
+    const eq = a.search(/[=:]/);
+    if (db && /^-p./.test(a)) a = '-p***';
+    else if (eq > 0 && SECRET_ARG.test(a.slice(0, eq)) && a.slice(eq, eq + 3) !== '://') a = a.slice(0, eq + 1) + '***';
+    else if (/^--?[\w.-]+$/.test(a) && SECRET_ARG.test(a) && list[i + 1] && !list[i + 1].startsWith('-')) { out.push(a, '***'); i++; continue; }
+    else a = a.replace(/([?&;,\s][\w.-]*(?:password|passwd|pwd|secret|token|api_?key)[\w.-]*=)[^&;,\s]+/gi, '$1***');
+    out.push(a);
+  }
+  return out.join(' ').trim();
 }
 
 // 리눅스는 /proc 을 직접 읽는다 (외부 명령 불필요).
@@ -590,7 +616,7 @@ function collectLinux() {
         mem: Number(f[21]) * PAGE,
       });
       // 리눅스는 프로그램 이름이 node·java 처럼 같은 경우가 많아 명령줄도 함께 본다
-      const cmd = fs.readFileSync(`/proc/${pid}/cmdline`, 'utf8').replace(/\0/g, ' ').trim().slice(0, 160);
+      const cmd = safeCmd(fs.readFileSync(`/proc/${pid}/cmdline`, 'utf8')).slice(0, 160);
       if (cmd && cmds.size < 300) cmds.add(cmd);
     } catch {
       /* 읽는 사이 종료된 프로세스 */

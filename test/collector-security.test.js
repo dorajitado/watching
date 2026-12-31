@@ -66,6 +66,7 @@ test('형식이 잘못된 묶음은 400 으로 거절하고 서버는 계속 돈
 
 test('대시보드는 이 서버의 스크립트 파일만 실행하게 한다 (CSP)', async () => {
   const page = await c.req('GET', '/login.html');
+  assert.equal((await c.req('GET', '/look.js')).status, 200, '로그인 화면이 쓰는 밝기 설정 파일은 로그인 전에도 열린다');
   assert.equal(page.status, 200);
   assert.match(page.headers.get('content-security-policy') || '', /script-src 'self'/);
   assert.equal(page.headers.get('x-content-type-options'), 'nosniff');

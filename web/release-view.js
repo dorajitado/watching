@@ -13,9 +13,10 @@
   async function load() {
     const el = $('appRelBox'), name = cur.name;
     if (!el || !showing('app-rel')) return;
+    const same = still(() => [cur.page, pick]);
     const res = await fetch(`/api/app/${encodeURIComponent(name)}/releases?rel=${encodeURIComponent(pick)}`).catch(() => null);
-    if (!res || !res.ok || name !== cur.name || !showing('app-rel')) return;
-    const d = await res.json();
+    const d = res && res.ok ? await res.json() : null;
+    if (!d || !same()) return;
     if (!d.list.length) {
       el.innerHTML = '<div class="verdict">아직 버전 정보가 들어오지 않았습니다.</div><div class="panel" style="margin-top:10px"><h2>버전을 알려 주는 방법</h2><div class="note">애플리케이션을 실행할 때 버전을 환경 변수로 주면 됩니다. Node.js 는 주지 않으면 package.json 의 version 을 씁니다. 버전이 바뀐 것이 보이면 그 시각을 기준으로 바뀌기 전과 후를 자동으로 견줍니다.</div><pre class="code" style="margin-top:8px">WATCHING_RELEASE=1.5.0 ./watching/run 평소에 쓰던 실행 명령</pre><div class="note" style="margin-top:6px">윈도우 PowerShell: <span class="mono">$env:WATCHING_RELEASE="1.5.0"; .\\watching\\run 평소에 쓰던 실행 명령</span></div></div>';
       return;

@@ -16,15 +16,25 @@ module.exports = function createAnomaly({ storage, setAlert, targets }) {
   const state = new Map(); // 대상 → 마지막 판정 (화면에 보여 준다)
   const WEEK = 7 * 86400000;
   const weekly = (sql, name, now) => { const rows = []; for (let k = 1; k <= 4; k++) rows.push(...db.prepare(sql).all(name, now - k * WEEK - 3600000, now - k * WEEK + 3600000)); return rows; };
+  // 평소 값의 바탕이 되는 지난 24시간의 1분 평균. 매번 하루치를 다시 읽지 않고, 지난번 이후의 몇 분만 더 읽어 이어 붙인다.
+  const base24 = new Map();
+  function dayRows(key, sql, name, now) {
+    const to = Math.floor((now - 600000) / 60000) * 60000, from = to - 24 * 3600000;
+    let c = base24.get(key);
+    if (!c || c.upto < from) base24.set(key, (c = { rows: [], upto: from }));
+    if (to > c.upto) { for (const r of db.prepare(sql).all(name, c.upto, to)) c.rows.push(r); c.upto = to; }
+    let old = 0;
+    while (old < c.rows.length && c.rows[old].m * 60000 < from) old++;
+    if (old) c.rows.splice(0, old);
+    return c.rows;
+  }
   const DAY_LABEL = '지난 24시간', WEEK_LABEL = '지난 4주의 같은 요일·시간대';
-  function tick() {
-    const now = Date.now();
-    const baseFrom = now - 24 * 3600000, baseTo = now - 600000, curFrom = now - 180000;
-    for (const t of targets.values()) {
+  function look(t, now) {
+      const curFrom = now - 180000;
       const tg = { kind: t.kind, name: t.name };
       const out = [];
       if (t.kind === 'app') {
-        const base = db.prepare('SELECT CAST(t / 60000 AS INTEGER) AS m, SUM(avg * tps) / NULLIF(SUM(tps), 0) AS avg, SUM(tps) / 60.0 AS tps FROM app_stats WHERE name = ? AND t >= ? AND t < ? GROUP BY m').all(t.name, baseFrom, baseTo);
+        const base = dayRows(`app:${t.name}`, 'SELECT CAST(t / 60000 AS INTEGER) AS m, SUM(avg * tps) / NULLIF(SUM(tps), 0) AS avg, SUM(tps) / 60.0 AS tps FROM app_stats WHERE name = ? AND t >= ? AND t < ? GROUP BY m', t.name, now);
         const cur = db.prepare('SELECT SUM(avg * tps) / NULLIF(SUM(tps), 0) AS avg, SUM(tps) / 180.0 AS tps, COUNT(*) AS n FROM app_stats WHERE name = ? AND t >= ?').get(t.name, curFrom);
         let bAvg = stat(base.filter((r) => r.avg != null).map((r) => r.avg)), bTps = stat(base.map((r) => r.tps || 0));
         const ready = bAvg && bAvg.n >= 60;
@@ -39,7 +49,7 @@ module.exports = function createAnomaly({ storage, setAlert, targets }) {
         if (ready) out.push({ what: '평균 응답시간', unit: 'ms', usual: bAvg.mean, sd: bAvg.sd, now: cur.avg, odd: slow }, { what: '초당 요청', unit: '건', usual: bTps.mean, sd: bTps.sd, now: cur.tps || 0, odd: drop });
         state.set(`app:${t.name}`, { ready: !!ready, minutes: base.length, basis, label, items: out });
       } else if (t.kind === 'server') {
-        const base = db.prepare('SELECT CAST(t / 60000 AS INTEGER) AS m, AVG(cpu) AS cpu, AVG(mem) AS mem FROM server_samples WHERE name = ? AND t >= ? AND t < ? GROUP BY m').all(t.name, baseFrom, baseTo);
+        const base = dayRows(`server:${t.name}`, 'SELECT CAST(t / 60000 AS INTEGER) AS m, AVG(cpu) AS cpu, AVG(mem) AS mem FROM server_samples WHERE name = ? AND t >= ? AND t < ? GROUP BY m', t.name, now);
         const cur = db.prepare('SELECT AVG(cpu) AS cpu, AVG(mem) AS mem FROM server_samples WHERE name = ? AND t >= ?').get(t.name, curFrom);
         let bCpu = stat(base.map((r) => r.cpu || 0)), bMem = stat(base.map((r) => r.mem || 0));
         const ready = bCpu && bCpu.n >= 60;
@@ -54,9 +64,19 @@ module.exports = function createAnomaly({ storage, setAlert, targets }) {
         if (ready) out.push({ what: 'CPU', unit: '%', usual: bCpu.mean, sd: bCpu.sd, now: cur.cpu, odd: cpu }, { what: '메모리', unit: '%', usual: bMem.mean, sd: bMem.sd, now: cur.mem, odd: mem });
         state.set(`server:${t.name}`, { ready: !!ready, minutes: base.length, basis, label, items: out });
       }
-    }
   }
-  setInterval(() => { try { tick(); } catch (e) { console.error('이상 탐지 실패:', e.message); } }, 60000).unref();
-  setTimeout(() => { try { tick(); } catch {} }, 5000).unref();
+  function tick() { const now = Date.now(); for (const t of [...targets.values()]) look(t, now); }
+  // 대상을 하나 볼 때마다 다른 일(수신 등)에 차례를 내준다
+  let busy = false;
+  async function round() {
+    if (busy) return;
+    busy = true;
+    try {
+      for (const k of [...base24.keys()]) if (!targets.has(k)) { base24.delete(k); state.delete(k); }
+      for (const t of [...targets.values()]) { if (!targets.has(`${t.kind}:${t.name}`)) continue; look(t, Date.now()); await new Promise((r) => setImmediate(r)); }
+    } catch (e) { console.error('이상 탐지 실패:', e.message); } finally { busy = false; }
+  }
+  setInterval(round, 60000).unref();
+  setTimeout(round, 5000).unref();
   return { view: (kind, name) => state.get(`${kind}:${name}`) || { ready: false, minutes: 0, items: [] }, tick };
 };

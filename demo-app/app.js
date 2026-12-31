@@ -114,7 +114,7 @@ const RELEASES = ['1.4.2', '1.5.0']; // 1.5.0 = 쿠폰 계산에 버그가 들�
 function shopPage(v) {
   const release = RELEASES.includes(v) ? v : RELEASES[0];
   let key = '';
-  try { key = JSON.parse(fs.readFileSync(nodePath.join(__dirname, '..', 'collector', 'project.json'), 'utf8')).browserKey || ''; } catch {}
+  try { key = JSON.parse(fs.readFileSync(process.env.WATCHING_PROJECT_FILE || nodePath.join(__dirname, '..', 'collector', 'project.json'), 'utf8')).browserKey || ''; } catch {}
   return fs.readFileSync(nodePath.join(__dirname, 'shop.html'), 'utf8').replace('__COLLECTOR__', COLLECTOR.replace('127.0.0.1', 'localhost')).replace('__BROWSER_KEY__', key).replace(/__RELEASE__/g, release);
 }
 
@@ -143,7 +143,10 @@ const server = http.createServer((req, res) => {
   const handler = routes[path];
   if (!handler) return res.writeHead(404).end();
   tracer
-    .transaction(`${req.method} ${path}`, handler, req.headers['x-watching-rum'], req.headers.traceparent)
+    .transaction(`${req.method} ${path}`, () => {
+      res.setHeader('Server-Timing', `watching;desc="${tracer.txId()}"`); // 브라우저 화면의 서버 호출에서 이 요청으로 바로 넘어갈 수 있게 번호를 적어 준다
+      return handler();
+    }, req.headers['x-watching-rum'], req.headers.traceparent)
     .then(() => res.writeHead(200).end('ok'))
     .catch((e) => res.writeHead(500).end(e.message));
 });
@@ -185,7 +188,7 @@ server.listen(PORT, '127.0.0.1', () => {
 function uploadSourcemaps(tries) {
   let key = '', map = '';
   try {
-    key = JSON.parse(fs.readFileSync(nodePath.join(__dirname, '..', 'collector', 'project.json'), 'utf8')).key || '';
+    key = JSON.parse(fs.readFileSync(process.env.WATCHING_PROJECT_FILE || nodePath.join(__dirname, '..', 'collector', 'project.json'), 'utf8')).key || '';
     map = fs.readFileSync(nodePath.join(__dirname, 'static', 'shop.min.js.map'), 'utf8');
   } catch { return; }
   Promise.all(RELEASES.map((rel) => fetch(`${COLLECTOR}/sourcemap?app=demo-shop-web&file=/static/shop.min.js&release=${rel}`, { method: 'POST', headers: { 'x-watching-key': key, 'content-type': 'application/json' }, body: map }).then((r) => { if (!r.ok) throw new Error(String(r.status)); })))

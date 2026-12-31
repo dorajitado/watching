@@ -95,30 +95,73 @@ module.exports = function createAlerts(S) {
   // 배포 · 점검 동안 알림을 보내지 않는다. 알림 기록에는 그대로 남고, 끝났을 때도 풀리지 않은 문제는 그때 한 번 보낸다.
   S.mute = storage.getSetting('mute') || null; // { until, targets: ['server:이름'] (비면 전체), note, by, since }
   const muteOn = () => !!S.mute && S.mute.until > Date.now();
-  const muted = (target) => muteOn() && (!S.mute.targets.length || (!!target && S.mute.targets.includes(`${target.kind}:${target.name}`)));
-  const muteState = () => (muteOn() ? S.mute : null);
+  const goodTargets = (list) => [...new Set((Array.isArray(list) ? list : []).map(String).filter((x) => /^[a-z]+:.{1,120}$/.test(x)))].slice(0, 200);
+  // 대상 목록에 드는가. "group:묶음이름" 이면 그 묶음의 대상 모두
+  const covers = (list, target) => { if (!list.length) return true; if (!target) return false; const m = S.meta.of(target.kind, target.name); return list.includes(`${target.kind}:${target.name}`) || !!(m && m.group && list.includes('group:' + m.group)); };
+  // 점검 예약: 매주 되풀이되는 시간에는 저절로 끈다 [{ id, on, note, days: [0~6] (비면 매일), at: '02:00', minutes, targets }]
+  const cleanSched = (list) => (Array.isArray(list) ? list : []).filter((r) => r && /^([01]\d|2[0-3]):[0-5]\d$/.test(String(r.at))).slice(0, 50).map((r) => {
+    const days = [...new Set((Array.isArray(r.days) ? r.days : []).map(Number).filter((d) => Number.isInteger(d) && d >= 0 && d <= 6))].sort();
+    return { id: typeof r.id === 'string' && /^[a-f0-9]{10}$/.test(r.id) ? r.id : crypto.randomBytes(5).toString('hex'), on: r.on !== false, note: String(r.note || '').replace(/[\u0000-\u001f]/g, ' ').trim().slice(0, 100), days: days.length === 7 ? [] : days, at: r.at, minutes: Math.min(1440, Math.max(5, Math.round(Number(r.minutes)) || 60)), targets: goodTargets(r.targets), by: String(r.by || '').slice(0, 80) };
+  });
+  S.muteSched = cleanSched(storage.getSetting('muteSched'));
+  const schedSkip = new Map(); // "지금 다시 켜기"를 누른 예약: id → 건너뛴 회차의 시작 시각
+  function schedNow(now = Date.now()) {
+    const out = [];
+    for (const r of S.muteSched) {
+      if (!r.on) continue;
+      for (const back of [0, 1]) { // 자정을 넘기는 점검은 어제 시작한 것일 수 있다
+        const d = new Date(now); d.setDate(d.getDate() - back); d.setHours(Number(r.at.slice(0, 2)), Number(r.at.slice(3)), 0, 0);
+        const since = d.getTime(), until = since + r.minutes * 60000;
+        if ((!r.days.length || r.days.includes(d.getDay())) && now >= since && now < until && schedSkip.get(r.id) !== since) { out.push({ id: r.id, since, until, targets: r.targets, note: r.note, by: r.by }); break; }
+      }
+    }
+    return out;
+  }
+  const muted = (target) => (muteOn() && covers(S.mute.targets, target)) || schedNow().some((x) => covers(x.targets, target));
+  const muteState = () => {
+    if (muteOn()) return S.mute;
+    const on = schedNow();
+    return on.length ? { since: Math.min(...on.map((x) => x.since)), until: Math.max(...on.map((x) => x.until)), targets: on.some((x) => !x.targets.length) ? [] : [...new Set(on.flatMap((x) => x.targets))], note: on.map((x) => x.note).filter(Boolean).join(' · '), by: on[0].by, sched: true } : null;
+  };
+  function setMuteSched(list, by) {
+    if (!Array.isArray(list)) return { error: '형식이 잘못되었습니다' };
+    if (list.some((r) => !r || !/^([01]\d|2[0-3]):[0-5]\d$/.test(String(r.at)))) return { error: '시작 시각을 정해 주세요 (예: 02:00)' };
+    const had = new Set(S.muteSched.map((r) => r.id));
+    S.muteSched = cleanSched(list.map((r) => (had.has(r.id) ? r : { ...r, by })));
+    storage.setSetting('muteSched', S.muteSched);
+    muteTick();
+    return { list: S.muteSched, now: schedNow() };
+  }
   function setMute(minutes, list, note, by) {
     const min = Math.min(7 * 24 * 60, Math.max(1, Math.round(Number(minutes)) || 0));
-    S.mute = { since: Date.now(), until: Date.now() + min * 60000, targets: [...new Set((Array.isArray(list) ? list : []).map(String).filter((x) => /^[a-z]+:.{1,120}$/.test(x)))].slice(0, 200), note: String(note || '').replace(/[\r\n]/g, ' ').trim().slice(0, 100), by: String(by || '').slice(0, 80) };
+    S.mute = { since: Date.now(), until: Date.now() + min * 60000, targets: goodTargets(list), note: String(note || '').replace(/[\r\n]/g, ' ').trim().slice(0, 100), by: String(by || '').slice(0, 80) };
     storage.setSetting('mute', S.mute);
-    broadcast('mute', S.mute);
+    muteTick();
     return S.mute;
   }
+  // "지금 다시 켜기": 손으로 끈 것이 있으면 그것을, 없으면 지금 걸린 예약의 이번 회차를 끝낸다 (다음 회차에는 다시 꺼진다)
   function endMute() {
-    if (!S.mute) return;
-    S.mute = null;
-    storage.setSetting('mute', null);
-    broadcast('mute', null);
-    // 점검하는 동안 생겨서 아직 풀리지 않은 문제는 지금 알린다
-    for (const f of firing.values()) if (f.heldBack) { delete f.heldBack; f.last = Date.now(); notify({ t: Date.now(), level: f.level, title: `${f.title} (점검이 끝난 뒤에도 계속)`, detail: f.detail, target: f.target, repeat: true }); }
+    if (S.mute) { S.mute = null; storage.setSetting('mute', null); } else for (const x of schedNow()) schedSkip.set(x.id, x.since);
+    muteTick();
   }
-  setInterval(() => { if (S.mute && S.mute.until <= Date.now()) endMute(); }, 5000).unref();
+  let muteSeen = 'null';
+  function muteTick() {
+    if (S.mute && S.mute.until <= Date.now()) { S.mute = null; storage.setSetting('mute', null); }
+    const now = JSON.stringify(muteState());
+    if (now === muteSeen) return;
+    muteSeen = now;
+    broadcast('mute', muteState());
+    // 점검하는 동안 생겨서 아직 풀리지 않은 문제는 지금 알린다
+    for (const f of firing.values()) if (f.heldBack && !muted(f.target)) { delete f.heldBack; f.last = Date.now(); notify({ t: Date.now(), level: f.level, title: `${f.title} (점검이 끝난 뒤에도 계속)`, detail: f.detail, target: f.target, repeat: true }); }
+  }
+  setInterval(muteTick, 5000).unref();
 
   function notify(ev) {
     const w = S.rules.webhook;
     if (!w.levels.includes(ev.level)) return;
-    const text = `[Watching · ${LEVEL_LABEL[ev.level] || ev.level}] ${ev.target ? ev.target.name + ' · ' : ''}${ev.title}${ev.detail ? ' — ' + ev.detail : ''}`;
-    if (S.rules.mail.host) queueMail(ev);
+    const owner = S.ownerOf(ev.target);
+    const text = `[Watching · ${LEVEL_LABEL[ev.level] || ev.level}] ${ev.target ? S.labelOf(ev.target) + ' · ' : ''}${ev.title}${ev.detail ? ' — ' + ev.detail : ''}${owner ? ` · 담당 ${owner}` : ''}`;
+    if (S.rules.mail.host) queueMail(ev.target ? { ...ev, target: { ...ev.target, label: S.labelOf(ev.target), owner } } : ev);
     if (!w.url) return;
     const to = w.url;
     deliver(() => sendWebhook(to, text), (r) => {
@@ -148,7 +191,7 @@ module.exports = function createAlerts(S) {
   //  · 수집 서버가 꺼질 때까지 살아 있던 대상 → 켠 뒤 정해 둔 시간 안에 돌아오지 않으면 "응답 없음"으로 알린다 (꺼져 있는 사이에 죽은 서버를 놓치지 않게).
   const START_AT = Date.now();
   const aliveUntil = Math.max(Number(storage.getSetting('aliveAt')) || 0, ...[...targets.values()].map((t) => t.last || 0)); // 수집 서버가 마지막으로 살아 있던 때
-  for (const t of targets.values()) if (t.kind !== 'url' && t.kind !== 'web' && t.kind !== 'mw' && t.last && aliveUntil - t.last > 60000) alertState.set(`alive:${t.kind}:${t.name}`, true);
+  for (const t of targets.values()) if (!['url', 'web', 'mw', 'job'].includes(t.kind) && t.last && aliveUntil - t.last > 60000) alertState.set(`alive:${t.kind}:${t.name}`, true);
   setInterval(() => storage.setSetting('aliveAt', Date.now()), 20000).unref();
   const firing = new Map(); // 지금 이어지고 있는 알림: key → { level, title, detail, target, since, last }
   // 켜져 있던 알림은 저장해 두었다가 다시 켤 때 되살린다. 그래야 꺼져 있는 사이에 풀린 문제가 "해소"로 기록된다 (되살리지 않으면 "심각"만 남는다).
@@ -222,16 +265,15 @@ module.exports = function createAlerts(S) {
 
   // ---------- 직접 만든 알림 조건 ----------
   // 기본 항목(위의 rules)으로 부족할 때, 지표·방향·기준값·지속 시간·등급을 골라 만든 조건
-  const CUSTOM_METRICS = { server: ['cpu', 'mem', 'disk', 'rx', 'tx', 'procs', 'gpu', 'gpuTemp', 'ioUtil', 'inode'], app: ['tps', 'avg', 'errRate', 'errs', 'active', 'heapMb', 'heapPct', 'lag', 'gcMs', 'threads', 'poolUse', 'poolWait'] };
-  const METRIC_LABEL = { ioUtil: '디스크가 바쁜 정도', inode: '파일 개수 한도(inode) 사용률', cpu: 'CPU 사용률', mem: '메모리 사용률', disk: '디스크 사용률', rx: '네트워크 수신', tx: '네트워크 송신', procs: '실행 중인 프로그램 수', gpu: 'GPU 사용률', gpuTemp: 'GPU 온도', tps: '초당 처리량', avg: '평균 응답시간', errRate: '에러율', errs: '실패한 요청 수', active: '처리 중인 요청', heapMb: '힙 메모리 사용량', heapPct: '힙 메모리 사용률', lag: '이벤트 루프 지연', gcMs: 'GC 에 쓴 시간', threads: '스레드 수', poolUse: 'DB 커넥션 풀 사용률', poolWait: 'DB 커넥션 대기 시간' };
-  const METRIC_UNIT = { ioUtil: '%', inode: '%', cpu: '%', mem: '%', disk: '%', rx: 'KB/s', tx: 'KB/s', procs: '개', gpu: '%', gpuTemp: '℃', tps: '건/초', avg: 'ms', errRate: '%', errs: '건', active: '건', heapMb: 'MB', heapPct: '%', lag: 'ms', gcMs: 'ms/초', threads: '개', poolUse: '%', poolWait: 'ms' };
+  const CUSTOM = require('./custom-metrics');
+  const metricOf = (kind, id) => (Object.hasOwn(CUSTOM, kind) ? CUSTOM[kind].find((m) => m[0] === id) : null);
   const cleanCustom = (list) =>
     (Array.isArray(list) ? list : [])
-      .filter((r) => r && CUSTOM_METRICS[r.kind] && CUSTOM_METRICS[r.kind].includes(r.metric) && isFinite(Number(r.value)))
+      .filter((r) => r && metricOf(r.kind, r.metric) && r.value !== '' && r.value != null && isFinite(Number(r.value)))
       .slice(0, 50)
       .map((r) => ({
         id: typeof r.id === 'string' && /^[a-f0-9]{10}$/.test(r.id) ? r.id : crypto.randomBytes(5).toString('hex'),
-        name: String(r.name || '').replace(/[\u0000-\u001f]/g, ' ').trim().slice(0, 60) || METRIC_LABEL[r.metric],
+        name: String(r.name || '').replace(/[\u0000-\u001f]/g, ' ').trim().slice(0, 60) || metricOf(r.kind, r.metric)[1],
         kind: r.kind, target: String(r.target || '').slice(0, 100), metric: r.metric, op: r.op === '<=' ? '<=' : '>=',
         value: Number(r.value), for: Math.max(0, Math.min(3600, Math.round(Number(r.for) || 0))), level: ['warning', 'serious', 'critical'].includes(r.level) ? r.level : 'warning',
       }));
@@ -240,10 +282,10 @@ module.exports = function createAlerts(S) {
   function checkCustom(kind, name, values) {
     for (const r of customRules) {
       if (r.kind !== kind || (r.target && r.target !== name) || !(r.metric in values)) continue;
-      const v = values[r.metric];
+      const v = values[r.metric], m = metricOf(kind, r.metric);
       const hit = v != null && isFinite(v) && (r.op === '<=' ? v <= r.value : v >= r.value);
       const key = customKey(r, name);
-      setAlert(key, held(key, hit, r.for), r.level, r.name, `${METRIC_LABEL[r.metric]} ${v == null ? '–' : Number(v.toFixed(1))}${METRIC_UNIT[r.metric]} (기준 ${r.value}${METRIC_UNIT[r.metric]} ${r.op === '<=' ? '이하' : '이상'})`, { kind, name }, true);
+      setAlert(key, held(key, hit, r.for), r.level, r.name, `${m[1]} ${v == null ? '–' : Number(v.toFixed(1))}${m[2]} (기준 ${r.value}${m[2]} ${r.op === '<=' ? '이하' : '이상'})`, { kind, name }, true);
     }
   }
   // 조건을 지우거나 바꾸면 그 조건으로 울리던 알림은 조용히 내린다
@@ -254,15 +296,31 @@ module.exports = function createAlerts(S) {
     customRules = next;
     storage.setSetting('customRules', customRules);
   }
+  // 하나씩 더하고 지운다: 화면이 가진 목록이 낡았거나 비어 있어도 다른 조건을 건드리지 않는다
+  function addCustomRule(r) {
+    const [one] = cleanCustom([{ ...(r && typeof r === 'object' ? r : {}), id: undefined }]);
+    if (!one) return { error: '대상 종류 · 지표 · 기준값(숫자)을 확인해 주세요' };
+    if (customRules.length >= 50) return { error: '조건은 50개까지 만들 수 있습니다. 쓰지 않는 것을 지워 주세요' };
+    setCustomRules([...customRules, one]);
+    return { rule: one };
+  }
+  function delCustomRule(id) {
+    const old = customRules.find((r) => r.id === id);
+    if (old) setCustomRules(customRules.filter((r) => r !== old));
+    return old || null;
+  }
   const customState = () => customRules.map((r) => ({ ...r, firing: [...alertState].filter(([k, on]) => on && k.startsWith(`custom:${r.id}:`)).map(([k]) => k.slice(`custom:${r.id}:`.length)) }));
 
   // 연결 끊김 감지 (1초마다 불린다)
+  let aliveAt = 0, resumedAt = 0;
   function checkAlive(now) {
+    if (aliveAt && now - aliveAt > 3000) resumedAt = now; // 1초마다 불려야 하는데 늦었다 = 내가 멈춰 있었다. 이때부터 다시 센다
+    aliveAt = now;
     for (const t of targets.values()) {
-      if (t.kind === 'url' || t.kind === 'web' || t.kind === 'mw') continue; // URL과 미들웨어는 수집 서버가 직접 확인하고, 브라우저는 방문자가 없으면 조용한 것이 정상이다
+      if (['url', 'web', 'mw', 'job'].includes(t.kind)) continue; // URL과 미들웨어는 수집 서버가 직접 확인하고, 브라우저는 방문자가 없으면 조용한 것이 정상이다
       if (t.kind === 'app' && t.os === 'otel') continue; // OpenTelemetry 앱은 요청이 있을 때만 보낸다. 조용한 것이 정상이다
       // 켜기 전부터 끊겨 있던 대상은 그대로 "끊김"으로 두고, 나머지는 켠 시각부터 센다 (켜자마자 한꺼번에 울리지 않게)
-      const silent = S.rules.silent.on && now - (alertState.get(`alive:${t.kind}:${t.name}`) && t.last < START_AT ? t.last : Math.max(t.last, START_AT)) > S.rules.silent.value * 1000;
+      const silent = S.rules.silent.on && now - (alertState.get(`alive:${t.kind}:${t.name}`) ? t.last : Math.max(t.last, START_AT, resumedAt)) > S.rules.silent.value * 1000;
       const tg = { kind: t.kind, name: t.name };
       // 게임은 플레이를 멈추면 끊기는 것이 정상이라 낮은 등급으로 알린다
       if (t.kind === 'game') setAlert(`alive:game:${t.name}`, silent, 'warning', '게임 연결 끊김', `플레이 종료 또는 ${S.rules.silent.value}초 이상 미수신`, tg);
@@ -270,5 +328,5 @@ module.exports = function createAlerts(S) {
     }
   }
 
-  Object.assign(S, { hushAlert, firingList, ackAlert, unackAlert, deliver, muteState, setMute, endMute, publicRules, ruleOf, heldSince, held, procKey, watchHit, checkWatches, LEVEL_LABEL, mailTo, queueMail, notify, pushEvent, alertState, START_AT, aliveUntil, firing, setAlert, CUSTOM_METRICS, METRIC_LABEL, METRIC_UNIT, cleanCustom, customKey, checkCustom, setCustomRules, customState, checkAlive });
+  Object.assign(S, { addCustomRule, delCustomRule, hushAlert, firingList, ackAlert, unackAlert, deliver, muteState, setMute, endMute, schedNow, setMuteSched, publicRules, ruleOf, heldSince, held, procKey, watchHit, checkWatches, LEVEL_LABEL, mailTo, queueMail, notify, pushEvent, alertState, START_AT, aliveUntil, firing, setAlert, cleanCustom, customKey, checkCustom, setCustomRules, customState, checkAlive });
 };

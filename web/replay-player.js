@@ -12,7 +12,7 @@
   const style = document.createElement('style');
   style.textContent = `
   .rp-back { position: fixed; inset: 0; z-index: 200; background: rgba(0,0,0,.72); display: flex; align-items: center; justify-content: center; }
-  .rp { width: min(1500px, 96vw); height: min(940px, 94vh); background: var(--surface, #191919); color: var(--ink, #efefef); border: 1px solid var(--line, #333); border-radius: 10px; display: flex; flex-direction: column; overflow: hidden; }
+  .rp { width: min(1500px, calc(96vw / var(--z, 1))); height: min(940px, calc(94vh / var(--z, 1))); background: var(--surface, #191919); color: var(--ink, #efefef); border: 1px solid var(--line, #333); border-radius: 10px; display: flex; flex-direction: column; overflow: hidden; }
   .rp-head { display: flex; align-items: center; gap: 10px; padding: 10px 14px; border-bottom: 1px solid var(--line, #333); }
   .rp-head .rp-url { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; background: var(--surface-2, #222); border-radius: 6px; padding: 4px 10px; font-size: 12px; }
   .rp-main { flex: 1; min-height: 0; display: flex; }
@@ -35,9 +35,9 @@
   .rp-it { display: flex; gap: 8px; width: 100%; text-align: left; background: none; border: 0; border-left: 3px solid transparent; color: inherit; font: inherit; font-size: 12.5px; padding: 6px 10px; cursor: pointer; }
   .rp-it:hover { background: var(--surface-2, #222); }
   .rp-it.now { border-left-color: #338ced; background: var(--surface-2, #222); }
-  .rp-it .t { flex: none; width: 38px; color: #999; font-variant-numeric: tabular-nums; }
+  .rp-it .t { flex: none; width: 38px; color: var(--ink-2, #999); font-variant-numeric: tabular-nums; }
   .rp-it .x { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .rp-it.k7 .x { color: #ff7b7c; }
+  .rp-it.k7 .x { color: var(--crit, #ff7b7c); }
   .rp-ctl { display: flex; align-items: center; gap: 12px; padding: 10px 14px; border-top: 1px solid var(--line, #333); flex-wrap: wrap; }
   .rp-time { font-size: 12.5px; font-variant-numeric: tabular-nums; min-width: 96px; }
   .rp-bar { flex: 1; min-width: 200px; height: 18px; position: relative; cursor: pointer; }

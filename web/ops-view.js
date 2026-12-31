@@ -5,7 +5,7 @@
   let days = 30;
   let auditQ = { user: '', q: '' };
 
-  async function loadUsage() {
+  async function loadUsage(auto) {
     const res = await fetch('/api/usage?days=' + days).catch(() => null);
     if (!res || !res.ok || !showing('usage')) return;
     const d = await res.json();
@@ -18,19 +18,19 @@
     const hasPrice = Object.values(p).some((v) => v > 0);
     const cost = ['server', 'net', 'app', 'db', 'mw', 'web', 'game'].reduce((a, k) => a + (byKind[k] || 0) * (p[k] || 0), 0) + gb * (p.gb || 0);
     const peak = Math.max(1, ...d.daily.map((x) => x.bytes));
-    const editing = el.querySelector('.usPrice') && el.contains(document.activeElement);
-    if (editing) return; // 단가를 적는 중에는 화면을 갈아엎지 않는다
+    const price = el.querySelector('.usPrice');
+    if (auto && price && typing(price)) return; // 단가를 적는 중에는 화면을 갈아엎지 않는다
     el.innerHTML =
       `<div class="verdict">최근 <b>${d.days}일</b> 동안 대상 <b>${d.targets.length}개</b>에서 <b>${fmtBytes(total)}</b> 를 받았습니다 — 서버 ${byKind.server || 0} · 네트워크 장비 ${byKind.net || 0} · 애플리케이션 ${byKind.app || 0} · 데이터베이스 ${byKind.db || 0} · 미들웨어 ${byKind.mw || 0} · 게임 ${byKind.game || 0}.` +
       (hasPrice ? ` 아래 단가로 계산한 이 기간의 예상 요금은 <b>${won(cost)}</b> 입니다.` : '') + '</div>' +
       `<div style="display:flex;gap:6px;margin:10px 0">${[7, 30, 90].map((n) => `<button class="chip" data-days="${n}" aria-pressed="${days === n}">최근 ${n}일</button>`).join('')}</div>` +
       '<div class="panel"><h2>날짜별 받은 데이터 양 <span class="note">막대 하나 = 하루</span></h2>' +
-      `<div style="display:flex;align-items:flex-end;gap:2px;height:90px">${d.daily.map((x) => `<div title="${x.day} · ${fmtBytes(x.bytes)}" style="flex:1;max-width:28px;height:${Math.max(2, (x.bytes / peak) * 100)}%;background:${C.blue};border-radius:2px 2px 0 0"></div>`).join('') || '<div class="note">아직 기록이 없습니다.</div>'}</div>` +
+      `<div style="display:flex;align-items:flex-end;gap:2px;height:90px">${d.daily.map((x) => `<div title="${x.day} · ${fmtBytes(x.bytes)}" style="flex:1;max-width:28px;height:${Math.max(2, (x.bytes / peak) * 100)}%;background:var(--blue);border-radius:2px 2px 0 0"></div>`).join('') || '<div class="note">아직 기록이 없습니다.</div>'}</div>` +
       (d.daily.length ? `<div class="note" style="display:flex;justify-content:space-between"><span>${d.daily[0].day}</span><span>가장 많은 날 ${fmtBytes(peak)}</span><span>${d.daily.at(-1).day}</span></div>` : '') + '</div>' +
       '<div class="panel" style="margin-top:10px"><h2>대상별 사용량 <span class="note">많이 보낸 순서</span></h2>' +
       (d.targets.length
         ? '<table class="rules"><thead><tr><th>종류</th><th>이름</th><th class="r">받은 양</th><th>비중</th><th class="r">보낸 횟수</th><th class="r">보낸 날 수</th><th class="r">마지막</th></tr></thead><tbody>' +
-          d.targets.map((t) => `<tr><td>${KIND[t.kind] || t.kind}</td><td><b>${esc(t.name)}</b></td><td class="r">${fmtBytes(t.bytes)}</td><td><div class="stack" style="width:140px;display:inline-flex;vertical-align:middle"><i style="flex:${Math.max(0.5, (t.bytes / (total || 1)) * 100)};background:${C.blue}"></i><i style="flex:${100 - (t.bytes / (total || 1)) * 100};background:var(--surface-2)"></i></div> ${((t.bytes / (total || 1)) * 100).toFixed(0)}%</td><td class="r">${t.msgs.toLocaleString()}</td><td class="r">${t.days}일</td><td class="r">${t.last}</td></tr>`).join('') + '</tbody></table>'
+          d.targets.map((t) => `<tr><td>${KIND[t.kind] || t.kind}</td><td><b>${esc(t.name)}</b></td><td class="r">${fmtBytes(t.bytes)}</td><td><div class="stack" style="width:140px;display:inline-flex;vertical-align:middle"><i style="flex:${Math.max(0.5, (t.bytes / (total || 1)) * 100)};background:var(--blue)"></i><i style="flex:${100 - (t.bytes / (total || 1)) * 100};background:var(--surface-2)"></i></div> ${((t.bytes / (total || 1)) * 100).toFixed(0)}%</td><td class="r">${t.msgs.toLocaleString()}</td><td class="r">${t.days}일</td><td class="r">${t.last}</td></tr>`).join('') + '</tbody></table>'
         : '<div class="empty">아직 기록이 없습니다. 에이전트가 데이터를 보내면 30초 안에 나타납니다.</div>') +
       '<div class="note" style="margin-top:6px">브라우저 모니터링이 보낸 데이터와 URL 확인은 여기에 포함되지 않습니다.</div></div>' +
       '<div class="panel usPrice" style="margin-top:10px"><h2>요금 계산 <span class="note">단가를 넣으면 위 사용량으로 예상 요금을 계산합니다 (0 = 계산 안 함)</span></h2>' +
@@ -122,5 +122,5 @@
     if (k === 'usage') loadUsage();
     if (k === 'audit') loadAudit();
   }, 300);
-  setInterval(() => { if (showing('usage')) loadUsage(); if (showing('audit')) loadAudit(); }, 15000);
+  setInterval(() => { if (showing('usage')) loadUsage(true); if (showing('audit')) loadAudit(); }, 15000);
 })();

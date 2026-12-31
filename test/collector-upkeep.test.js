@@ -3,25 +3,8 @@ const { test, before, after } = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
-const http = require('node:http');
-const { start, sleep, until, sample, tx } = require('./helper');
+const { start, sleep, until, sample, tx, receiver } = require('./helper');
 
-// 요청을 받아 적어 두는 작은 서버. reply(req, 몇 번째) 가 { status, body, wait } 를 정한다.
-function receiver(reply = () => ({})) {
-  return new Promise((ok) => {
-    const hits = [];
-    const s = http.createServer((req, res) => {
-      let b = '';
-      req.on('data', (d) => (b += d));
-      req.on('end', () => {
-        hits.push({ method: req.method, url: req.url, body: b });
-        const r = reply(req, hits.filter((h) => h.url === req.url).length) || {};
-        setTimeout(() => { res.writeHead(r.status || 200, { 'content-type': 'text/html; charset=utf-8' }); res.end(r.body || 'ok'); }, r.wait || 0);
-      });
-    });
-    s.listen(0, '127.0.0.1', () => ok({ url: `http://127.0.0.1:${s.address().port}`, hits, at: (p) => hits.filter((h) => h.url === p), close: () => new Promise((r) => { s.closeAllConnections(); s.close(r); }) }));
-  });
-}
 const full = (name) => sample(name, { disks: [{ name: '/', total: 100e9, used: 99e9 }] }); // 디스크 99%
 const LEVELS = ['critical', 'serious', 'warning', 'ok'];
 

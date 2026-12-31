@@ -25,9 +25,10 @@ public final class Hooks {
   private Hooks() { }
 
   // 계측 종류 (WatchingWeaver 가 끼워 넣는 코드의 첫 번째 인자)
-  public static final int SQL = 1, SERVLET = 2, EXCHANGE = 3, URLCONN = 4, HTTPCLIENT = 5, POOL = 6, HTTPASYNC = 7, OKHTTP = 8, OKENQ = 9, OKCHAIN = 10, APACHE4 = 11, APACHE5 = 12;
+  public static final int SQL = 1, SERVLET = 2, EXCHANGE = 3, URLCONN = 4, HTTPCLIENT = 5, POOL = 6, HTTPASYNC = 7, OKHTTP = 8, OKENQ = 9, OKCHAIN = 10, APACHE4 = 11, APACHE5 = 12, URLOPEN = 13;
 
   public static volatile boolean on = false; // 에이전트가 준비를 마치면 켠다
+  public static volatile boolean rumLink = true; // WATCHING_RUM_LINK=0: 응답에 브라우저 화면과 잇는 번호를 적지 않는다
   public static volatile boolean clientIp = true; // WATCHING_CLIENT_IP=0: 접속한 쪽의 주소를 보내지 않는다
   public static volatile boolean sqlRaw = false; // WATCHING_SQL_RAW=1: SQL 원문도 함께 기록
 
@@ -79,6 +80,8 @@ public final class Hooks {
     int mid = -1, n, kids; // 함수: 함수 번호 · 이어서 부른 횟수 · 이 함수가 부른 것의 수
     long ns; // 함수: 걸린 시간의 합
     Step up, last; // 함수: 부른 함수 · 마지막으로 부른 것
+    boolean open; // HttpURLConnection: 연결만 하고(본문을 보내는 중) 아직 응답을 받지 않았다
+    String tp; // 상대 서비스에 실어 보낼 추적 번호 (traceparent)
     int via; // 0 보통, 1 OkHttp, 2 기다리지 않는 호출(끝나는 시각을 나중에 적는다), 3 OkHttp enqueue, 4 Apache HttpClient 4, 5 Apache HttpClient 5
     Pending pending; // via 3: 다른 스레드에서 응답이 올 때 마무리할 것
     Step outer;
@@ -106,7 +109,8 @@ public final class Hooks {
           case SQL: return sqlEnter(s, self, a0);
           case SERVLET: return s.tx != null ? null : servletEnter(s, a0, a1);
           case EXCHANGE: return s.tx != null ? null : arrive(s, kind, exchangeInfo(a0), a0, null, true);
-          case URLCONN: return urlEnter(s, self);
+          case URLCONN: return urlEnter(s, self, false);
+          case URLOPEN: return urlEnter(s, self, true);
           case HTTPCLIENT: return clientEnter(s, a0);
           case HTTPASYNC: { Object c = clientEnter(s, a0); if (c instanceof Step) ((Step) c).via = 2; return c; }
           case OKHTTP: return okEnter(s, self);
@@ -303,6 +307,7 @@ public final class Hooks {
       }
     }
     if (info[3] != null && !info[3].isEmpty()) tx.rum = cut(info[3], 32);
+    else if (rumLink && info.length > 8 && fromScript(info)) link(kind, resp, tx.id);
     if (clientIp) { tx.ip = info[4]; String f = info[5]; tx.fwd = f != null && f.length() > 300 ? f.substring(f.length() - 300) : f; }
     tx.start = System.currentTimeMillis();
     tx.t0 = System.nanoTime();
@@ -511,12 +516,24 @@ public final class Hooks {
     st.el = Math.round(ns / 1e6);
     Tx tx = s.tx;
     if (tx != null) {
-      if (sql) { tx.sqlNs += ns; tx.sqlCount++; } else tx.apiNs += ns;
+      if (sql) { tx.sqlNs += ns; tx.sqlCount++; } else tx.apiNs += ns - st.ns; // ns: 연결할 때 이미 더한 시간
       tx.current = st.outer;
     }
     st.outer = null;
     Object self = st.self;
     st.self = null;
+    if (st.via >= 4 && self != null) { try { callWith(self, "removeHeaders", new Class<?>[] { String.class }, TP); } catch (Throwable e) { } }
+    if (st.open) {
+      if (t == null) { st.ns = ns; return; } // 연결만 했다: 응답을 받을 때 이어서 잰다
+      st.open = false;
+    }
+    // HttpURLConnection 은 4xx · 5xx 도 예외로 알린다. 응답은 받은 것이므로 다른 방식의 호출과 똑같이 상태로 적는다 (예외의 글에는 주소가 ? 뒤까지 통째로 들어 있기도 하다)
+    if (t instanceof java.io.IOException && self instanceof java.net.HttpURLConnection && (t instanceof java.io.FileNotFoundException || String.valueOf(t.getMessage()).startsWith("Server returned HTTP response code"))) {
+      try {
+        int code = ((java.net.HttpURLConnection) self).getResponseCode(); // 이미 받은 값
+        if (code >= 400) { st.status = code; if (code >= 500) st.err = "HTTP " + code; return; }
+      } catch (Throwable e) { }
+    }
     if (t != null) {
       st.err = message(t);
       st.stack = stack(t);
@@ -552,8 +569,9 @@ public final class Hooks {
   // =====================================================================
 
   static final WeakMap PREPARED = new WeakMap(); // 문장 객체 → SQL
-  static final WeakMap TARGETS = new WeakMap(); // 커넥션 객체 → "db이름@호스트"
-  static final ConcurrentHashMap<String, String> SHAPES = new ConcurrentHashMap<String, String>();
+  static final WeakMap TARGETS = new WeakMap(); // 커넥션 객체 → Db
+  static final class Db { final String name; final Sql how; Db(String name, Sql how) { this.name = name; this.how = how; } } // 접속한 DB: 이름과 문법
+  static final Db UNKNOWN_DB = new Db("db", Sql.PG);
 
   static Object sqlEnter(State s, Object self, Object a0) {
     Tx tx = s.tx;
@@ -561,8 +579,8 @@ public final class Hooks {
     if (s.sqlDepth > 0) { s.sqlDepth++; return NESTED_SQL; }
     String sql = a0 instanceof String ? (String) a0 : (String) PREPARED.get(self);
     if (sql != null && sql.trim().isEmpty()) { s.sqlDepth = 1; return NESTED_SQL; } // 풀이 연결이 살아 있는지 확인하려고 보내는 빈 문장은 기록하지 않는다
-    String target = target(self);
-    Step st = begin(s, tx, "sql", sql == null ? "(SQL 문장을 알 수 없음)" : shape(sql), target);
+    Db db = target(self);
+    Step st = begin(s, tx, "sql", sql == null ? "(SQL 문장을 알 수 없음)" : Sql.shape(sql, db.how), db.name);
     if (sqlRaw && sql != null) st.raw = cut(sql, 8000);
     s.sqlDepth = 1;
     return st;
@@ -571,7 +589,7 @@ public final class Hooks {
   static volatile Method mGetConnection, mGetMetaData, mGetURL;
 
   // 문장 객체 → 커넥션 → 접속 주소에서 "db이름@호스트" 를 얻는다. 커넥션마다 한 번만 계산한다.
-  static String target(Object stmt) {
+  static Db target(Object stmt) {
     try {
       if (mGetConnection == null) {
         ClassLoader pl = ClassLoader.getPlatformClassLoader();
@@ -580,15 +598,15 @@ public final class Hooks {
         mGetConnection = Class.forName("java.sql.Statement", false, pl).getMethod("getConnection");
       }
       Object conn = mGetConnection.invoke(stmt);
-      if (conn == null) return "db";
+      if (conn == null) return UNKNOWN_DB;
       Object tg = TARGETS.get(conn);
-      if (tg != null) return (String) tg;
-      String name = "db";
-      try { name = targetOfUrl((String) mGetURL.invoke(mGetMetaData.invoke(conn))); } catch (Throwable e) { }
-      TARGETS.put(conn, name);
-      return name;
+      if (tg != null) return (Db) tg;
+      Db db = UNKNOWN_DB;
+      try { String url = (String) mGetURL.invoke(mGetMetaData.invoke(conn)); db = new Db(targetOfUrl(url), Sql.of(url)); } catch (Throwable e) { }
+      TARGETS.put(conn, db);
+      return db;
     } catch (Throwable e) {
-      return "db";
+      return UNKNOWN_DB;
     }
   }
 
@@ -629,47 +647,6 @@ public final class Hooks {
     return cut((db == null || db.isEmpty() ? kind : db) + "@" + host, 100);
   }
 
-  // 값은 보내지 않는다: 문자열 · 숫자 상수는 ? 로 바꾸고 문장 모양만 남긴다 (Node.js 에이전트와 같은 규칙)
-  public static String shape(String sql) {
-    boolean small = sql.length() <= 4000;
-    if (small) { String hit = SHAPES.get(sql); if (hit != null) return hit; }
-    int n = sql.length();
-    StringBuilder o = new StringBuilder(Math.min(n, 4096));
-    boolean space = false;
-    for (int i = 0; i < n && o.length() < 4000; i++) {
-      char c = sql.charAt(i);
-      if (c == '\'') {
-        int j = i + 1;
-        while (j < n) {
-          if (sql.charAt(j) == '\'') { if (j + 1 < n && sql.charAt(j + 1) == '\'') j += 2; else break; }
-          else j++;
-        }
-        if (j >= n) { o.append(c); continue; } // 닫히지 않은 따옴표는 그대로 둔다
-        if (space && o.length() > 0) o.append(' ');
-        space = false;
-        o.append('?');
-        i = j;
-      } else if (c >= '0' && c <= '9' && !(i > 0 && (word(sql.charAt(i - 1)) || sql.charAt(i - 1) == '$'))) {
-        int j = i;
-        while (j < n && digit(sql.charAt(j))) j++;
-        if (j + 1 < n && sql.charAt(j) == '.' && digit(sql.charAt(j + 1))) { j++; while (j < n && digit(sql.charAt(j))) j++; }
-        if (space && o.length() > 0) o.append(' ');
-        space = false;
-        if (j < n && word(sql.charAt(j))) o.append(sql, i, j); else o.append('?');
-        i = j - 1;
-      } else if (c == ' ' || c == '\n' || c == '\r' || c == '\t' || c == '\f') {
-        space = true;
-      } else {
-        if (space && o.length() > 0) o.append(' ');
-        space = false;
-        o.append(c);
-      }
-    }
-    String out = o.toString();
-    if (small && SHAPES.size() < 2000) SHAPES.put(sql, out);
-    return out;
-  }
-
   static boolean digit(char c) { return c >= '0' && c <= '9'; }
   static boolean word(char c) { return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_'; }
 
@@ -692,7 +669,7 @@ public final class Hooks {
     @Override protected Method[] computeValue(Class<?> c) {
       try {
         Class<?> i = iface(c, ".servlet.http.HttpServletResponse");
-        return i == null ? new Method[0] : new Method[] { i.getMethod("getStatus") };
+        return i == null ? new Method[0] : new Method[] { i.getMethod("getStatus"), maybe(i, "addHeader", String.class, String.class) };
       } catch (Throwable e) { return new Method[0]; }
     }
   };
@@ -709,6 +686,25 @@ public final class Hooks {
     return null;
   }
 
+  // 화면의 스크립트(fetch · XHR)가 부른 요청인가. http 사이트에서는 브라우저가 sec-fetch-* 를 보내지 않으므로 referer 와 accept 로 본다
+  static boolean fromScript(String[] info) {
+    String dest = info[8], site = info[9], ref = info[10], accept = info[6];
+    if (dest != null && !dest.isEmpty()) return "empty".equals(dest) && "same-origin".equals(site);
+    return ref != null && !ref.isEmpty() && !(accept != null && (accept.startsWith("text/html") || accept.startsWith("text/css") || accept.startsWith("image/")));
+  }
+
+  // 브라우저의 서버 호출과 이 요청을 잇는 번호를 응답에 적는다. (요청에 헤더를 보태면 다른 사이트로 넘어가는 내려받기가 브라우저에서 막힌다)
+  static void link(int kind, Object resp, String id) {
+    try {
+      String v = "watching;desc=\"" + id + "\"";
+      if (kind == SERVLET) { Method[] m = resp == null ? null : SERVLET_RESP.get(resp.getClass()); if (m != null && m.length > 1 && m[1] != null) m[1].invoke(resp, "Server-Timing", v); }
+      else if (kind == EXCHANGE && resp != null) {
+        Method[] m = exchangeMethods(resp);
+        if (m != null) { @SuppressWarnings("unchecked") Map<String, List<String>> h = (Map<String, List<String>>) m[5].invoke(resp); h.put("Server-timing", new java.util.ArrayList<String>(java.util.Collections.singletonList(v))); }
+      }
+    } catch (Throwable e) { }
+  }
+
   static Method maybe(Class<?> i, String name, Class<?>... types) { try { return i.getMethod(name, types); } catch (Throwable e) { return null; } }
 
   static String[] servletInfo(Object req) throws Exception {
@@ -716,7 +712,8 @@ public final class Hooks {
     Method[] m = SERVLET_REQ.get(req.getClass());
     if (m.length == 0) return null;
     return new String[] { (String) m[0].invoke(req), (String) m[1].invoke(req), (String) m[2].invoke(req, "traceparent"), (String) m[2].invoke(req, "x-watching-rum"),
-      clientIp ? (String) m[3].invoke(req) : null, clientIp ? (String) m[2].invoke(req, "x-forwarded-for") : null, (String) m[2].invoke(req, "accept"), m[9] == null ? null : (String) m[9].invoke(req) };
+      clientIp ? (String) m[3].invoke(req) : null, clientIp ? (String) m[2].invoke(req, "x-forwarded-for") : null, (String) m[2].invoke(req, "accept"), m[9] == null ? null : (String) m[9].invoke(req),
+      (String) m[2].invoke(req, "sec-fetch-dest"), (String) m[2].invoke(req, "sec-fetch-site"), (String) m[2].invoke(req, "referer") };
   }
 
   static int servletStatus(Object resp) throws Exception {
@@ -725,7 +722,7 @@ public final class Hooks {
     return m.length == 0 ? 0 : ((Number) m[0].invoke(resp)).intValue();
   }
 
-  static volatile Method[] mExchange; // com.sun.net.httpserver.HttpExchange 의 { getRequestMethod, getRequestURI, getRequestHeaders, getResponseCode, getRemoteAddress }
+  static volatile Method[] mExchange; // com.sun.net.httpserver.HttpExchange 의 { getRequestMethod, getRequestURI, getRequestHeaders, getResponseCode, getRemoteAddress, getResponseHeaders }
 
   static Method[] exchangeMethods(Object ex) throws Exception {
     Method[] m = mExchange;
@@ -733,7 +730,7 @@ public final class Hooks {
     Class<?> c = ex.getClass();
     while (c != null && !c.getName().equals("com.sun.net.httpserver.HttpExchange")) c = c.getSuperclass();
     if (c == null) return null;
-    m = new Method[] { c.getMethod("getRequestMethod"), c.getMethod("getRequestURI"), c.getMethod("getRequestHeaders"), c.getMethod("getResponseCode"), c.getMethod("getRemoteAddress") };
+    m = new Method[] { c.getMethod("getRequestMethod"), c.getMethod("getRequestURI"), c.getMethod("getRequestHeaders"), c.getMethod("getResponseCode"), c.getMethod("getRemoteAddress"), c.getMethod("getResponseHeaders") };
     mExchange = m;
     return m;
   }
@@ -745,7 +742,8 @@ public final class Hooks {
     java.net.URI uri = (java.net.URI) m[1].invoke(ex);
     Object h = m[2].invoke(ex);
     return new String[] { (String) m[0].invoke(ex), uri == null ? "/" : uri.getRawPath(), header(h, "Traceparent"), header(h, "X-watching-rum"),
-      clientIp ? peer(m[4].invoke(ex)) : null, clientIp ? header(h, "X-forwarded-for") : null, header(h, "Accept"), null };
+      clientIp ? peer(m[4].invoke(ex)) : null, clientIp ? header(h, "X-forwarded-for") : null, header(h, "Accept"), null,
+      header(h, "Sec-fetch-dest"), header(h, "Sec-fetch-site"), header(h, "Referer") };
   }
 
   static String peer(Object at) {
@@ -801,18 +799,123 @@ public final class Hooks {
 
   static final WeakMap CALLED = new WeakMap(); // 이미 기록한 HttpURLConnection (getInputStream 은 여러 번 불린다)
 
-  static Object urlEnter(State s, Object self) {
+  // opening: 본문을 보내려고 먼저 연결하는 때(getOutputStream · connect). 구간을 여기서 열어 두고, 응답을 받을 때(getInputStream) 이어서 잰다.
+  static Object urlEnter(State s, Object self, boolean opening) {
     Tx tx = s.tx;
     if (tx == null || !(self instanceof java.net.HttpURLConnection)) return null;
     if (s.apiDepth > 0) { s.apiDepth++; return NESTED_API; }
-    if (CALLED.get(self) != null) return null;
-    CALLED.put(self, Boolean.TRUE);
+    Object seen = CALLED.get(self);
+    if (seen != null) {
+      Step old = seen instanceof Step ? (Step) seen : null;
+      if (opening || old == null || !old.open || old.i < 0 || old.i >= tx.steps.size() || tx.steps.get(old.i) != old) return null;
+      old.open = false;
+      old.self = self;
+      old.outer = tx.current;
+      tx.current = old;
+      s.apiDepth = 1;
+      return old;
+    }
     java.net.HttpURLConnection c = (java.net.HttpURLConnection) self;
     java.net.URL u = c.getURL();
     Step st = begin(s, tx, "api", c.getRequestMethod() + " " + route(u.getPath()), hostOf(u.getHost(), u.getPort(), u.getProtocol()));
+    CALLED.put(self, st);
     st.self = self;
+    st.open = opening;
     s.apiDepth = 1;
+    try { if (c.getRequestProperty(TP) == null) c.setRequestProperty(TP, token(tx, st)); } catch (Throwable e) { } // 이미 연결했으면 실을 수 없다
     return st;
+  }
+
+  // =====================================================================
+  // 추적 번호를 상대 서비스에 넘기기: 이 앱이 부른 다른 앱의 기록이 같은 흐름으로 이어지게 한다 (W3C traceparent)
+  // 애플리케이션이 직접 실은 traceparent 가 있으면 건드리지 않는다.
+  // =====================================================================
+  static final String TP = "traceparent";
+  static final WeakMap CARRY = new WeakMap(); // OkHttp 의 호출 객체 → 실어 보낼 번호
+
+  // 00-<추적 번호 32자리>-<요청 번호 12자리 + 구간 번호 4자리>-01. 줄로 남기지 못한 호출은 ffff: 어느 줄에도 붙이지 않는다
+  static String token(Tx tx, Step st) {
+    if (tx.trace == null) tx.trace = hex(ThreadLocalRandom.current().nextLong(), 16) + hex(ThreadLocalRandom.current().nextLong() | 1L, 16);
+    return "00-" + tx.trace + "-" + tx.id + hex(st.i < 0 ? 0xffff : st.i, 4) + "-01";
+  }
+
+  // 요청 객체를 추적 번호가 실린 것으로 바꿔 준다. 무슨 일이 있어도 원래 요청은 돌려준다.
+  public static Object carry(int kind, Object self, Object req) {
+    if (!on || req == null) return req;
+    try {
+      State s = TL.get();
+      if (s.busy) return req;
+      s.busy = true;
+      try {
+        if (kind == HTTPCLIENT || kind == HTTPASYNC) {
+          Tx tx = s.tx;
+          Step st = tx == null ? null : tx.current;
+          if (st == null || st.tp == null || s.apiDepth < 1) return req;
+          String tp = st.tp;
+          st.tp = null; // 안에서 자기 메서드를 다시 부른다: 한 번만
+          return jdkRequest(req, tp);
+        }
+        Object c = call(self, "call");
+        Object tp = c == null ? null : CARRY.get(c);
+        if (!(tp instanceof String)) return req;
+        CARRY.put(c, Boolean.TRUE);
+        if (req.getClass().getMethod("header", String.class).invoke(req, TP) != null) return req;
+        Object b = call(req, "newBuilder");
+        b.getClass().getMethod("header", String.class, String.class).invoke(b, TP, tp);
+        Object made = call(b, "build");
+        return made != null && made.getClass() == req.getClass() ? made : req;
+      } finally {
+        s.busy = false;
+      }
+    } catch (Throwable e) {
+      return req;
+    }
+  }
+
+  // java.net.http.HttpRequest 는 고칠 수 없다: 내용이 같고 머리글 하나가 더 있는 것을 새로 만든다 (newBuilder(요청, …) 은 JDK 16 부터 있다)
+  static Object jdkRequest(Object req, String tp) throws Exception {
+    ClassLoader pl = ClassLoader.getPlatformClassLoader();
+    Class<?> rq = Class.forName("java.net.http.HttpRequest", false, pl), bd = Class.forName("java.net.http.HttpRequest$Builder", false, pl);
+    Map<?, ?> hs = (Map<?, ?>) Class.forName("java.net.http.HttpHeaders", false, pl).getMethod("map").invoke(rq.getMethod("headers").invoke(req));
+    for (Object k : hs.keySet()) if (TP.equalsIgnoreCase(String.valueOf(k))) return req;
+    Object b = rq.getMethod("newBuilder").invoke(null);
+    bd.getMethod("uri", java.net.URI.class).invoke(b, rq.getMethod("uri").invoke(req));
+    Method header = bd.getMethod("header", String.class, String.class);
+    for (Map.Entry<?, ?> e : hs.entrySet()) for (Object v : (List<?>) e.getValue()) header.invoke(b, e.getKey(), v);
+    header.invoke(b, TP, tp);
+    java.util.Optional<?> o = (java.util.Optional<?>) rq.getMethod("timeout").invoke(req);
+    if (o.isPresent()) bd.getMethod("timeout", java.time.Duration.class).invoke(b, o.get());
+    o = (java.util.Optional<?>) rq.getMethod("version").invoke(req);
+    if (o.isPresent()) bd.getMethod("version", Class.forName("java.net.http.HttpClient$Version", false, pl)).invoke(b, o.get());
+    bd.getMethod("expectContinue", boolean.class).invoke(b, rq.getMethod("expectContinue").invoke(req));
+    String m = (String) rq.getMethod("method").invoke(req);
+    o = (java.util.Optional<?>) rq.getMethod("bodyPublisher").invoke(req);
+    if (!o.isPresent() && m.equals("GET")) bd.getMethod("GET").invoke(b);
+    else if (!o.isPresent() && m.equals("DELETE")) bd.getMethod("DELETE").invoke(b);
+    else {
+      Object body = o.isPresent() ? o.get() : Class.forName("java.net.http.HttpRequest$BodyPublishers", false, pl).getMethod("noBody").invoke(null);
+      bd.getMethod("method", String.class, Class.forName("java.net.http.HttpRequest$BodyPublisher", false, pl)).invoke(b, m, body);
+    }
+    return bd.getMethod("build").invoke(b);
+  }
+
+  // 공개된 클래스나 인터페이스에서 찾아 부른다 (구현 클래스는 공개가 아닐 수 있다)
+  static Object callWith(Object o, String m, Class<?>[] types, Object... args) throws Exception {
+    for (Class<?> c = o.getClass(); c != null; c = c.getSuperclass()) {
+      if (java.lang.reflect.Modifier.isPublic(c.getModifiers())) { try { return c.getMethod(m, types).invoke(o, args); } catch (NoSuchMethodException e) { } catch (IllegalAccessException e) { } }
+      Object v = viaIface(c, o, m, types, args);
+      if (v != NONE) return v;
+    }
+    throw new NoSuchMethodException(m);
+  }
+  static final Object NONE = new Object();
+  static Object viaIface(Class<?> c, Object o, String m, Class<?>[] types, Object[] args) throws Exception {
+    for (Class<?> i : c.getInterfaces()) {
+      try { return i.getMethod(m, types).invoke(o, args); } catch (NoSuchMethodException e) { } catch (IllegalAccessException e) { }
+      Object v = viaIface(i, o, m, types, args);
+      if (v != NONE) return v;
+    }
+    return NONE;
   }
 
   static volatile Method mReqUri, mReqMethod, mRespStatus;
@@ -830,6 +933,7 @@ public final class Hooks {
     }
     java.net.URI u = (java.net.URI) mReqUri.invoke(req);
     Step st = begin(s, tx, "api", mReqMethod.invoke(req) + " " + route(u.getRawPath()), hostOf(u.getHost(), u.getPort(), u.getScheme()));
+    st.tp = token(tx, st);
     s.apiDepth = 1;
     return st;
   }
@@ -871,6 +975,7 @@ public final class Hooks {
     } catch (Throwable e) { }
     Step st = begin(s, tx, "api", name, target);
     st.via = 1;
+    CARRY.put(self, token(tx, st));
     s.apiDepth = 1;
     return st;
   }
@@ -924,6 +1029,13 @@ public final class Hooks {
     } catch (Throwable e) { }
     Step st = begin(s, tx, "api", name, target);
     st.via = kind == APACHE4 ? 4 : 5;
+    try {
+      Class<?>[] one = { String.class };
+      if (!Boolean.TRUE.equals(callWith(req, "containsHeader", one, TP))) {
+        callWith(req, "setHeader", new Class<?>[] { String.class, kind == APACHE4 ? String.class : Object.class }, TP, token(tx, st));
+        st.self = req; // 애플리케이션이 같은 요청 객체를 다시 쓸 수 있으므로 끝나면 뺀다
+      }
+    } catch (Throwable e) { }
     s.apiDepth = 1;
     return st;
   }
@@ -985,7 +1097,8 @@ public final class Hooks {
 
   static void json(StringBuilder o, Tx tx) {
     o.append("{\"id\":").append(q(tx.id));
-    if (tx.parent != null) o.append(",\"trace\":").append(q(tx.trace)).append(",\"parent\":").append(q(tx.parent));
+    if (tx.trace != null) o.append(",\"trace\":").append(q(tx.trace));
+    if (tx.parent != null) o.append(",\"parent\":").append(q(tx.parent));
     if (tx.rum != null) o.append(",\"rum\":").append(q(tx.rum));
     if (tx.ip != null) o.append(",\"ip\":").append(q(cut(tx.ip, 64)));
     if (tx.fwd != null) o.append(",\"fwd\":").append(q(tx.fwd));

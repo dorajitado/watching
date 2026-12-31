@@ -8,15 +8,17 @@ module.exports = function createReport({ storage, targets }) {
 
   function build(from, to) {
     // 등록되기 전의 시간은 빼고 센다 (기간 중간에 추가한 대상을 '안 보냈다'고 하지 않도록)
-    const cover = (table, name, first) => { const f = Math.max(from, first || 0); const m = Math.max(1, Math.round((to - f) / 60000)); return Math.min(100, ((one(`SELECT COUNT(DISTINCT CAST(t / 60000 AS INTEGER)) AS n FROM ${table} WHERE name = ? AND t BETWEEN ? AND ?`, name, f, to).n || 0) / m) * 100); };
-    const out = { from, to, servers: [], apps: [], dbs: [], urls: [], slow: [] };
+    const cover = (table, name, first) => { const f = Math.max(from, first || 0, kept); const m = Math.max(1, Math.round((to - f) / 60000)); return Math.min(100, ((one(`SELECT COUNT(DISTINCT CAST(t / 60000 AS INTEGER)) AS n FROM ${table} WHERE name = ? AND t BETWEEN ? AND ?`, name, f, to).n || 0) / m) * 100); };
+    const kept = Date.now() - storage.keepMs; // DB · URL · SQL 의 기록은 여기까지만 남아 있다 (서버 · 애플리케이션은 요약이 더 오래 남는다)
+    const out = { from, to, servers: [], apps: [], dbs: [], urls: [], slow: [], keptFrom: from < kept - 3600000 ? kept : 0 };
+    const part = (mins, first) => Math.min(100, (mins / Math.max(1, Math.round((to - Math.max(from, first || 0)) / 60000))) * 100);
     for (const t of targets.values()) {
       if (t.kind === 'server') {
-        const r = one('SELECT AVG(cpu) AS cpu, MAX(cpu) AS cpuMax, AVG(mem) AS mem, MAX(mem) AS memMax, COUNT(*) AS n FROM server_samples WHERE name = ? AND t BETWEEN ? AND ?', t.name, from, to);
-        if (r.n) out.servers.push({ name: t.name, cover: cover('server_samples', t.name, t.first), cpu: r.cpu, cpuMax: r.cpuMax, mem: r.mem, memMax: r.memMax });
+        const r = storage.serverTotals(t.name, from, to);
+        if (r.n) out.servers.push({ name: t.name, cover: part(r.mins, t.first), cpu: r.cpu, cpuMax: r.cpuMax, mem: r.mem, memMax: r.memMax });
       } else if (t.kind === 'app') {
-        const r = one('SELECT SUM(tps) AS n, SUM(avg * tps) / NULLIF(SUM(tps), 0) AS avg, SUM(err) AS err, MAX(tps) AS peak, COUNT(*) AS rows FROM app_stats WHERE name = ? AND t BETWEEN ? AND ?', t.name, from, to);
-        if (r.rows) out.apps.push({ name: t.name, cover: cover('app_stats', t.name, t.first), n: r.n || 0, avg: r.avg, err: r.err || 0, errRate: r.n ? ((r.err || 0) / r.n) * 100 : 0, peak: r.peak || 0 });
+        const r = storage.appTotals(t.name, from, to);
+        if (r.secs) out.apps.push({ name: t.name, cover: part(r.mins, t.first), n: r.reqs, avg: r.avg, err: r.err, errRate: r.reqs ? (r.err / r.reqs) * 100 : 0, peak: r.peak });
       } else if (t.kind === 'db' && has('db_samples')) {
         const r = one('SELECT AVG(conn) AS conn, MAX(conn) AS connMax, MAX(max_conn) AS lim, AVG(tps) AS tps, MAX(waiting) AS waitMax, SUM(down) AS down, COUNT(*) AS n FROM db_samples WHERE name = ? AND t BETWEEN ? AND ?', t.name, from, to);
         const s = one('SELECT COUNT(*) AS n, MAX(ms) AS mx FROM db_slow WHERE name = ? AND t BETWEEN ? AND ?', t.name, from, to);
@@ -89,8 +91,15 @@ ${sec('알림', table(['언제', '대상', '내용'], r.alerts.list.slice(0, 15)
   return {
     build, mail,
     sched: () => sched,
-    setSched(p) {
+    setSched(p, now = Date.now()) {
+      const was = { ...sched };
       sched = { ...sched, daily: !!(p && p.daily), weekly: !!(p && p.weekly), monthly: !!(p && p.monthly), hour: Math.min(23, Math.max(0, Math.round(Number(p && p.hour)) || 0)) };
+      // 방금 켠 것은 다음 때부터 보낸다 (켜자마자 지난주 · 지난달 것이 날아가지 않게)
+      const key = (d) => `${d.getFullYear()}-${d.getMonth() + 1}-${d.getDate()}`;
+      for (const [k, last, ok] of [['daily', 'lastDaily', () => true], ['weekly', 'lastWeekly', (d) => d.getDay() === 1], ['monthly', 'lastMonthly', (d) => d.getDate() === 1]]) {
+        if (!sched[k] || was[k]) continue;
+        for (let i = 0; i < 32; i++) { const d = new Date(now); d.setHours(0, 0, 0, 0); d.setDate(d.getDate() - i); if (ok(d) && d.getTime() + sched.hour * 3600000 <= now) { sched[last] = key(d); break; } }
+      }
       storage.setSetting('reportSched', sched);
       return sched;
     },

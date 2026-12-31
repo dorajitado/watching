@@ -3,9 +3,23 @@
 const C = {
   surface: '#191919', ink: '#efefef', ink2: '#9c9c9c', grid: '#303030', axis: '#474747',
   blue: '#338ced', orange: '#e76624', good: '#0aac23', warn: '#fbb315', serious: '#f18a59', crit: '#dc3c3d',
+  series: ['#338ced', '#e76624', '#00a888', '#d28e05', '#e24d8b', '#0aac23'], // 선이 여럿인 그래프 (색약 검사를 통과한 순서)
 };
-// 히트맵용 단일 색상 단계 (어두운 배경: 적을수록 어둡고 많을수록 밝게)
-const SEQ = ['#0e3d7e', '#0f4a96', '#1757ac', '#1b64be', '#2370cd', '#257de0', '#338ced', '#519ced', '#6aabf1', '#84b9f3', '#9dc8f7', '#b6d5f8', '#cce3fd'];
+// 히트맵용 단일 색상 단계 (많을수록 배경에서 멀어진다: 어두운 화면은 밝게, 밝은 화면은 진하게)
+const BLUES = ['#0e3d7e', '#0f4a96', '#1757ac', '#1b64be', '#2370cd', '#257de0', '#338ced', '#519ced', '#6aabf1', '#84b9f3', '#9dc8f7', '#b6d5f8', '#cce3fd'];
+const SEQ = [...BLUES];
+// 그래프(캔버스)는 CSS 색을 저절로 따라오지 않으므로, 화면 모양이 바뀌면 여기서 읽어 온다
+function loadColors() {
+  const st = getComputedStyle(document.documentElement), v = (n) => st.getPropertyValue('--' + n).trim();
+  Object.assign(C, { surface: v('surface'), surface2: v('surface-2'), ink: v('ink'), ink2: v('ink-2'), grid: v('grid'), axis: v('axis'), blue: v('blue'), orange: v('orange'), good: v('good'), warn: v('warn'), serious: v('serious'), crit: v('crit') });
+  C.series.splice(0, 6, ...[1, 2, 3, 4, 5, 6].map((i) => v('s' + i)));
+  const light = window.look.theme === 'light';
+  SEQ.splice(0, SEQ.length, ...(light ? [...BLUES].reverse() : BLUES));
+  C.band = light ? 'rgba(20,24,32,0.06)' : 'rgba(239,239,239,0.10)';
+}
+loadColors();
+const zoomed = () => window.look.zoom; // 글자 크기를 키운 배율. 화면 좌표(rect · clientX)를 CSS 길이로 바꿀 때 나눈다
+const mouseAt = (e) => { const r = e.target.getBoundingClientRect(); return { x: (e.clientX - r.left) / zoomed(), y: (e.clientY - r.top) / zoomed() }; }; // 그림 안에서 마우스가 있는 자리 (offsetX 는 배율을 켜면 어긋난다)
 const WINDOW = 5 * 60 * 1000;
 const APDEX_T = 500;
 const SPIKE_MS = 50;
@@ -22,16 +36,19 @@ const HIST = {
   cRx: (r) => r.rx / 1024, cRx2: (r) => r.rx / 1024, cTx: (r) => r.tx / 1024, cTx2: (r) => r.tx / 1024,
 };
 const rangeQuery = () => { if (FIXED) return `from=${FIXED.from}&to=${FIXED.to}`; const to = Date.now(); return `from=${to - (RANGE || 600000)}&to=${to}`; };
+// 구간을 짧게: 오늘이면 시각만, 하루 안이면 날짜는 한 번만
+const fmtSpan = (a, b) => { const d = (t) => `${new Date(t).getMonth() + 1}/${new Date(t).getDate()} `, h = (t) => fmtTime(t).slice(0, 5), one = d(a) === d(b); return `${one && new Date().toDateString() === new Date(a).toDateString() ? '' : d(a)}${h(a)} ~ ${one ? '' : d(b)}${h(b)}`; };
 const fmtStamp = (t) => { const d = new Date(t); return RANGE >= 86400000 || FIXED ? `${d.getMonth() + 1}/${d.getDate()} ${fmtTime(t).slice(0, 5)}` : fmtTime(t); };
 
-const KIND = { net: '네트워크 장비', server: '서버', app: '애플리케이션', db: '데이터베이스', mw: '미들웨어', web: '브라우저', game: '게임', url: 'URL' };
-const KIND_ORDER = ['server', 'net', 'app', 'db', 'mw', 'web', 'url', 'game']; // 화면에 늘어놓는 순서
+const KIND = { net: '네트워크 장비', server: '서버', app: '애플리케이션', db: '데이터베이스', mw: '미들웨어', web: '브라우저', game: '게임', url: 'URL', job: '정기 작업' };
+const KIND_ORDER = ['server', 'net', 'app', 'db', 'mw', 'web', 'url', 'job', 'game']; // 화면에 늘어놓는 순서
 // 대상 종류별 전용 메뉴
 const MENUS = {
   app: [['dash', '한눈에 보기'], ['tx', '요청 찾기'], ['stats', '통계'], ['err', '에러'], ['map', '호출 관계도'], ['logs', '로그'], ['runtime', '런타임 · 진단'], ['prof', '프로파일'], ['rel', '배포 비교'], ['control', '몰림 막기']],
   server: [['dash', '한눈에 보기'], ['proc', '프로세스'], ['watch', '감시'], ['disk', '디스크 · 네트워크'], ['conns', '연결'], ['logs', '로그']],
   game: [['dash', '한눈에 보기'], ['spike', '끊김 분석'], ['span', '구간 기록'], ['log', '에러 로그']],
   url: [['dash', '한눈에 보기']],
+  job: [['dash', '한눈에 보기'], ['conf', '설정 · 주소']],
   db: [['dash', '한눈에 보기'], ['sessions', '세션 · 락'], ['slow', '느린 쿼리']],
   net: [['dash', '한눈에 보기']],
   mw: [['dash', '한눈에 보기'], ['rules', '알림 기준'], ['conf', '연결 설정'], ['file', '템플릿']],
@@ -70,6 +87,10 @@ const MENU_HINT = {
     conf: '연결 설정 — 읽을 주소와 읽는 간격을 바꿉니다.',
     file: '템플릿 — 이 화면을 만든 파일입니다. 새 프로그램은 이런 파일을 하나 더 넣으면 목록에 나타납니다.',
   },
+  job: {
+    dash: '정해진 때에 돌아야 하는 작업이 제때 끝났는지 봅니다. 돌지 않거나 실패하면 알려 줍니다.',
+    conf: '설정 · 주소 — 작업 끝에 붙일 명령과, 언제 돌아야 하는지를 정합니다.',
+  },
   url: { dash: '수집 서버가 이 주소를 주기적으로 열어 보고, 응답했는지와 걸린 시간을 기록합니다.' },
   db: {
     dash: '지금 상태 → 추이 → 복제 → 테이블 · 인덱스 순서로 읽습니다. 접속 수가 한도에 가깝거나 락 대기가 있으면 위쪽에 먼저 나옵니다.',
@@ -91,11 +112,11 @@ const MENU_HINT = {
 // ---------- 데이터 ----------
 // 대상별 보관함은 "물려받은 것이 없는" 객체로 둔다: constructor 같은 이름의 대상이 와도 자바스크립트의 기본 속성과 섞이지 않는다.
 const bare = (o) => Object.assign(Object.create(null), o || {});
-const D = { targets: new Map(), servers: bare(), apps: bare(), games: bare(), urls: bare(), webs: bare(), dbs: bare(), nets: bare(), mws: bare(), events: [] };
+const D = { targets: new Map(), servers: bare(), apps: bare(), games: bare(), urls: bare(), webs: bare(), dbs: bare(), nets: bare(), mws: bare(), jobs: bare(), events: [] };
 const KEEP_MS = 10 * 60 * 1000; // 화면이 들고 있는 최근 기록 (수집 서버의 "최근 10분"과 같다. 그래프는 그중 최근 5분을 그린다)
 const newDb = () => ({ last: null, samples: [] });
 const newWeb = () => ({ stats: [] });
-const STORE = { net: 'nets', server: 'servers', app: 'apps', game: 'games', url: 'urls', web: 'webs', db: 'dbs', mw: 'mws' };
+const STORE = { net: 'nets', server: 'servers', app: 'apps', game: 'games', url: 'urls', web: 'webs', db: 'dbs', mw: 'mws', job: 'jobs' };
 const newMw = () => ({ tpl: '', product: '', url: '', kpis: [], line: null, last: null, spark: [], firing: [] });
 const newUrl = () => ({ url: '', checks: [] });
 // 알림 기준 (알림 설정 화면에서 정한 값). 화면의 정상·주의·문제 판정에도 같은 기준을 쓴다.
@@ -103,7 +124,7 @@ let RULES = null;
 let WATCHES = []; // 프로세스·포트 감시 [{id, server, kind, value}]
 const loadRules = () => fetch('/api/settings').then((r) => r.json()).then((d) => { RULES = d.rules; WATCHES = d.watches || []; }).catch(() => {});
 loadRules();
-setInterval(loadRules, 30000);
+setInterval(() => { if (!showing('alerts') && !alertDirty) loadRules(); }, 30000); // 알림 설정을 고치는 중에는 고치던 값을 덮어쓰지 않는다
 const RULE_DEF = { server: { cpu: 85, mem: 92, disk: 95 }, app: { errRate: 8, slow: 1500, active: 40 }, game: { fps: 30 }, web: { jsErr: 5, load: 4000, ajaxFail: 20 } };
 // 기준값. 꺼 둔 항목은 "기준 없음"(Infinity, FPS는 0)으로 본다.
 // 어느 대상의 기준인지: 따로 주지 않으면 지금 보고 있는 대상 (상태 판정 중에는 판정하는 대상)
@@ -120,9 +141,17 @@ const ruleText = (g, k, unit) => { const v = rule(g, k); return Number.isFinite(
 const newServer = () => ({ samples: [], procs: { list: [] } });
 const newApp = () => ({ tx: [], stats: [], active: { list: [] }, topology: [] });
 const newGame = () => ({ series: [], frames: [], spikes: [], logs: [], spans: [], notes: [] });
-const EMPTY = { mw: newMw(), net: newDb(), server: newServer(), app: newApp(), game: newGame(), url: newUrl(), web: newWeb(), db: newDb() };
-const MAKE = { mw: () => newMw(), net: () => newDb(), server: () => newServer(), app: () => newApp(), game: () => newGame(), url: () => newUrl(), web: () => newWeb(), db: () => newDb() };
+const newJob = () => ({ mode: '', days: [], runs: [], state: 'wait', last: null });
+const EMPTY = { job: newJob(), mw: newMw(), net: newDb(), server: newServer(), app: newApp(), game: newGame(), url: newUrl(), web: newWeb(), db: newDb() };
+const MAKE = { job: () => newJob(), mw: () => newMw(), net: () => newDb(), server: () => newServer(), app: () => newApp(), game: () => newGame(), url: () => newUrl(), web: () => newWeb(), db: () => newDb() };
 const bucket = (kind, name) => (D[STORE[kind]][name] = D[STORE[kind]][name] || MAKE[kind]());
+
+// 대상에 붙인 이름표 · 묶음 · 담당 · 메모 {'server:web-01': {alias, group, owner, memo}}. 이름(name)은 에이전트가 보내는 값이라 바뀌지 않고, 화면에만 이름표로 보여 준다
+let META = bare();
+const metaOf = (t) => META[`${t.kind}:${t.name}`] || {};
+const nameOf = (t) => metaOf(t).alias || t.name;
+const findText = (t) => { const m = metaOf(t); return [t.name, m.alias, m.group, m.owner, t.os, t.host, KIND[t.kind]].filter(Boolean).join(' ').toLowerCase(); };
+const fmtLast = (t) => { const d = new Date(t), today = new Date().toDateString() === d.toDateString(); return (today ? '' : `${d.getMonth() + 1}월 ${d.getDate()}일 `) + fmtTime(t).slice(0, 5); };
 
 // 지금 보고 있는 것: {kind, name, page}. kind 는 server·app·game 또는 events·add·none
 let cur = { kind: 'none', name: '', page: '' };
@@ -133,6 +162,9 @@ const SV = () => curData('server');
 const G = () => curData('game');
 const pageId = () => (MENUS[cur.kind] ? `${cur.kind}-${cur.page}` : cur.kind);
 const showing = (id) => pageId() === id;
+// 답을 기다리는 사이에 대상 · 기간 · 조건이 바뀌었는지 본다. 바뀌었으면 늦게 온 답을 버린다 (엉뚱한 기간의 값이 그려지지 않게).
+//   const same = still(); const r = await fetch(…); if (!same()) return;
+const still = (more) => { const sig = () => JSON.stringify([cur.kind, cur.name, RANGE, FIXED, more ? more() : 0]), was = sig(); return () => sig() === was; };
 
 // ---------- 로그인 ----------
 // 로그인이 풀렸으면(401) 어느 요청에서든 로그인 화면으로 보낸다
@@ -147,9 +179,21 @@ const toLogin = () => { location.href = '/login.html' + location.hash; };
   };
 }
 const isAdmin = () => !!ME && ME.role === 'admin';
+// 이 칸 안에 적는 중이거나, 적어 두고 아직 저장하지 않은 것이 있는가 (자동으로 다시 그릴 때 지워지지 않게)
+const typing = (box) => (box.contains(document.activeElement) && /INPUT|SELECT|TEXTAREA/.test(document.activeElement.tagName)) ||
+  [...box.querySelectorAll('input, textarea, select')].some((x) => (x.type === 'checkbox' || x.type === 'radio' ? x.checked !== x.defaultChecked : x.tagName === 'SELECT' ? [...x.options].some((o) => o.defaultSelected) && !x.selectedOptions[0]?.defaultSelected : x.value !== x.defaultValue));
 
 // ---------- 공통 도구 ----------
 const $ = (id) => document.getElementById(id);
+// 이 PC 의 시계가 수집 서버와 다르면 "지금"을 수집 서버의 시각으로 본다.
+// 그러지 않으면 시계가 몇 분만 어긋나도 그래프가 비고 멀쩡한 대상이 "연결 안 됨"으로 보인다
+const pcNow = Date.now.bind(Date);
+let SKEW = 0;
+Date.now = () => pcNow() + SKEW;
+function syncClock(now) {
+  const d = Number(now) - pcNow();
+  if (Number.isFinite(d)) SKEW = Math.abs(d) > 2000 ? Math.round(d) : 0;
+}
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const fmtMs = (ms) => (ms >= 1000 ? `${(ms / 1000).toFixed(2)}s` : `${Math.round(ms)}ms`);
 const pad2 = (n) => String(n).padStart(2, '0');
@@ -169,7 +213,7 @@ function niceCeil(v) {
   for (const m of [1, 2, 5, 10]) if (v <= m * p) return m * p;
   return 10 * p;
 }
-const LV = { ok: ['✓', '정상'], warning: ['!', '주의'], serious: ['!', '경고'], critical: ['✕', '심각'], off: ['✕', '연결 안 됨'], idle: ['–', '쉬는 중'] };
+const LV = { ok: ['✓', '정상'], warning: ['!', '주의'], serious: ['!', '경고'], critical: ['✕', '심각'], off: ['✕', '연결 안 됨'], idle: ['–', '대기'] };
 const kpiTiles = (tiles) =>
   tiles
     // "29.2 Mbps" · "4ms" 처럼 단위가 붙어 온 값은 숫자만 크게, 단위는 작게 (타일마다 크기가 달라 보이지 않게)
@@ -177,7 +221,7 @@ const kpiTiles = (tiles) =>
     .map(([t, v, u, s, lv]) => `<div class="panel kpi${lv && lv !== 'ok' ? ' lv-' + lv : ''}"><h2>${esc(t)}${lv ? `<span class="st ${lv}">${LV[lv][0]} ${LV[lv][1]}</span>` : ''}</h2><div class="v${String(v).length > 8 ? ' long' : ''}">${esc(v)}<small>${esc(u)}</small></div><div class="s" title="${esc(s)}">${esc(s)}</div></div>`)
     .join('');
 const over = (v, limit, lv = 'warning') => (v >= limit ? lv : 'ok');
-const alive = (t) => !!t && (t.kind === 'web' ? true : t.kind === 'mw' ? !!((D.mws[t.name] || EMPTY.mw).last || {}).ok : t.kind === 'url' ? ((D.urls[t.name] || EMPTY.url).checks.at(-1) || {}).ok === true : Date.now() - t.last < 15000);
+const alive = (t) => !!t && (t.kind === 'web' || t.kind === 'job' ? true : t.kind === 'mw' ? !!((D.mws[t.name] || EMPTY.mw).last || {}).ok : t.kind === 'url' ? ((D.urls[t.name] || EMPTY.url).checks.at(-1) || {}).ok === true : Date.now() - t.last < Math.max(15, RULES && RULES.silent ? RULES.silent.value : 0) * 1000); // 알림과 같은 기준으로 "끊김"을 말한다
 
 // ---------- 툴팁 ----------
 const tip = $('tip');
@@ -189,23 +233,23 @@ function showTip(e, html) {
   let y = e.clientY + 14;
   if (x + r.width > innerWidth - 8) x = e.clientX - r.width - 14;
   if (y + r.height > innerHeight - 8) y = e.clientY - r.height - 14;
-  tip.style.left = `${x}px`;
-  tip.style.top = `${y}px`;
+  tip.style.left = `${x / zoomed()}px`;
+  tip.style.top = `${y / zoomed()}px`;
 }
 const hideTip = () => (tip.style.display = 'none');
 
 // ---------- 캔버스 공통 ----------
 function fit(cv) {
   const r = cv.getBoundingClientRect();
-  const d = window.devicePixelRatio || 1;
-  const w = Math.round(r.width * d);
-  const h = Math.round(r.height * d);
+  const z = zoomed(), d = (window.devicePixelRatio || 1) * z;
+  const w = Math.round((r.width / z) * d);
+  const h = Math.round((r.height / z) * d);
   if (cv.width !== w || cv.height !== h) { cv.width = w; cv.height = h; }
   const g = cv.getContext('2d');
   g.setTransform(d, 0, 0, d, 0, 0);
-  g.clearRect(0, 0, r.width, r.height);
+  g.clearRect(0, 0, r.width / z, r.height / z);
   g.font = '11px system-ui, "Segoe UI", sans-serif';
-  return { g, w: r.width, h: r.height };
+  return { g, w: r.width / z, h: r.height / z };
 }
 
 function drawFrame(g, box, now, yMax, yFmt, win = WINDOW) {
@@ -241,6 +285,7 @@ function lineChart(id, getData, opt) {
   const cv = $(id);
   let hoverX = null;
   let hoverEvt = null;
+  let geo = null; // 지금 그려진 그래프의 시간 범위 (끌어서 확대할 때 쓴다)
   function draw() {
     const { g, w, h } = fit(cv);
     if (!w) return; // 보이지 않는 화면
@@ -255,6 +300,7 @@ function lineChart(id, getData, opt) {
     const X = (t) => box.L + ((t - (now - win)) / win) * (w - box.L - box.R);
     const Y = (v) => box.T + (1 - Math.min(v, yMax) / yMax) * (h - box.T - box.B);
     drawFrame(g, box, now, yMax, opt.fmt, win);
+    geo = { from: now - win, to: now, L: box.L, R: box.R, w };
     const lim = opt.limit ? opt.limit() : 0;
     if (lim > 0 && lim <= yMax) {
       g.save();
@@ -275,12 +321,22 @@ function lineChart(id, getData, opt) {
       g.fillText('배포 ' + m.label, mx + (mx > w - 90 ? -4 : 4), box.T);
       g.restore();
     }
+    // 알림이 울린 때: 아래 축에 등급 색 세모로 표시한다
+    let near = null;
+    for (const m of HIST[id] || own ? alertMarks(now - win, now) : []) {
+      const mx = X(m.t), by = h - box.B;
+      g.fillStyle = m.level === 'critical' ? C.crit : m.level === 'serious' ? C.serious : C.warn;
+      g.beginPath(); g.moveTo(mx, by - 8); g.lineTo(mx - 5, by); g.lineTo(mx + 5, by); g.fill();
+      if (hoverX != null && Math.abs(mx - hoverX) < 9 && (!near || Math.abs(mx - hoverX) < Math.abs(X(near.t) - hoverX))) near = m;
+    }
     if (!data.length) return;
     g.strokeStyle = C.blue;
     g.lineWidth = 2;
     g.lineJoin = 'round';
     g.beginPath();
-    data.forEach((d, i) => (i ? g.lineTo(X(d.t), Y(d.v)) : g.moveTo(X(d.t), Y(d.v))));
+    // 기록이 끊긴 구간은 잇지 않는다 (없는 값을 있는 것처럼 보이게 하지 않는다)
+    const gap = Math.max(win / 40, ((data.at(-1).t - data[0].t) / Math.max(1, data.length - 1)) * 5);
+    data.forEach((d, i) => (i && d.t - data[i - 1].t <= gap ? g.lineTo(X(d.t), Y(d.v)) : g.moveTo(X(d.t), Y(d.v))));
     g.stroke();
     if (hoverX != null) {
       let best = data[0];
@@ -290,12 +346,65 @@ function lineChart(id, getData, opt) {
       g.beginPath(); g.moveTo(x + 0.5, box.T); g.lineTo(x + 0.5, h - box.B); g.stroke();
       g.fillStyle = C.blue; g.strokeStyle = C.surface; g.lineWidth = 2;
       g.beginPath(); g.arc(x, Y(best.v), 4, 0, 7); g.fill(); g.stroke();
-      showTip(hoverEvt, `<span class="k">${hist ? fmtStamp(best.t) : fmtTime(best.t)}</span><br><b>${esc(opt.tip(best.v))}</b>`);
+      showTip(hoverEvt, `<span class="k">${hist ? fmtStamp(best.t) : fmtTime(best.t)}</span><br><b>${esc(opt.tip(best.v))}</b>${near ? `<br><span class="st ${esc(near.level)}">${LEVEL[near.level][0]} ${fmtTime(near.t)} 알림</span> ${esc(near.title)}` : ''}`);
     }
   }
-  cv.addEventListener('mousemove', (e) => { hoverX = e.offsetX; hoverEvt = e; draw(); });
+  cv.addEventListener('mousemove', (e) => { hoverX = mouseAt(e).x; hoverEvt = e; draw(); });
   cv.addEventListener('mouseleave', () => { hoverX = null; hideTip(); draw(); });
+  if (HIST[id] || opt.own) dragZoom(cv, () => geo);
   charts.push(draw);
+}
+// 그래프를 옆으로 끌면 그 구간만 크게 본다. 고른 구간은 화면 전체의 "기간"이 되어 다른 그래프와 표도 같은 때를 보여 준다.
+function dragZoom(cv, geoOf) {
+  cv.classList.add('zoomable');
+  cv.title = '옆으로 끌면 그 구간만 크게 봅니다';
+  cv.addEventListener('mousedown', (e) => {
+    const g = geoOf();
+    if (e.button || !g || NO_RANGE.has(pageId())) return;
+    e.preventDefault();
+    const r = cv.getBoundingClientRect(), k = r.width / g.w, x0 = r.left + g.L * k, x1 = r.left + (g.w - g.R) * k; // 그림이 줄어 보여도 맞게 잡는다
+    const clip = (x) => Math.max(x0, Math.min(x1, x)), from = clip(e.clientX);
+    let to = from, sel = null;
+    const move = (m) => {
+      to = clip(m.clientX);
+      if (!sel && Math.abs(to - from) < 6) return;
+      if (!sel) { sel = document.body.appendChild(document.createElement('div')); sel.className = 'zoomsel'; sel.style.top = r.top + 'px'; sel.style.height = r.height - 20 * k + 'px'; }
+      sel.style.left = Math.min(from, to) + 'px'; sel.style.width = Math.abs(to - from) + 'px';
+    };
+    const stop = (cancel) => {
+      document.removeEventListener('mousemove', move); document.removeEventListener('mouseup', up); document.removeEventListener('keydown', esc1, true);
+      if (sel) sel.remove();
+      if (cancel || !sel) return;
+      const T = (x) => g.from + ((x - x0) / (x1 - x0)) * (g.to - g.from);
+      zoomTo(T(Math.min(from, to)), T(Math.max(from, to)));
+    };
+    const up = () => stop(false);
+    const esc1 = (k2) => { if (k2.key === 'Escape') { k2.stopPropagation(); stop(true); } };
+    document.addEventListener('mousemove', move); document.addEventListener('mouseup', up); document.addEventListener('keydown', esc1, true);
+  });
+}
+let zoomFrom = null; // 확대하기 전의 기간
+function zoomTo(from, to) {
+  if (to - from < 60000) { const c = (from + to) / 2; from = c - 30000; to = c + 30000; } // 1분보다 짧게는 기록이 성겨서 볼 것이 없다
+  to = Math.min(to, Date.now());
+  if (!zoomFrom) zoomFrom = { range: RANGE, fixed: FIXED };
+  setPeriod({ from: Math.round(from), to: Math.round(to) }, true);
+  go(cur.kind, cur.name, cur.page);
+}
+// 지금 보는 대상에서 울린 알림 (해소는 빼고). 실시간은 받아 둔 것으로, 지난 기간은 수집 서버에서 읽는다
+const EV_MARKS = { key: '', list: [] };
+function alertMarks(from, to) {
+  if (!cur.name) return [];
+  const mine = (e) => e.level !== 'ok' && e.t > from && e.t <= to;
+  if (!RANGE) return D.events.filter((e) => e.target && e.target.kind === cur.kind && e.target.name === cur.name && mine(e));
+  const key = `${cur.kind}:${cur.name}:${RANGE}:${FIXED ? FIXED.from : Math.floor(Date.now() / 30000)}`;
+  if (EV_MARKS.key !== key) {
+    if (!EV_MARKS.key.startsWith(`${cur.kind}:${cur.name}:`)) EV_MARKS.list = [];
+    EV_MARKS.key = key;
+    const end = FIXED ? FIXED.to : Date.now();
+    fetch('/api/events?' + new URLSearchParams({ kind: cur.kind, name: cur.name, level: 'problem', from: end - RANGE, to: end, limit: 200 })).then((r) => (r.ok ? r.json() : null)).then((d) => { if (d && EV_MARKS.key === key) { EV_MARKS.list = d.events; redraw(); } }).catch(() => {});
+  }
+  return EV_MARKS.list.filter(mine);
 }
 
 const n0 = (v) => v.toFixed(0);
@@ -366,23 +475,37 @@ function appSummary(app) {
 // ---- 과거 구간 보기: 요약 숫자와 분포도도 고른 기간을 따른다 ----
 let PAST = { key: '' };
 const past = () => (RANGE && cur.kind === 'app' && PAST.key === `app:${cur.name}` ? PAST : null);
-const histRows = (kind) => (RANGE && cur.kind === kind && H.key === `${kind}:${cur.name}` && H.rows.length ? H.rows : null);
+const histRows = (kind) => (RANGE && cur.kind === kind && H.key === `${kind}:${cur.name}` ? H.rows : null);
 const agg = (rows, f) => { const v = rows.map(f).filter((x) => x != null && isFinite(x)); return v.length ? { avg: v.reduce((a, b) => a + b, 0) / v.length, max: Math.max(...v), min: Math.min(...v) } : null; };
-const periodText = () => (FIXED ? `${fmtStamp(FIXED.from)} ~ ${fmtStamp(FIXED.to)}` : `최근 ${RANGE >= 86400000 ? RANGE / 86400000 + '일' : RANGE / 3600000 + '시간'}`);
+const periodText = () => (FIXED ? fmtSpan(FIXED.from, FIXED.to) : `최근 ${RANGE >= 86400000 ? RANGE / 86400000 + '일' : RANGE / 3600000 + '시간'}`);
 async function loadPast() {
   if (!RANGE || cur.kind !== 'app') return;
-  const key = `app:${cur.name}`;
+  const key = `app:${cur.name}`, same = still();
   const to = FIXED ? FIXED.to : Date.now();
   const res = await fetch(`/api/app/${encodeURIComponent(cur.name)}/range?from=${to - RANGE}&to=${to}&apdex=${APDEX_T}`).catch(() => null);
-  if (!res || !res.ok || key !== `app:${cur.name}`) return;
-  PAST = { key, ...(await res.json()) };
+  const d = res && res.ok ? await res.json() : null;
+  if (!d || !same()) return;
+  PAST = { key, ...d };
+  renderAppKpis();
   redraw();
 }
 // 서버 · URL 은 이미 받아 둔 과거 그래프 값으로 요약한다
+const noRecord = () => kpiTiles([['이 기간', '기록 없음', '', `${periodText()} 에는 받은 값이 없습니다`]]);
+const loadingTile = () => kpiTiles([['이 기간', '…', '', `${periodText()} 의 값을 불러오는 중`]]);
+// 고른 기간의 요약 타일. list = [제목, 값 꺼내기, 단위, 보일 모양, 함께 적을 것('max' | 'min'), 등급 정하기]
+const spanTiles = (rows, list) => {
+  const t = list.map(([title, f, unit, fmt, side = 'max', lv]) => {
+    const a = agg(rows, f);
+    return a && [`${title} (평균)`, fmt(a.avg), unit, `${side === 'min' ? '가장 낮았을 때' : '가장 높았을 때'} ${fmt(a[side])}${unit}`, lv ? lv(a) : undefined];
+  }).filter(Boolean);
+  return t.length ? kpiTiles([...t, ['보는 기간', periodText(), '', '지금 값이 아니라 고른 기간의 값입니다']]) : noRecord();
+};
 function pastTiles(kind) {
+  if (!RANGE || cur.kind !== kind) return '';
   const rows = histRows(kind);
-  if (!rows) return '';
+  if (!rows) return loadingTile(); // 다 불러오기 전에 지금 값을 보여 주면 고른 기간의 값으로 읽힌다
   const p = periodText();
+  if (!rows.some((r) => Object.keys(r).some((k) => k !== 't' && r[k] != null))) return noRecord();
   if (kind === 'url') {
     const ms = agg(rows, (r) => r.ms), up = agg(rows, (r) => r.up);
     if (!ms) return '';
@@ -413,10 +536,11 @@ const slowTable = (slow, empty) =>
 function renderAppKpis() {
   if (!showing('app-dash')) return;
   const P = past();
+  if (RANGE && !P) { $('aKpis').innerHTML = loadingTile(); $('aSlow').innerHTML = ''; return; }
   if (P) {
     const s = P.sum, p = periodText();
     const tps = s.secs ? s.reqs / s.secs : 0, errRate = s.reqs ? (s.errs / s.reqs) * 100 : 0;
-    $('aKpis').innerHTML = kpiTiles([
+    $('aKpis').innerHTML = !s.reqs ? noRecord() : kpiTiles([
       ['처리한 요청', s.reqs >= 10000 ? (s.reqs / 10000).toFixed(1) + '만' : Math.round(s.reqs), '건', `${p} · 초당 평균 ${tps.toFixed(1)}건`],
       ['평균 응답시간', s.avg >= 1000 ? (s.avg / 1000).toFixed(2) : s.avg.toFixed(0), s.avg >= 1000 ? 's' : 'ms', `${p} · ${ruleText('app', 'slow', 'ms')}`, over(s.avg, rule('app', 'slow'))],
       ['에러율', errRate.toFixed(1), '%', `${Math.round(s.reqs)}건 중 ${Math.round(s.errs)}건 실패 · ${ruleText('app', 'errRate', '%')}`, s.reqs >= 20 ? over(errRate, rule('app', 'errRate'), 'critical') : 'ok'],
@@ -446,12 +570,17 @@ function renderAppKpis() {
   $('aEvents').innerHTML = eventLines(targetEvents('app', cur.name, 7));
 }
 // 대시보드의 서비스 TOP: 수집 서버의 통계를 5초마다 받아 온다
+let topAt = { key: '', t: 0 };
 async function loadDashTop() {
   if (!showing('app-dash')) return;
-  const name = cur.name;
+  const name = cur.name, same = still(() => cur.page), key = `${name}|${RANGE}|${FIXED ? FIXED.from : ''}`;
+  // 긴 기간의 집계는 값이 천천히 바뀌므로 덜 자주 부른다 (정해 둔 과거 구간은 한 번이면 된다)
+  const every = FIXED ? Infinity : RANGE >= 86400000 ? 60000 : RANGE ? 20000 : 0;
+  if (topAt.key === key && Date.now() - topAt.t < every) return;
   const res = await fetch(`/api/app/${encodeURIComponent(name)}/stats?${rangeQuery()}`).catch(() => null);
-  if (!res || !res.ok || !showing('app-dash') || cur.name !== name) return;
-  const d = await res.json();
+  const d = res && res.ok ? await res.json() : null;
+  if (!d || !same()) return;
+  topAt = { key, t: Date.now() };
   const top = d.services.slice(0, 6);
   const max = Math.max(1, ...top.map((s) => s.total));
   $('aTop').innerHTML = top.length
@@ -543,7 +672,7 @@ function drawScatter() {
 
   if (scatter.drag) {
     const d = scatter.drag;
-    g.fillStyle = 'rgba(239,239,239,0.10)';
+    g.fillStyle = C.band;
     g.strokeStyle = C.ink;
     g.lineWidth = 1;
     const x = Math.min(d.x0, d.x1), y = Math.min(d.y0, d.y1);
@@ -556,7 +685,7 @@ function scatterLegend() {
   $('scatterLegend').innerHTML =
     scatter.mode === 'heat'
       ? `<span>건수 적음</span><span>${SEQ.filter((_, i) => i % 2 === 0).map((c) => `<i class="sw" style="background:${c};border-radius:0"></i>`).join('')}</span><span>많음</span>`
-      : `<span><i class="sw" style="background:${C.blue}"></i>정상</span><span><b style="color:${C.crit}">✕</b>에러</span><span>점 하나 = 트랜잭션 1건</span>`;
+      : `<span><i class="sw" style="background:var(--blue)"></i>정상</span><span><b style="color:var(--crit)">✕</b>에러</span><span>점 하나 = 트랜잭션 1건</span>`;
 }
 
 function nearestPoint(mx, my, radius) {
@@ -570,29 +699,29 @@ function nearestPoint(mx, my, radius) {
 }
 
 scatter.cv.addEventListener('mousedown', (e) => {
-  scatter.drag = { x0: e.offsetX, y0: e.offsetY, x1: e.offsetX, y1: e.offsetY };
+  scatter.drag = { x0: mouseAt(e).x, y0: mouseAt(e).y, x1: mouseAt(e).x, y1: mouseAt(e).y };
   hideTip();
 });
 scatter.cv.addEventListener('mousemove', (e) => {
   if (scatter.drag) {
-    scatter.drag.x1 = e.offsetX;
-    scatter.drag.y1 = e.offsetY;
+    scatter.drag.x1 = mouseAt(e).x;
+    scatter.drag.y1 = mouseAt(e).y;
     return drawScatter();
   }
   const geo = scatter.geo;
   if (!geo) return;
   if (scatter.mode === 'heat' && geo.heat) {
     const { NX, NY, cells, cw, ch } = geo.heat;
-    const cx = Math.floor((e.offsetX - geo.box.L) / cw);
-    const cy = Math.floor((geo.box.T + geo.ph - e.offsetY) / ch);
+    const cx = Math.floor((mouseAt(e).x - geo.box.L) / cw);
+    const cy = Math.floor((geo.box.T + geo.ph - mouseAt(e).y) / ch);
     const n = cx >= 0 && cx < NX && cy >= 0 && cy < NY ? cells.get(cx * NY + cy) : 0;
     if (!n) return hideTip();
     const lo = (cy / NY) * geo.yMax, hi = ((cy + 1) / NY) * geo.yMax;
     return showTip(e, `<span class="k">${fmtMs(lo)} ~ ${fmtMs(hi)}</span><br><b>${n}건</b>`);
   }
-  const p = nearestPoint(e.offsetX, e.offsetY, 8);
+  const p = nearestPoint(mouseAt(e).x, mouseAt(e).y, 8);
   if (!p) return hideTip();
-  showTip(e, `<b>${esc(p[4])}</b><br><span class="k">${fmtTime(p[1])}</span> · ${fmtMs(p[2])}${p[3] ? ` · <span style="color:${C.crit}">✕ 에러</span>` : ''}`);
+  showTip(e, `<b>${esc(p[4])}</b><br><span class="k">${fmtTime(p[1])}</span> · ${fmtMs(p[2])}${p[3] ? ` · <span style="color:var(--crit)">✕ 에러</span>` : ''}`);
 });
 scatter.cv.addEventListener('mouseleave', hideTip);
 window.addEventListener('mouseup', (e) => {
@@ -601,8 +730,8 @@ window.addEventListener('mouseup', (e) => {
   scatter.drag = null;
   // 이동 이벤트 없이 놓는 경우에도 놓은 위치를 끝점으로 쓴다
   const r = scatter.cv.getBoundingClientRect();
-  d.x1 = e.clientX - r.left;
-  d.y1 = e.clientY - r.top;
+  d.x1 = (e.clientX - r.left) / zoomed();
+  d.y1 = (e.clientY - r.top) / zoomed();
   const geo = scatter.geo;
   if (Math.abs(d.x1 - d.x0) < 4 && Math.abs(d.y1 - d.y0) < 4) {
     const p = nearestPoint(d.x0, d.y0, 8);
@@ -649,7 +778,7 @@ const timeBar = (p, max) => {
 const txTable = (rows, scale, noLegend) => {
   const max = scale || Math.max(1, ...rows.map((p) => p[2]));
   return (noLegend ? '' : partLegend) +
-    `<table><thead><tr><th class="fit">결과</th><th class="fit">시각</th><th>기능 (주소)</th><th class="num">걸린 시간</th><th style="width:36%">어디서 시간을 썼나</th></tr></thead><tbody>` +
+    `<table class="txlist"><thead><tr><th class="fit">결과</th><th class="fit">시각</th><th>기능 (주소)</th><th class="num">걸린 시간</th><th style="width:36%">어디서 시간을 썼나</th></tr></thead><tbody>` +
     rows.map((p) =>
       `<tr class="click${p[0] === selectedTx ? ' sel' : ''}" data-id="${esc(p[0])}"><td class="fit">${p[3] ? '<span class="st critical">✕ 실패</span>' : '<span class="st ok">✓ 성공</span>'}</td><td class="fit note">${fmtTime(p[1])}</td><td class="mono" title="${esc(p[4])}">${esc(p[4])}</td><td class="num dur">${fmtMs(p[2])}</td><td><div class="trk">${timeBar(p, max)}</div></td></tr>`,
     ).join('') + '</tbody></table>';
@@ -710,7 +839,7 @@ if (TREE_ID) document.body.classList.add('treewin');
 function openDrawer(points, title) {
   const rows = [...points].sort((a, b) => b[2] - a[2]).slice(0, 300);
   $('drawerTitle').textContent = title;
-  $('drawerSub').textContent = points.length > 300 ? '느린 순 상위 300건' : '느린 순';
+  $('drawerSub').textContent = points.length > 300 ? '느린 순 상위 300건' : points.length > 1 ? '느린 순' : '';
   $('txList').innerHTML = txTable(rows, false);
   $('txList').style.flex = rows.length === 1 ? '0 0 auto' : ''; // 한 건이면 목록이 자리를 차지하지 않게
   $('txList').style.display = rows.length === 1 ? 'none' : ''; // 한 건이면 상세만
@@ -756,7 +885,8 @@ for (const id of ['txResult', 'errList', 'aSlow']) {
   $(id).addEventListener('mousedown', (e) => {
     const tr = e.target.closest('tr[data-id]');
     if (!tr) return;
-    const p = (id === 'txResult' ? lastSearch : A().tx).find((x) => x[0] === tr.dataset.id);
+    const P = past();
+    const p = (id === 'txResult' ? lastSearch : id === 'aSlow' && P ? P.slow : A().tx).find((x) => x[0] === tr.dataset.id);
     if (p) openDrawer([p], '요청 상세');
   });
 }
@@ -823,7 +953,7 @@ async function loadTrace(x, box, flow) {
   const t0 = Math.min(...rows.map((r) => r.start));
   const span = Math.max(1, Math.max(...rows.map((r) => r.end)) - t0);
   const apps = [...new Set(rows.map((r) => r.app))];
-  const color = (a) => [C.blue, C.orange, C.green || '#2ea66a', '#9b6bd6', '#d0679d'][apps.indexOf(a) % 5];
+  const color = (a) => C.series[apps.indexOf(a) % 5];
   // 자기 시간 = 걸린 시간 - 불러낸 서비스들이 쓴 시간. 어느 서비스가 실제로 느렸는지 가린다.
   const own = (r) => Math.max(0, r.elapsed - (kids.get(r.id) || []).reduce((a, k) => a + k.elapsed, 0));
   const worst = [...rows].sort((a, b) => own(b) - own(a))[0];
@@ -894,10 +1024,13 @@ async function runSearch(reset = true) {
   showErrFilter();
   const q = new URLSearchParams({ service: $('fService').value, min: $('fMin').value || '0', error: $('fErr').checked ? '1' : '0', sort: st.sort, offset: String(st.page * PER), limit: String(PER) });
   if (errFilter) q.set('ek', errFilter.key);
+  st.asked = q.toString();
+  const same = still(() => [cur.page, st.asked]);
   const res = await fetch(`/api/app/${encodeURIComponent(name)}/tx?${q}&${st.range}`).catch(() => null);
-  if (cur.name !== name || cur.page !== 'tx') return;
+  if (!same()) return;
   if (!res || !res.ok) { $('txResult').innerHTML = '<div class="empty">조회할 수 없습니다</div>'; return; }
   const d = await res.json();
+  if (!same()) return;
   lastSearch = d.rows;
   const cond = [$('fService').value ? `기능 ${$('fService').value}` : '', Number($('fMin').value) > 0 ? `${fmtMs(Number($('fMin').value))} 이상 걸린 요청` : '', $('fErr').checked ? '실패한 요청만' : ''].filter(Boolean).join(' · ') || '모든 요청';
   $('txCount').textContent = '';
@@ -913,9 +1046,15 @@ $('txForm').addEventListener('submit', (e) => { e.preventDefault(); setQuick('')
 async function loadStats() {
   if (cur.kind !== 'app') return;
   const name = cur.name;
-  const res = await fetch(`/api/app/${encodeURIComponent(name)}/stats?${rangeQuery()}`);
-  if (!res.ok || cur.name !== name) return;
-  const d = await res.json();
+  const same = still(() => cur.page);
+  const res = await fetch(`/api/app/${encodeURIComponent(name)}/stats?${rangeQuery()}`).catch(() => null);
+  const d = res && res.ok ? await res.json().catch(() => null) : null;
+  if (!same()) return;
+  if (!d) { // 앞 기간의 숫자가 남아 새 기간의 것처럼 보이지 않게 지운다
+    const fail = '<div class="empty">집계를 불러오지 못했습니다. 잠시 뒤 다시 시도해 주세요.</div>';
+    if (showing('app-stats')) { if (window.failStats) window.failStats(fail); } else { $('errVerdict').innerHTML = ''; $('errTypes').innerHTML = fail; }
+    return;
+  }
   if (showing('app-stats')) { if (window.renderStats) window.renderStats(d, name); return; } // 통계 화면은 stats-view.js 가 그린다
   const es = d.errors.reduce((a, e) => a + e.count, 0);
   $('errVerdict').innerHTML = d.errors.length
@@ -927,7 +1066,7 @@ async function loadStats() {
   const eTop = Math.max(1, ...d.errors.map((e) => e.count));
   $('errTypes').innerHTML = d.errors.length
     ? d.errors.map((e, i) => {
-        const bar = `<div class="trk"><div class="stack" style="width:${Math.max(1, (e.count / eTop) * 100)}%"><i style="flex:1;background:${C.crit}"></i></div></div>`;
+        const bar = `<div class="trk"><div class="stack" style="width:${Math.max(1, (e.count / eTop) * 100)}%"><i style="flex:1;background:var(--crit)"></i></div></div>`;
         const sub = `${e.at ? `난 곳 <span class="mono">${esc(e.at)}</span> · ` : ''}마지막 발생 ${fmtTime(e.last)} · ${e.services > 1 ? `기능 ${e.services}곳에서 발생` : `난 기능 <span class="mono">${esc(e.service)}</span>`}${e.variants > 1 ? ` · 값만 다른 메시지 ${e.variants}가지를 하나로 묶음` : ''}`;
         const body = `<div class="facts">${fact('발생', e.count + '건') + fact('처음', fmtStamp(e.first)) + fact('마지막', fmtStamp(e.last)) + fact('난 곳', e.at ? esc(e.at) : '스택 없음')}</div><div class="note">가장 최근 메시지${e.variants > 1 ? ' (숫자·이름 같은 값만 다른 것은 같은 에러로 묶었습니다)' : ''}</div><pre class="sqlfull" style="margin:0">${esc(e.message)}</pre><div><button class="btn" type="button" data-errkey="${esc(e.key)}" data-errtitle="${esc(e.title)}">이 에러가 난 요청 보기 →</button></div>`;
         return rk(i + 1, esc(e.title), bar, sub, e.count + '건', `실패의 ${Math.round((e.count / Math.max(1, es)) * 100)}%`, body, false);
@@ -991,7 +1130,7 @@ function renderTopology() {
   }
   for (const [n, p] of pos) {
     const kind = n === '사용자' ? '요청 발생' : LABEL[kindOf.get(n)] || '';
-    out += `<rect x="${p.x - NW / 2}" y="${p.y - NH / 2}" width="${NW}" height="${NH}" rx="8" fill="#222" stroke="${C.axis}"/>`;
+    out += `<rect x="${p.x - NW / 2}" y="${p.y - NH / 2}" width="${NW}" height="${NH}" rx="8" fill="${C.surface2}" stroke="${C.axis}"/>`;
     out += `<text x="${p.x}" y="${p.y - 3}" text-anchor="middle" font-weight="600">${esc(n)}</text>`;
     out += `<text x="${p.x}" y="${p.y + 13}" text-anchor="middle" class="el">${esc(kind)}</text>`;
   }
@@ -1203,11 +1342,11 @@ gFrames.cv.addEventListener('mousemove', (e) => {
   if (!geo) return;
   let best = null, bd = 100;
   for (const p of geo.pts) {
-    const d = (geo.X(p[0]) - e.offsetX) ** 2 + (geo.Y(p[1]) - e.offsetY) ** 2;
+    const d = (geo.X(p[0]) - mouseAt(e).x) ** 2 + (geo.Y(p[1]) - mouseAt(e).y) ** 2;
     if (d <= bd) { bd = d; best = p; }
   }
   if (!best) return hideTip();
-  showTip(e, `<span class="k">${fmtTime(best[0])}</span><br><b>${best[1].toFixed(1)}ms</b>${best[1] >= SPIKE_MS ? ` · <span style="color:${C.crit}">✕ 끊김</span>` : ''}`);
+  showTip(e, `<span class="k">${fmtTime(best[0])}</span><br><b>${best[1].toFixed(1)}ms</b>${best[1] >= SPIKE_MS ? ` · <span style="color:var(--crit)">✕ 끊김</span>` : ''}`);
 });
 gFrames.cv.addEventListener('mouseleave', hideTip);
 
@@ -1261,7 +1400,7 @@ function drawGameMap() {
 gMap.cv.addEventListener('mousemove', (e) => {
   let best = null, bd = 144;
   for (const m of gMap.marks) {
-    const d = (m.x - e.offsetX) ** 2 + (m.y - e.offsetY) ** 2;
+    const d = (m.x - mouseAt(e).x) ** 2 + (m.y - mouseAt(e).y) ** 2;
     if (d <= bd) { bd = d; best = m.p; }
   }
   if (!best) return hideTip();
@@ -1314,8 +1453,10 @@ function evList() {
   const top = EV.rows.length ? EV.rows[0].id : 0;
   return live.filter((e) => e.id > top).concat(EV.rows); // 가져온 뒤에 새로 생긴 알림은 위에 붙인다
 }
+let evNo = 0;
 async function evLoad(reset) {
-  if (EV.busy) return;
+  if (EV.busy && !reset) return;
+  const no = ++evNo; // 조건을 연달아 바꾸면 마지막에 고른 것만 보여 준다
   EV.busy = true;
   const have = reset ? [] : evList();
   const p = new URLSearchParams({ limit: '200' });
@@ -1323,8 +1464,9 @@ async function evLoad(reset) {
   if (EV.level !== 'all') p.set('level', EV.level);
   if (EV.q) p.set('q', EV.q);
   const r = await fetch('/api/events?' + p).then((x) => (x.ok ? x.json() : null)).catch(() => null);
+  if (no !== evNo) return;
   EV.busy = false;
-  if (!r) return;
+  if (!r) return renderEvents();
   EV.rows = have.concat(r.events);
   EV.more = r.more;
   renderEvents();
@@ -1337,11 +1479,11 @@ function renderEvents() {
   $('evMore').hidden = !EV.more || EV.busy;
   for (const b of $('evBar').querySelectorAll('[data-ev]')) b.setAttribute('aria-pressed', String(b.dataset.ev === EV.level));
   $('events').innerHTML = list.length
-    ? `<table><thead><tr><th class="fit">시각</th><th class="fit">등급</th><th class="fit">대상</th><th>내용</th><th>상세</th></tr></thead><tbody>${list
+    ? `<table><thead><tr><th class="fit">시각</th><th class="fit">등급</th><th class="fit">대상</th><th>내용</th><th>상세</th><th class="fit"></th></tr></thead><tbody>${list
         .map((e) => {
           const [icon, label] = LEVEL[e.level] || LEVEL.warning;
-          const tg = e.target ? `<button class="chip" data-go="${esc(e.target.kind)}/${esc(e.target.name)}">${esc(KIND[e.target.kind] || '')} · ${esc(e.target.name)}</button>` : '<span class="note">수집 서버</span>';
-          return `<tr><td class="fit">${fmtWhen(e.t)}</td><td class="fit"><span class="st ${esc(e.level)}">${icon} ${label}</span></td><td class="fit">${tg}</td><td class="full" title="${esc(e.title)}">${esc(e.title)}</td><td class="full" title="${esc(e.detail)}">${esc(e.detail)}</td></tr>`;
+          const tg = e.target ? `<button class="chip" data-go="${esc(e.target.kind)}/${esc(e.target.name)}">${esc(KIND[e.target.kind] || '')} · ${esc(nameOf(e.target))}</button>` : '<span class="note">수집 서버</span>';
+          return `<tr><td class="fit">${fmtWhen(e.t)}</td><td class="fit"><span class="st ${esc(e.level)}">${icon} ${label}</span></td><td class="fit">${tg}</td><td class="full" title="${esc(e.title)}">${esc(e.title)}</td><td class="full" title="${esc(e.detail)}">${esc(e.detail)}</td><td class="fit">${evAttr(e) ? `<button class="chip" type="button"${evAttr(e)}>그때 화면 보기</button>` : ''}</td></tr>`;
         })
         .join('')}</tbody></table>`
     : `<div class="empty">${EV.level !== 'all' || EV.q ? '조건에 맞는 알림이 없습니다' : '발생한 알림이 없습니다'}</div>`;
@@ -1359,12 +1501,14 @@ $('evQ').addEventListener('input', () => {
   evTimer = setTimeout(() => { EV.q = $('evQ').value.trim(); EV.rows = null; EV.more = true; renderEvents(); if (EV.level !== 'all' || EV.q) evLoad(true); }, 300);
 });
 $('evMore').addEventListener('click', () => evLoad(false));
-$('events').addEventListener('mousedown', (e) => {
-  const b = e.target.closest('button[data-go]');
+const goBtn = (sel, ev) => document.addEventListener(ev, (e) => {
+  const b = e.target.closest && e.target.closest(sel);
   if (!b) return;
   const [kind, ...rest] = b.dataset.go.split('/');
   go(kind, rest.join('/'));
 });
+goBtn('#events button[data-go]', 'mousedown');
+goBtn('#exRows button[data-go], #firingBox button[data-go]', 'click');
 
 let project = null; // 수집 서버 주소 · 키 (add-view.js 가 읽어 온다)
 
@@ -1373,15 +1517,16 @@ let project = null; // 수집 서버 주소 · 키 (add-view.js 가 읽어 온�
 // ====================================================================
 const fmtDur = (sec) => {
   const d = Math.floor(sec / 86400), h = Math.floor((sec % 86400) / 3600), m = Math.floor((sec % 3600) / 60);
-  return d ? `${d}일 ${h}시간` : h ? `${h}시간 ${m}분` : `${m}분`;
+  return d ? `${d}일${h ? ` ${h}시간` : ''}` : h ? `${h}시간${m ? ` ${m}분` : ''}` : `${m}분`;
 };
 const targetEvents = (kind, name, n) => D.events.filter((e) => e.target && e.target.kind === kind && e.target.name === name).slice(-n).reverse();
 const eventLines = (list, withTarget) =>
   list.length
     ? list.map((e) => {
         const [icon, label] = LEVEL[e.level] || LEVEL.warning;
-        const who = withTarget && e.target ? `<span class="note">${esc(e.target.name)}</span> · ` : '';
-        return `<div class="evl"><time class="note">${fmtTime(e.t)}</time><span class="st ${esc(e.level)}">${icon} ${label}</span><span title="${esc(e.title)} · ${esc(e.detail)}">${who}${esc(e.title)} <span class="note">${esc(e.detail)}</span></span></div>`;
+        const who = withTarget && e.target ? `<span class="note">${esc(nameOf(e.target))}</span> · ` : '';
+        const go1 = evAttr(e);
+        return `<div class="evl"${go1}${go1 ? ' title="누르면 그때의 화면을 엽니다"' : ''}><time class="note">${fmtWhen(e.t)}</time><span class="st ${esc(e.level)}">${icon} ${label}</span><span title="${esc(e.title)} · ${esc(e.detail)}">${who}${esc(e.title)} <span class="note">${esc(e.detail)}</span></span></div>`;
       }).join('')
     : '<div class="empty">발생한 이벤트 없음</div>';
 const miniBar = (pct) => `<div class="mini"><div class="track"><div class="fill" style="width:${Math.min(100, pct)}%"></div></div><span>${pct.toFixed(0)}%</span></div>`;
@@ -1389,7 +1534,7 @@ const miniBar = (pct) => `<div class="mini"><div class="track"><div class="fill"
 // 같은 컴퓨터에 서버 에이전트가 여러 이름으로 있으면: 이름이 같은 것 → 지금 살아 있는 것 → 가장 최근 것 순으로 고른다
 const serverOf = (app) => { if (!app || !app.host) return undefined; const list = [...D.targets.values()].filter((t) => t.kind === 'server' && (t.name === app.host || t.host === app.host)); return list.find((t) => t.name === app.host && alive(t)) || list.filter(alive).sort((a, b) => b.last - a.last)[0] || list.sort((a, b) => b.last - a.last)[0]; };
 const appsOn = (sv) => [...D.targets.values()].filter((t) => t.kind === 'app' && t.host && (t.host === sv.name || t.host === sv.host));
-const goChip = (t) => `<button class="chip" data-go="${t.kind}/${esc(t.name)}">${esc(t.name)}</button>`;
+const goChip = (t) => `<button class="chip" data-go="${t.kind}/${esc(t.name)}">${esc(nameOf(t))}</button>`;
 const hostCell = (app) => { const s = serverOf(app); return s ? goChip(s) : app.host ? (/^[0-9a-f]{12}$/.test(app.host) ? `도커 컨테이너 <span class="note">${esc(app.host)}</span>` : `${esc(app.host)} <span class="note">(서버 에이전트 없음)</span>`) : '–'; };
 const stateCell = (t) => badge(health(t));
 
@@ -1402,7 +1547,7 @@ function renderServerExtra(sv) {
     ['코어 · 구조', sv ? `${sv.cpuCount || sv.cores.length}코어 · ${i.arch || '–'}` : ''],
     ['IP 주소', (i.ips || []).join(', ')],
     ['가동 시간', sv && sv.uptime ? fmtDur(sv.uptime) : ''],
-    ['부하 평균', sv && sv.load ? sv.load.map((v) => v.toFixed(2)).join(' / ') + ' (1 · 5 · 15분)' : ''],
+    ['부하 평균', sv && sv.load ? sv.load.map((v) => (v == null ? '–' : v.toFixed(2))).join(' / ') + ' (1 · 5 · 15분)' : ''],
     ['프로세스 수', sv && sv.procCount ? `${sv.procCount}개` : ''],
     ['에이전트', i.agent],
   ].filter(([, v]) => v);
@@ -1429,6 +1574,14 @@ function health(t) {
   RULE_CTX = t.name;
   try { return healthRaw(t); } finally { RULE_CTX = prev; }
 }
+// "몇 초 이어지면" 기준: 그만큼 이어졌을 때만 문제로 본다 (알림과 같은 때에 바뀌게).
+// 화면을 막 연 때는 언제부터 그랬는지 모르므로 이어진 것으로 본다
+const SINCE = new Map(), openedAt = Date.now();
+function lasting(key, on, sec) {
+  if (!on) { SINCE.delete(key); return false; }
+  if (!SINCE.has(key)) SINCE.set(key, Date.now() - openedAt < 5000 ? 0 : Date.now());
+  return Date.now() - SINCE.get(key) >= sec * 1000;
+}
 function healthRaw(t) {
   const out = { level: 'ok', reasons: [], page: 'dash' };
   const add = (level, text, page) => {
@@ -1436,12 +1589,16 @@ function healthRaw(t) {
     out.reasons.push(text);
     if (level === 'critical' || out.level === 'ok' || (level === 'serious' && out.level === 'warning')) out.level = level;
   };
+  if (t.kind === 'job') return window.jobHealth(t);
   if (t.kind === 'url') {
     const c = (D.urls[t.name] || EMPTY.url).checks.at(-1);
     if (!c) return { level: 'idle', reasons: ['첫 확인을 기다리는 중'], page: 'dash' };
     const u = D.urls[t.name] || {};
     // 응답은 왔는데 내용이 다르거나 느린 경우를 "응답하지 않음"과 구분해 말한다
-    if (!c.ok) add('critical', c.status && c.status < 400 ? `응답은 오지만 ${c.error}` : `응답하지 않음 (${c.error || '실패'})`);
+    const all = (D.urls[t.name] || EMPTY.url).checks, need = rule('url', 'fail');
+    let fails = 0;
+    while (fails < all.length && !all[all.length - 1 - fails].ok) fails++;
+    if (!c.ok) add(fails >= Math.min(need, all.length) ? 'critical' : 'warning', c.status && c.status < 400 ? `응답은 오지만 ${c.error}` : `응답하지 않음 (${c.error || '실패'})`);
     else if (c.slow) add('warning', `응답이 느림 (${c.ms}ms, 기준 ${u.slowMs || 0}ms)`);
     if (u.certUntil && u.certUntil - Date.now() < 14 * 86400000) add(u.certUntil - Date.now() < 3 * 86400000 ? 'critical' : 'warning', u.certUntil < Date.now() ? '인증서가 만료됨' : `인증서가 ${Math.floor((u.certUntil - Date.now()) / 86400000)}일 뒤 만료`);
     return out;
@@ -1450,9 +1607,10 @@ function healthRaw(t) {
     const s = (D.webs[t.name] || EMPTY.web).stats.at(-1);
     if (!s || (!s.pv && !s.ajax && !s.err)) return { level: 'idle', reasons: [s && s.users ? '최근 1분 동안 움직임 없음' : '지금 방문자 없음'], page: 'dash' };
     const fr = s.ajax ? (s.ajaxFail / s.ajax) * 100 : 0;
-    if (s.err >= rule('web', 'jsErr')) add('warning', `화면 에러 ${s.err}건 (최근 1분, 기준 ${rule('web', 'jsErr')}건)`, 'errors');
-    if (s.ajax >= 10 && fr >= rule('web', 'ajaxFail')) add('warning', `서버 호출 ${s.ajax}건 중 ${s.ajaxFail}건 실패 (기준 ${rule('web', 'ajaxFail')}%)`, 'ajax');
-    if (s.load > 0 && s.load >= rule('web', 'load')) add('warning', `페이지 로딩이 느림 (평균 ${fmtMs(s.load)}, 기준 ${fmtMs(rule('web', 'load'))})`, 'pages');
+    const last = (k, on) => lasting(`web:${t.name}:${k}`, on, ruleFor('web', k));
+    if (last('jsErr', s.err >= rule('web', 'jsErr'))) add('warning', `화면 에러 ${s.err}건 (최근 1분, 기준 ${rule('web', 'jsErr')}건)`, 'errors');
+    if (last('ajaxFail', s.ajax >= 10 && fr >= rule('web', 'ajaxFail'))) add('warning', `서버 호출 ${s.ajax}건 중 ${s.ajaxFail}건 실패 (기준 ${rule('web', 'ajaxFail')}%)`, 'ajax');
+    if (last('load', (s.loads == null ? s.load > 0 : s.loads >= 3) && s.load >= rule('web', 'load'))) add('warning', `페이지 로딩이 느림 (평균 ${fmtMs(s.load)}, 기준 ${fmtMs(rule('web', 'load'))})`, 'pages');
     return out;
   }
   if (t.kind === 'mw') {
@@ -1492,7 +1650,7 @@ function healthRaw(t) {
     const all = (D.servers[t.name] || EMPTY.server).samples;
     const heldFor = (k, fn) => {
       if (!ruleOn('server', k)) return false;
-      const n = Math.max(1, Math.ceil(ruleFor('server', k) / 2));
+      const n = Math.max(1, Math.min(all.length, Math.ceil(ruleFor('server', k) / 2))); // 화면이 가진 것보다 긴 지속 시간은 가진 만큼으로 본다
       const last = all.slice(-n);
       return last.length === n && last.every((x) => (fn(x) || 0) >= rule('server', k));
     };
@@ -1506,9 +1664,10 @@ function healthRaw(t) {
     if (s.disks.length && heldFor('disk', diskMax)) add('critical', `디스크 ${diskMax(s).toFixed(0)}% 참 (기준 ${rule('server', 'disk')}%)`, 'disk');
   } else if (t.kind === 'app') {
     const m = appSummary(D.apps[t.name] || EMPTY.app);
-    if (enoughErrs(m) && m.errRate >= rule('app', 'errRate')) add('critical', `요청 ${m.count1}건 중 ${m.errs}건 실패 (에러율 ${m.errRate.toFixed(0)}%, 기준 ${rule('app', 'errRate')}%)`, 'err');
-    if (m.avg >= rule('app', 'slow')) add('warning', `응답이 느림 (평균 ${fmtMs(m.avg)}, 기준 ${fmtMs(rule('app', 'slow'))})`, 'tx');
-    if (m.active >= rule('app', 'active')) add('warning', `처리가 밀림 (처리 중 ${m.active}건, 기준 ${rule('app', 'active')}건)`);
+    const last = (k, on) => lasting(`app:${t.name}:${k}`, on, ruleFor('app', k));
+    if (last('errRate', enoughErrs(m) && m.errRate >= rule('app', 'errRate'))) add('critical', `요청 ${m.count1}건 중 ${m.errs}건 실패 (에러율 ${m.errRate.toFixed(0)}%, 기준 ${rule('app', 'errRate')}%)`, 'err');
+    if (last('slow', m.avg >= rule('app', 'slow'))) add('warning', `응답이 느림 (평균 ${fmtMs(m.avg)}, 기준 ${fmtMs(rule('app', 'slow'))})`, 'tx');
+    if (last('active', m.active >= rule('app', 'active'))) add('warning', `처리가 밀림 (처리 중 ${m.active}건, 기준 ${rule('app', 'active')}건)`);
   } else if (t.kind === 'game') {
     const s = (D.games[t.name] || EMPTY.game).series.at(-1);
     if (s && s.fps < rule('game', 'fps')) add('warning', `화면이 끊김 (FPS ${s.fps.toFixed(0)}, 기준 ${rule('game', 'fps')})`, 'spike');
@@ -1517,6 +1676,7 @@ function healthRaw(t) {
 }
 // 지금 수치를 한 문장으로
 function describe(t) {
+  if (t.kind === 'job') return window.jobText(t);
   if (t.kind === 'mw') {
     const b = D.mws[t.name] || EMPTY.mw, s = b.last;
     if (!s) return '';
@@ -1582,13 +1742,14 @@ function spark(values) {
   const pts = v.map((y, i) => `${((i / (v.length - 1)) * 100).toFixed(1)},${(26 - (y / max) * 24).toFixed(1)}`).join(' ');
   return `<svg viewBox="0 0 100 28" preserveAspectRatio="none" aria-hidden="true"><polyline points="${pts}" fill="none" stroke="${C.blue}" stroke-width="2" vector-effect="non-scaling-stroke" stroke-linejoin="round"/></svg>`;
 }
-function targetCard(t, h) {
+// 대상 하나를 한눈에: 숫자 셋 + 최근 5분 추이. 카드와 목록이 함께 쓴다
+function cardData(t, h, asList) {
   const since = Date.now() - WINDOW;
   let nums = [], line = [], what = '', sub = '';
   if (t.kind === 'server') {
     const sv = D.servers[t.name] || EMPTY.server;
     const s = sv.samples.at(-1);
-    if (s) nums = [['CPU', `${s.cpu.toFixed(0)}%`], ['메모리', `${((s.memUsed / s.memTotal) * 100).toFixed(0)}%`], gpuUtil(s) != null ? ['GPU', `${gpuUtil(s).toFixed(0)}%`] : ['디스크', s.disks.length ? `${diskMax(s).toFixed(0)}%` : '–']];
+    if (s) nums = [['CPU', `${s.cpu.toFixed(0)}%`], ['메모리', `${((s.memUsed / s.memTotal) * 100).toFixed(0)}%`], gpuUtil(s) != null && !asList ? ['GPU', `${gpuUtil(s).toFixed(0)}%`] : ['디스크', s.disks.length ? `${diskMax(s).toFixed(0)}%` : '–']];
     line = sv.samples.filter((x) => x.t >= since).map((x) => x.cpu); what = 'CPU 사용률';
     const on = appsOn(t).map((a) => a.name);
     sub = [t.os, on.length ? `실행 중인 애플리케이션: ${on.join(', ')}` : ''].filter(Boolean).join(' · ');
@@ -1597,7 +1758,7 @@ function targetCard(t, h) {
     const m = appSummary(a);
     nums = [['초당 처리', `${m.tps.toFixed(1)}건`], ['평균 응답', fmtMs(m.avg)], ['에러율', `${m.errRate.toFixed(1)}%`]];
     line = a.stats.filter((x) => x.t >= since && x.tps).map((x) => x.avg); what = '평균 응답시간';
-    sub = t.host ? `실행 서버: ${t.host}` : '';
+    sub = t.host ? `실행 서버: ${serverOf(t) ? nameOf(serverOf(t)) : t.host}` : '';
   } else if (t.kind === 'web') {
     const w = D.webs[t.name] || EMPTY.web;
     const s = w.stats.at(-1);
@@ -1615,8 +1776,10 @@ function targetCard(t, h) {
   } else if (t.kind === 'db') {
     const b = D.dbs[t.name] || EMPTY.db;
     const s = b.last;
-    if (s && !s.down) nums = [['접속', `${s.m.conn} / ${s.m.maxConn}`], [s.engine === 'mysql' ? '초당 쿼리' : '초당 트랜잭션', (s.engine === 'mysql' ? s.m.qps || 0 : s.m.tps || 0).toFixed(1)], ['락 대기', `${s.waiting}개`]];
+    if (s && !s.down) nums = [['접속', `${Math.round(s.m.conn)} / ${Math.round(s.m.maxConn)}`], [s.engine === 'mysql' ? '초당 쿼리' : '초당 트랜잭션', (s.engine === 'mysql' ? s.m.qps || 0 : s.m.tps || 0).toFixed(1)], ['락 대기', `${s.waiting}개`]];
     line = b.samples.map((x) => x.active); what = '실행 중인 쿼리 수'; sub = t.engine === 'mysql' ? 'MySQL' : t.engine ? 'PostgreSQL' : '';
+  } else if (t.kind === 'job') {
+    ({ nums, line, what, sub } = window.jobCard(t));
   } else if (t.kind === 'url') {
     const u = D.urls[t.name] || EMPTY.url;
     const c = u.checks.at(-1);
@@ -1628,16 +1791,41 @@ function targetCard(t, h) {
     if (s && h.level !== 'idle') nums = [['FPS', s.fps.toFixed(0)], ['끊김 (1분)', `${g.spikes.filter((p) => p.t >= Date.now() - 60000).length}회`], ['메모리', `${s.managedMb.toFixed(0)}MB`]];
     line = g.series.filter((x) => x.t >= since).map((x) => x.fps); what = 'FPS'; sub = s ? `현재 씬: ${s.scene}` : '';
   }
+  // 끊긴 대상의 0 은 "0건 처리"가 아니라 "모름"이다: 진짜 값처럼 보여 주지 않는다
+  if (h.level === 'off') { nums = []; line = []; }
+  return { nums, line, what, sub };
+}
+function targetCard(t, h) {
+  const { nums, line, what, sub } = cardData(t, h);
   const why = h.reasons.length ? `<div class="cw c-${h.level === 'off' ? 'critical' : h.level}" title="${esc(h.reasons.join(' · '))}">${esc(h.reasons.join(' · '))}</div>` : `<div class="cw" title="${esc(sub)}">${esc(sub) || '&nbsp;'}</div>`;
-  return `<div class="card ${h.level === 'off' ? 'critical' : h.level}" data-go="${t.kind}/${esc(t.name)}" role="button" tabindex="0"><div class="ct"><b>${esc(t.name)}</b>${badge(h)}</div>${why}${
-    nums.length ? `<div class="cn">${nums.map(([k, v]) => `<div><span>${esc(k)}</span><b>${esc(v)}</b></div>`).join('')}</div><div>${spark(line)}<div class="note">${esc(what)} · 최근 5분</div></div>` : '<div class="note">표시할 수치가 아직 없습니다</div>'
+  return `<div class="card ${h.level === 'off' ? 'critical' : h.level}" data-go="${t.kind}/${esc(t.name)}" role="button" tabindex="0"><div class="ct"><b title="${esc(t.name)}">${esc(nameOf(t))}</b>${badge(h)}</div>${why}${
+    nums.length ? `<div class="cn">${nums.map(([k, v]) => `<div><span>${esc(k)}</span><b>${esc(v)}</b></div>`).join('')}</div><div>${spark(line)}<div class="note">${esc(what)} · 최근 5분</div></div>` : `<div class="note" style="white-space:normal">${h.level === 'off' ? `${t.last ? `마지막으로 받은 시각 ${fmtLast(t.last)}<br>` : ''}꺼져 있거나 에이전트가 멈췄습니다. 누르면 확인할 것을 알려 드립니다.` : '표시할 수치가 아직 없습니다'}</div>`
   }</div>`;
 }
 
+// 전체 현황의 보기: 카드 / 목록, 전체 / 문제만. 대상이 많으면 처음부터 목록으로 연다 (고른 것은 이 브라우저에 기억)
+const HOME = { view: '', bad: false };
+try { HOME.view = localStorage.getItem('watching.home') || ''; } catch (e) { /* 기본 보기로 연다 */ }
+const homeList = (list) => {
+  const rows = list.map(([t, h]) => [t, h, cardData(t, h, true)]);
+  const head = (rows.find(([, , d]) => d.nums.length) || [, , { nums: [], what: '' }])[2];
+  return `<div class="panel" style="padding:4px 12px"><table class="hlist"><thead><tr><th class="fit">상태</th><th>이름</th>${head.nums.map(([k]) => `<th class="num" style="width:13%">${esc(k)}</th>`).join('')}<th style="width:20%">${esc(head.what)} <span class="note">5분</span></th></tr></thead><tbody>${rows
+    .map(([t, h, d]) => {
+      const cls = h.level === 'off' ? 'critical' : h.level, why = h.reasons.join(' · ');
+      return `<tr class="click" data-go="${t.kind}/${esc(t.name)}" tabindex="0"><td class="fit">${badge(h)}</td><td class="nmc" title="${esc(why || d.sub)}"><b>${esc(nameOf(t))}</b>${why ? `<span class="note c-${cls}">${esc(why)}</span>` : ''}</td>${head.nums.map((_, i) => `<td class="num">${esc((d.nums[i] || [])[1] || '–')}</td>`).join('')}<td>${d.line.length > 1 ? spark(d.line) : ''}</td></tr>`;
+    })
+    .join('')}</tbody></table></div>`;
+};
+$('hBar').addEventListener('mousedown', (e) => {
+  const b = e.target.closest('button[data-hv], button[data-hf]');
+  if (!b) return;
+  if (b.dataset.hv) { HOME.view = b.dataset.hv; try { localStorage.setItem('watching.home', HOME.view); } catch (err) { /* 이번에만 */ } } else HOME.bad = b.dataset.hf === 'bad';
+  renderHome();
+});
 function renderHome() {
   if (!showing('home')) return;
   const now = Date.now();
-  const all = [...D.targets.values()].sort((a, b) => a.name.localeCompare(b.name));
+  const all = [...D.targets.values()].filter((t) => (!window.PROJECT || (t.project || 'default') === window.PROJECT) && (!GROUP || metaOf(t).group === GROUP)).sort((a, b) => nameOf(a).localeCompare(nameOf(b))); // 왼쪽 목록과 같은 대상만
   const of = (k) => all.filter((t) => t.kind === k);
   const down = all.filter((t) => !alive(t)).length;
   const ev5 = D.events.filter((e) => e.level !== 'ok' && e.t >= now - WINDOW);
@@ -1650,17 +1838,22 @@ function renderHome() {
     : !bad.length
       ? `<div class="hero ok"><div class="mark">✓</div><div><b class="t">모든 대상이 정상입니다</b><p>${all.length}개 대상을 지켜보고 있고, 알림 기준을 넘은 항목이 없습니다. · ${fmtTime(now)} 기준</p></div></div>`
       : `<div class="hero ${worst}"><div class="mark">${worst === 'critical' ? '✕' : '!'}</div><div><b class="t">확인이 필요한 대상이 ${bad.length}개 있습니다</b><p>전체 ${all.length}개 중 ${all.length - bad.length}개는 정상입니다. 아래 줄을 누르면 해당 화면으로 이동합니다.</p><div class="todo">${bad
-          .map(([t, h]) => `<div data-go="${t.kind}/${esc(t.name)}">${badge(h)}<b>${esc(t.name)}</b><span class="note">${KIND[t.kind]}</span><span>${esc(h.reasons.join(' · '))}</span><span class="go">보러 가기 →</span></div>`)
+          .map(([t, h]) => `<div data-go="${t.kind}/${esc(t.name)}">${badge(h)}<b>${esc(nameOf(t))}</b><span class="note">${KIND[t.kind]}</span><span>${esc(h.reasons.join(' · '))}</span><span class="go">보러 가기 →</span></div>`)
           .join('')}</div></div></div>`;
   // ② 대상별 카드
+  const view = HOME.view || (all.length > 12 ? 'list' : 'card');
+  if (!bad.length) HOME.bad = false;
+  const bar = all.length < 4 ? '' : `<span class="quick" role="group" aria-label="보여 줄 대상"><button class="chip" type="button" data-hf="all" aria-pressed="${!HOME.bad}">전체 ${all.length}</button><button class="chip" type="button" data-hf="bad" aria-pressed="${HOME.bad}" ${bad.length ? '' : 'disabled'}>문제 있는 것만 ${bad.length}</button></span><span class="quick" role="group" aria-label="보는 방식"><span class="note">보기</span><button class="chip" type="button" data-hv="card" aria-pressed="${view === 'card'}">카드</button><button class="chip" type="button" data-hv="list" aria-pressed="${view === 'list'}">목록</button></span>`;
+  if ($('hBar').dataset.html !== bar) { $('hBar').dataset.html = bar; $('hBar').innerHTML = bar; }
+  const pick = HOME.bad ? bad : hs;
   $('hCards').innerHTML = KIND_ORDER
     .map((k) => {
-      const list = hs.filter(([t]) => t.kind === k);
-      return list.length ? `<div class="sect">${KIND[k]} <span class="note">${list.length}개 · 카드를 누르면 자세히 봅니다</span></div><div class="cards">${list.map(([t, h]) => targetCard(t, h)).join('')}</div>` : '';
+      const list = pick.filter(([t]) => t.kind === k);
+      return list.length ? `<div class="sect">${KIND[k]} <span class="note">${list.length}개 · 누르면 자세히 봅니다</span></div>${view === 'list' ? homeList(list) : `<div class="cards">${list.map(([t, h]) => targetCard(t, h)).join('')}</div>`}` : '';
     })
     .join('');
   $('hInfo').innerHTML = [
-    ['지켜보는 대상', `서버 ${of('server').length} · 애플리케이션 ${of('app').length} · DB ${of('db').length} · 미들웨어 ${of('mw').length} · 브라우저 ${of('web').length} · URL ${of('url').length} · 게임 ${of('game').length}`],
+    ['지켜보는 대상', `서버 ${of('server').length} · 애플리케이션 ${of('app').length} · DB ${of('db').length} · 미들웨어 ${of('mw').length} · 브라우저 ${of('web').length} · URL ${of('url').length} · 정기 작업 ${of('job').length} · 게임 ${of('game').length}`],
     ['최근 5분 알림', `${ev5.length}건`],
     ['저장된 데이터', storageInfo ? fmtBytes(storageInfo.size) : '–'],
     ['보관 기간', storageInfo ? `지표 ${storageInfo.keepDays}일 (5분 평균은 ${storageInfo.keepLongDays}일) · 요청 기록 ${storageInfo.keepTxHours}시간` : '–'],
@@ -1767,11 +1960,11 @@ function renderUrl() {
   const okN = u.checks.filter((x) => x.ok).length;
   $('uKpis').innerHTML = pastTiles('url') || (c
     ? kpiTiles([
-        ['상태', c.ok ? (c.slow ? '느림' : '정상') : '실패', '', c.ok ? `HTTP ${c.status}` : c.error || ''],
+        ['상태', c.ok ? (c.slow ? '느림' : '정상') : '실패', '', c.ok ? (/^tcp:/.test(u.url) ? '포트가 열려 있음' : `HTTP ${c.status}`) : c.error || ''],
         ['응답시간', c.ms >= 1000 ? (c.ms / 1000).toFixed(2) : c.ms.toFixed(0), c.ms >= 1000 ? 's' : 'ms', `마지막 확인 ${fmtTime(c.t)}`],
         ['가용률', ((okN / u.checks.length) * 100).toFixed(0), '%', `최근 10분 ${u.checks.length}회 중 ${okN}회 성공`],
         ['확인 주기', u.interval || 30, '초', '수집 서버가 직접 호출'],
-        ['느림 기준', u.slowMs ? u.slowMs : '없음', u.slowMs ? 'ms' : '', u.expect ? `"${u.expect}" 이(가) 있어야 정상` : '내용은 확인하지 않음'],
+        ['느림 기준', u.slowMs ? u.slowMs : '없음', u.slowMs ? 'ms' : '', /^tcp:/.test(u.url) ? '연결되는지만 봅니다' : u.expect ? `"${u.expect}" 이(가) 있어야 정상` : '내용은 확인하지 않음'],
         ...(u.certUntil ? [['인증서', Math.floor((u.certUntil - Date.now()) / 86400000), '일 남음', `${new Date(u.certUntil).toLocaleDateString('ko-KR')} 만료`]] : []),
         ['주소', u.url || t.url || '', '', ''],
       ])
@@ -1859,11 +2052,23 @@ function renderRuleScope() {
   if (!opts.some(([v]) => v === ruleScope)) ruleScope = '';
   $('ruleScope').innerHTML = opts.map(([v, label]) => `<option value="${esc(v)}" ${v === ruleScope ? 'selected' : ''}>${esc(label)}</option>`).join('');
 }
-const sendState = (w) => (w ? `마지막 전송 ${fmtTime(w.t)} · ${w.ok ? '<span class="st ok">✓ 성공</span>' : `<span class="st critical">✕ 실패 (${esc(w.error || 'HTTP ' + w.status)})</span>${w.retrying ? ' · 잠시 뒤 다시 보냅니다' : w.tries > 1 ? ` · ${w.tries}번 시도` : ''}`}${w.ok && w.tries > 1 ? ` · ${w.tries}번째에 성공` : ''}` : '');
+const sendState = (w) => (w ? `마지막 전송 ${fmtTime(w.t)} · ${w.ok ? `<span class="st ok">✓ 성공</span>${w.refused ? ` <span class="st warning">! 거부된 주소: ${esc(w.refused)}</span>` : ''}` : `<span class="st critical">✕ 실패 (${esc(w.error || 'HTTP ' + w.status)})</span>${w.retrying ? ' · 잠시 뒤 다시 보냅니다' : w.tries > 1 ? ` · ${w.tries}번 시도` : ''}`}${w.ok && w.tries > 1 ? ` · ${w.tries}번째에 성공` : ''}` : '');
+// 고치고 아직 저장하지 않은 것이 있으면, 자동으로 다시 불러와 덮어쓰지 않는다
+let alertDirty = false, alertVer = '';
+const NOT_SAVED = '<span class="st warning">! 아직 저장하지 않았습니다</span> <button class="chip" type="button" id="ruleUndo">고친 것 되돌리기</button>';
+$('ruleMsg').addEventListener('click', (e) => { if (e.target.id === 'ruleUndo') loadAlertSettings(); });
+document.addEventListener('input', (e) => {
+  if (!showing('alerts') || !(e.target.closest('#ruleRows, #whLevels, #nRoutes') || /^(whUrl|nRepeat|m(Host|Port|Secure|User|Pass|From|To))$/.test(e.target.id))) return;
+  if (!alertDirty) $('ruleMsg').innerHTML = NOT_SAVED;
+  alertDirty = true;
+});
+addEventListener('beforeunload', (e) => { if (alertDirty) e.preventDefault(); });
 async function loadAlertSettings() {
+  if (window.loadSched) window.loadSched();
   const d = await fetch('/api/settings').then((r) => r.json()).catch(() => null);
   if (!d) { $('ruleRows').innerHTML = '<tr><td colspan="5" class="empty">설정을 읽을 수 없습니다</td></tr>'; return; }
   const R = (RULES = d.rules);
+  alertDirty = false; alertVer = d.ver || '';
   WATCHES = d.watches || [];
   renderRuleScope();
   renderRuleRows();
@@ -1910,7 +2115,7 @@ function renderRoutes() {
 }
 const readRoutes = () => { for (const row of document.querySelectorAll('#nRoutes [data-route]')) { const r = ROUTES[Number(row.dataset.route)]; if (!r) continue; r.target = row.querySelector('[data-rt=target]').value; r.to = row.querySelector('[data-rt=to]').value.trim(); r.only = row.querySelector('[data-rt=only]').checked; } };
 $('nRouteAdd').addEventListener('click', () => { readRoutes(); const o = routeTargets(); if (!o.length) return tell('먼저 모니터링 대상을 하나 이상 추가해 주세요.'); if (ROUTES.length >= 30) return tell('받는 사람은 30줄까지 정할 수 있습니다.'); ROUTES.push({ target: o[0][0], to: '', only: false }); renderRoutes(); const ins = $('nRoutes').querySelectorAll('[data-rt=to]'); ins[ins.length - 1].focus(); });
-$('nRoutes').addEventListener('click', (e) => { const b = e.target.closest('[data-rt=del]'); if (!b) return; readRoutes(); ROUTES.splice(Number(b.closest('[data-route]').dataset.route), 1); renderRoutes(); });
+$('nRoutes').addEventListener('click', (e) => { const b = e.target.closest('[data-rt=del]'); if (!b) return; readRoutes(); ROUTES.splice(Number(b.closest('[data-route]').dataset.route), 1); alertDirty = true; $('ruleMsg').innerHTML = NOT_SAVED; renderRoutes(); });
 const mailForm = () => ({ host: $('mHost').value.trim(), port: Number($('mPort').value) || 587, secure: $('mSecure').value, user: $('mUser').value.trim(), pass: $('mPass').value, from: $('mFrom').value.trim(), to: $('mTo').value.trim() });
 $('ruleScope').addEventListener('change', () => { readRuleRows(); ruleScope = $('ruleScope').value; renderRuleRows(); });
 $('ruleRows').addEventListener('change', (e) => { if (e.target.dataset.own) { readRuleRows(); renderRuleRows(); } });
@@ -1918,8 +2123,9 @@ $('ruleSave').addEventListener('click', async () => {
   if (!RULES) return;
   readRuleRows();
   const rules = { ...RULES, webhook: { url: $('whUrl').value.trim(), levels: [...document.querySelectorAll('[data-level]')].filter((c) => c.checked).map((c) => c.dataset.level) }, mail: mailForm(), notify: { repeat: Number($('nRepeat').value) || 0, routes: (readRoutes(), ROUTES.filter((r) => r.to)) } };
-  const r = await postJson('/api/settings', { rules });
+  const r = await postJson('/api/settings', { rules, ver: alertVer });
   if (r.ok) await loadAlertSettings();
+  else if (r.stale && (await askConfirm('그 사이에 다른 사람이 알림 설정을 바꿨습니다.\n새로 불러오면 지금 화면에서 고친 것은 사라집니다.', { title: '설정이 바뀌었습니다', ok: '새로 불러오기' }))) return loadAlertSettings();
   $('ruleMsg').innerHTML = r.ok ? `<span class="st ok">✓ 저장했습니다 (${fmtTime(Date.now())})</span>` : `<span class="st critical">✕ ${esc(r.error || '저장 실패')}</span>`;
   if (r.ok) { renderSide(); renderHead(); }
 });
@@ -1952,38 +2158,89 @@ const SIDE_ICON = {
   add: 'M8 3v10M3 8h10',
   admin: 'M2.5 5h5M11 5h2.5M2.5 11H5M8.5 11h5M9.25 3.25a1.75 1.75 0 1 0 .01 0zM6.75 9.25a1.75 1.75 0 1 0 .01 0z',
 };
+// ---- 왼쪽 목록에서 찾기 · 접기 ----
+let sideQ = '';
+let GROUP = ''; // 골라 둔 묶음 (비면 전체)
+try { GROUP = localStorage.getItem('watching.group') || ''; } catch (e) { /* 전체로 연다 */ }
+const groupsOf = (list) => [...new Set(list.map((t) => metaOf(t).group).filter(Boolean))].sort((a, b) => a.localeCompare(b));
+$('side').addEventListener('change', (e) => {
+  if (e.target.id !== 'groupSel') return;
+  GROUP = e.target.value === '전체' && e.target.selectedIndex === 0 ? '' : e.target.value;
+  try { localStorage.setItem('watching.group', GROUP); } catch (err) { /* 이번에만 */ }
+  e.target.blur();
+  renderSide(); renderHome();
+});
+const FOLD = new Set(); // 접어 둔 종류 (이 브라우저에 기억한다)
+try { for (const k of JSON.parse(localStorage.getItem('watching.fold') || '[]')) FOLD.add(k); } catch (e) { /* 기억하지 못해도 쓰는 데는 지장이 없다 */ }
+$('sideQ').addEventListener('input', () => { sideQ = $('sideQ').value; renderSide(); });
+$('sideQ').addEventListener('keydown', (e) => {
+  if (e.isComposing) return;
+  if (e.key === 'Escape' && sideQ) { e.stopPropagation(); sideQ = $('sideQ').value = ''; renderSide(); }
+  if (e.key === 'Enter') { const b = $('sideList').querySelector('button[data-go]:not([data-go="add/"])'); if (sideQ.trim() && b) b.dispatchEvent(new MouseEvent('mousedown', { bubbles: true })); } // 맨 위 결과로 바로 간다
+});
+$('side').addEventListener('click', (e) => {
+  const b = e.target.closest('button[data-fold]');
+  if (!b) return;
+  const k = b.dataset.fold;
+  if (!FOLD.delete(k)) FOLD.add(k);
+  try { localStorage.setItem('watching.fold', JSON.stringify([...FOLD])); } catch (err) { /* 이번에만 접힌다 */ }
+  renderSide();
+  const again = $('side').querySelector(`button[data-fold="${k}"]`);
+  if (again) again.focus();
+});
 const sideRow = (icon, to, label, on, tag = '') => `<button data-go="${to}/" aria-current="${on}"><svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><path d="${SIDE_ICON[icon]}"/></svg><span class="nm">${label}</span>${tag}</button>`;
 function renderSide() {
-  if (document.activeElement && document.activeElement.id === 'projSel' && !renderSide.force) return; // 프로젝트를 고르는 중에는 목록을 다시 그리지 않는다 (펼친 칸이 닫히지 않게)
+  if (document.activeElement && ['projSel', 'groupSel'].includes(document.activeElement.id) && !renderSide.force) return; // 프로젝트를 고르는 중에는 목록을 다시 그리지 않는다 (펼친 칸이 닫히지 않게)
   const now = Date.now();
-  const items = [...D.targets.values()].filter((t) => !window.PROJECT || (t.project || 'default') === window.PROJECT); // 프로젝트를 골랐으면 그 프로젝트의 대상만
+  const inProj = [...D.targets.values()].filter((t) => !window.PROJECT || (t.project || 'default') === window.PROJECT); // 프로젝트를 골랐으면 그 프로젝트의 대상만
+  const groups = groupsOf(inProj);
+  if (GROUP && !groups.includes(GROUP)) GROUP = '';
+  const items = inProj.filter((t) => !GROUP || metaOf(t).group === GROUP);
+  const groupPick = groups.length ? `<label class="note" style="display:block;padding:2px 4px 6px">묶음<select class="inp" id="groupSel" style="width:100%;margin-top:3px"><option value="">전체</option>${groups.map((g) => `<option ${g === GROUP ? 'selected' : ''}>${esc(g)}</option>`).join('')}</select></label>` : '';
   const projs = typeof PROJECTS === 'function' ? PROJECTS() : [];
   // 프로젝트가 둘 이상일 때만 목록 맨 위에 고르는 칸이 나온다
   const projPick = projs.length > 1 ? `<label class="note" style="display:block;padding:2px 8px 8px">프로젝트<select class="inp" id="projSel" style="width:100%;margin-top:3px"><option value="">전체</option>${projs.map((p) => `<option value="${esc(p.id)}" ${window.PROJECT === p.id ? 'selected' : ''}>${esc(p.name)}</option>`).join('')}</select></label>` : '';
   const recent = D.events.filter((e) => e.level !== 'ok' && e.t >= now - WINDOW).length;
-  let html = projPick;
+  let nav = projPick;
   for (const [k, label] of [['home', '전체 현황'], ['boards', '내 대시보드'], ['explore', '지표 탐색'], ['report', '보고서'], ['events', '알림 기록']]) {
-    if (canOpen(k)) html += sideRow(k, k, label, cur.kind === k, k === 'events' && recent ? `<span class="tag cnt" title="최근 5분 동안 난 알림">${recent}건</span>` : '');
+    if (canOpen(k)) nav += sideRow(k, k, label, cur.kind === k, k === 'events' && recent ? `<span class="tag cnt" title="최근 5분 동안 난 알림">${recent}건</span>` : '');
   }
-  html += '<div class="sep"></div>';
+  nav += '<div class="sep"></div>' + groupPick;
+  // 대상이 많을 때만 찾는 칸이 나온다. 이름 · 별칭 · 묶음 · 운영체제로 찾는다
+  $('sideFind').hidden = items.length < 9 && !sideQ;
+  const q = sideQ.trim().toLowerCase();
+  const hs = new Map(items.map((t) => [t, health(t)]));
+  const isBad = (t) => !['ok', 'idle'].includes(hs.get(t).level);
+  const troubles = items.filter(isBad).length;
+  if (!TREE_ID) document.title = (troubles ? `(${troubles}) ` : '') + 'Watching · 실시간 모니터링'; // 다른 탭을 보고 있어도 문제가 몇 개인지 보인다
+  let html = '', shownN = 0;
   for (const kind of KIND_ORDER) {
-    const list = items.filter((t) => t.kind === kind).sort((a, b) => a.name.localeCompare(b.name));
-    if (!list.length && kind !== 'server' && kind !== 'app') continue; // 없는 종류는 자리를 차지하지 않는다
-    html += `<h3>${KIND[kind]} ${list.length ? `<span class="note">${list.length}</span>` : ''}</h3>`;
+    const all = items.filter((t) => t.kind === kind).sort((a, b) => nameOf(a).localeCompare(nameOf(b)));
+    if (!all.length && (q || (kind !== 'server' && kind !== 'app'))) continue; // 없는 종류는 자리를 차지하지 않는다
+    const list = q ? all.filter((t) => findText(t).includes(q)) : all;
+    if (q && !list.length) continue;
+    shownN += list.length;
+    const folded = !q && all.length > 0 && FOLD.has(kind), badN = all.filter(isBad).length;
+    html += all.length
+      ? `<button class="fold" type="button" data-fold="${kind}" aria-expanded="${!folded}" title="${folded ? '펼치기' : '접기'}"><span class="tw" aria-hidden="true">${folded ? '▶' : '▼'}</span>${KIND[kind]} <span class="note">${q ? `${list.length} / ${all.length}` : all.length}</span>${folded && badN ? `<span class="bad c-critical">문제 ${badN}</span>` : ''}</button>`
+      : `<h3>${KIND[kind]}</h3>`;
+    if (folded) continue;
     html += list.length
       ? list.map((t) => {
-          const h = health(t);
+          const h = hs.get(t);
           const cls = h.level === 'off' ? 'critical' : h.level;
           const why = h.level !== 'ok' && h.reasons.length ? `<small class="c-${cls}">${esc(h.reasons[0])}</small>` : '';
-          return `<button data-go="${kind}/${esc(t.name)}" aria-current="${cur.kind === kind && cur.name === t.name}" title="${LV[h.level][1]}${h.reasons.length ? ' · ' + esc(h.reasons.join(' · ')) : ''}"><i class="hd ${cls}" aria-label="${LV[h.level][1]}">${LV[h.level][0]}</i><span class="nm">${esc(t.name)}${why}</span>${t.os ? `<span class="tag">${esc(t.os)}</span>` : ''}</button>`;
+          return `<button data-go="${kind}/${esc(t.name)}" aria-current="${cur.kind === kind && cur.name === t.name}" title="${LV[h.level][1]}${h.reasons.length ? ' · ' + esc(h.reasons.join(' · ')) : ''}"><i class="hd ${cls}" aria-label="${LV[h.level][1]}">${LV[h.level][0]}</i><span class="nm">${esc(nameOf(t))}${why}</span>${t.os ? `<span class="tag">${esc(t.os)}</span>` : ''}</button>`;
         }).join('')
       : '<div class="none">없음</div>';
   }
+  if (q && !shownN) html += `<div class="none">"${esc(sideQ.trim())}" 와 맞는 대상이 없습니다</div>`;
   html += `<div class="spacer"></div><div class="foot"><div class="sep"></div>${sideRow('add', 'add', '대상 추가', cur.kind === 'add')}${sideRow('admin', adminMenu()[0][0], '관리', inAdmin())}</div>`;
-  if ($('side').dataset.html === html) return;
+  if ($('side').dataset.html === nav + html) return;
   const at = $('side').contains(document.activeElement) ? document.activeElement.dataset.go : null; // 키보드로 고르던 자리는 다시 그려도 그대로 둔다
-  $('side').dataset.html = html;
-  $('side').innerHTML = html;
+  $('side').dataset.html = nav + html;
+  $('sideNav').innerHTML = nav;
+  $('sideList').innerHTML = html;
   if (at) { const el = [...$('side').querySelectorAll('button[data-go]')].find((x) => x.dataset.go === at); if (el) el.focus(); }
 }
 // 목록은 주기적으로 다시 그려지므로, 누르는 순간(mousedown)에 바로 반응한다
@@ -2000,6 +2257,27 @@ document.addEventListener('keydown', (e) => {
   e.target.dispatchEvent(new MouseEvent('mousedown', { bubbles: true }));
 });
 
+const NO_RANGE = new Set(['home', 'wall', 'events', 'add', 'report', 'alerts', 'users', 'api', 'system', 'usage', 'audit', 'roadmap', 'none', 'app-rel', 'server-proc', 'server-watch', 'server-conns', 'game-dash', 'game-spike', 'game-span', 'game-log', 'mw-rules', 'mw-conf', 'mw-file', 'web-settings', 'job-dash', 'job-conf']);
+// 데이터가 끊긴 대상에서 무엇을 확인할지. 쓰는 사람이 "연결 안 됨"을 보고 멈춰 서지 않게 한다
+let offKey = '';
+function offHelp(t) {
+  const off = !!t && ['server', 'app', 'db', 'net'].includes(t.kind) && health(t).level === 'off';
+  const s = off && t.kind === 'server' ? (D.servers[t.name] || EMPTY.server).samples.at(-1) : null;
+  const win = off && /windows/i.test(t.os || (s && s.os) || '');
+  const key = off ? `${t.kind}:${t.name}:${win}` : '';
+  $('offHelp').closest('.body').classList.toggle('stale', off && !RANGE);
+  if (key === offKey) return; // 펼쳐 놓고 읽는 동안 다시 그리지 않는다
+  offKey = key;
+  if (!off) { $('offHelp').innerHTML = ''; return; }
+  const code = (x) => `<code>${esc(x)}</code>`;
+  const svc = { server: 'watching-agent', db: 'watching-db', net: 'watching-snmp' }[t.kind];
+  const check = t.kind === 'app'
+    ? ['<b>애플리케이션이 켜져 있나요?</b> 꺼져 있다면 켜는 것만으로 다시 연결됩니다.', `<b>실행 명령에 에이전트가 들어 있나요?</b> Java 는 ${code('-javaagent:')}, Node.js 는 ${code('--require')} 가 있어야 합니다. 배포하면서 실행 명령이 바뀌면 자주 빠집니다.`]
+    : t.kind === 'server' && win
+      ? ['<b>서버가 켜져 있나요?</b>', `<b>에이전트가 실행 중인가요?</b> 그 서버의 PowerShell 에서 ${code('Get-ScheduledTask WatchingAgent')} 로 확인하고, 멈췄으면 ${code('Start-ScheduledTask WatchingAgent')} 로 켭니다.`]
+      : [`<b>${t.kind === 'server' ? '서버' : t.kind === 'db' ? 'DB 와 에이전트를 설치한 서버' : '장비와 에이전트를 설치한 서버'}가 켜져 있나요?</b>`, `<b>에이전트가 실행 중인가요?</b> 에이전트를 설치한 서버에서 ${code('systemctl status ' + svc)} 로 확인하고, 멈췄으면 ${code('sudo systemctl restart ' + svc)} 로 켭니다.`];
+  $('offHelp').innerHTML = `<b>데이터가 끊겼을 때 확인할 것</b> <span class="note">그 아래 숫자는 끊기기 전 마지막 값입니다</span><ol>${check.map((x) => `<li>${x}</li>`).join('')}<li><b>수집 서버에 닿나요?</b> 그 서버에서 ${code('curl ' + location.origin + '/health')} 를 실행해 응답이 없으면 방화벽이나 주소를 확인합니다.</li></ol><div class="note" style="margin-top:8px">더 이상 쓰지 않는 대상이면 오른쪽 위 "더 보기"에서 지울 수 있습니다.</div>`;
+}
 const PAGE_TITLE = { api: 'API 연동', boards: '내 대시보드', explore: '지표 탐색', report: '보고서', usage: '사용량', audit: '감사 기록', system: '수집 서버 관리', home: '전체 현황', users: '사용자', roadmap: '개발 항목', alerts: '알림 설정', events: '알림 기록', add: '대상 추가', none: '대상 없음' };
 const PAGE_DESC = {
   events: '알림 기준을 넘은 순간(발생)과 정상으로 돌아온 순간(해소)이 시간순으로 남습니다.',
@@ -2011,12 +2289,17 @@ const NEXT = { sessions: '세션 · 락 보기', watch: '감시 목록 보기', 
 function renderHead() {
   const t = D.targets.get(`${cur.kind}:${cur.name}`);
   const admin = inAdmin();
-  $('title').textContent = admin ? '관리' : PAGE_TITLE[cur.kind] || cur.name;
+  $('title').textContent = admin ? '관리' : PAGE_TITLE[cur.kind] || (t ? nameOf(t) : cur.name);
+  $('zoomBack').hidden = !zoomFrom || NO_RANGE.has(pageId());
+  $('range').hidden = NO_RANGE.has(pageId()); // 기간이 적용되지 않는 화면에는 기간 버튼을 두지 않는다
+  offHelp(t);
   $('titleKind').textContent = KIND[cur.kind] || '';
   let link = '';
   if (t && t.kind === 'app') link = `<span class="note">실행 서버</span> ${hostCell(t)}`;
   if (t && t.kind === 'server') { const on = appsOn(t); link = `<span class="note">이 서버의 애플리케이션</span> ${on.length ? on.map(goChip).join(' ') : '<span class="note">없음</span>'}`; }
-  if (t && ME && ME.role === 'admin' && STORE[t.kind]) link += ` <button class="btn" type="button" data-deltarget title="이 대상을 목록에서 빼고 쌓인 기록을 지웁니다">이 대상 지우기</button>`;
+  const mt = t ? metaOf(t) : {};
+  if (t) link = [mt.alias ? `<span class="note">원래 이름</span> <span class="mono">${esc(t.name)}</span>` : '', link, mt.group ? `<span class="note">묶음</span> ${esc(mt.group)}` : '', mt.owner ? `<span class="note">담당</span> ${esc(mt.owner)}` : ''].filter(Boolean).join('<span class="note"> · </span>') + (mt.memo ? `<span class="tmemo">${esc(mt.memo)}</span>` : '');
+  if (t && ME && ME.role === 'admin' && STORE[t.kind]) link += ' <button class="btn" type="button" data-tmenu aria-haspopup="menu" aria-expanded="false" title="이름 · 묶음 · 메모 바꾸기, 알림 잠시 끄기, 대상 지우기">더 보기 ▾</button>';
   if ($('titleState').dataset.html !== link) { $('titleState').dataset.html = link; $('titleState').innerHTML = link; }
   const menu = admin ? adminMenu() : MENUS[cur.kind] || [];
   const tabs = menu.map(([id, label]) => `<button data-${admin ? 'go' : 'page'}="${id}" aria-current="${(admin ? cur.kind : cur.page) === id}">${label}</button>`).join('');
@@ -2038,11 +2321,11 @@ function renderHead() {
   } else if (PAGE_DESC[cur.kind] && !admin) sum = `<div class="sum plain"><span class="txt">${PAGE_DESC[cur.kind]}</span></div>`;
   if ($('summary').dataset.html !== sum) { $('summary').dataset.html = sum; $('summary').innerHTML = sum; }
 }
-$('titleState').addEventListener('click', async (e) => {
+document.addEventListener('click', async (e) => {
   if (!e.target.closest('button[data-deltarget]')) return;
   const kind = cur.kind, name = cur.name, t = D.targets.get(`${kind}:${name}`);
   if (!t) return;
-  const live = kind !== 'url' && kind !== 'web' && kind !== 'mw' && alive(t);
+  const live = kind !== 'url' && kind !== 'web' && kind !== 'mw' && kind !== 'job' && alive(t);
   const ok = await askConfirm(
     `"${name}" (${KIND[kind] || kind})을(를) 목록에서 빼고, 지금까지 쌓인 기록을 모두 지웁니다. 지운 기록은 되돌릴 수 없습니다.` +
       (live ? '\n\n이 대상은 지금도 데이터를 보내고 있습니다. 에이전트(또는 스크립트)를 먼저 끄지 않으면 곧 새 대상으로 다시 나타납니다.' : kind === 'web' ? '\n\n사이트에 스크립트가 남아 있으면 다음 방문 때 다시 나타납니다.' : ''),
@@ -2082,8 +2365,9 @@ document.querySelectorAll('h2[data-help]').forEach((h2) => {
     box.textContent = h2.dataset.help;
     box.style.display = 'block';
     const r = b.getBoundingClientRect();
-    box.style.left = Math.max(8, Math.min(r.left, innerWidth - box.offsetWidth - 8)) + 'px';
-    box.style.top = Math.min(r.bottom + 6, innerHeight - box.offsetHeight - 8) + 'px';
+    const z = zoomed();
+    box.style.left = Math.max(8, Math.min(r.left / z, innerWidth / z - box.offsetWidth - 8)) + 'px';
+    box.style.top = Math.min(r.bottom / z + 6, innerHeight / z - box.offsetHeight - 8) + 'px';
   };
   const hide = () => { box.style.display = 'none'; };
   b.addEventListener('mouseenter', show); b.addEventListener('focus', show); b.addEventListener('click', show);
@@ -2104,9 +2388,10 @@ window.addEventListener('popstate', () => {
   try { pickInitial(); } finally { opened = true; }
 });
 function go(kind, name, page) {
-  const menu = MENUS[kind];
-  cur = { kind, name: menu ? name : '', page: menu ? (menu.some(([id]) => id === page) ? page : menu[0][0]) : '' };
-  const hash = '#/' + [cur.kind, cur.name, cur.page].filter(Boolean).map(encodeURIComponent).join('/');
+  const menu = MENUS[kind], wasPage = pageId();
+  cur = { kind, name: menu ? name || '' : '', page: menu ? (menu.some(([id]) => id === page) ? page : menu[0][0]) : '' };
+  const hash = '#/' + [cur.kind, cur.name, cur.page].filter(Boolean).map(encodeURIComponent).join('/') + (RANGE && !NO_RANGE.has(pageId()) ? '?' + (FIXED ? `t=${FIXED.from}-${FIXED.to}` : `last=${RANGE / 60000}m`) : ''); // 주소를 그대로 보내면 받은 사람도 같은 때를 본다
+  if (window.quickVisit && menu) window.quickVisit(kind, name);
   if (location.hash !== hash) history[opened ? 'pushState' : 'replaceState'](null, '', hash);
   closeDrawer();
   hideTip();
@@ -2117,38 +2402,71 @@ function go(kind, name, page) {
   renderSide();
   renderHead();
   loadHistory();
-  if (id === 'alerts') loadAlertSettings();
+  if (id === 'alerts' && !alertDirty) loadAlertSettings(); // 고치다 만 것이 있으면 다른 화면에 다녀와도 그대로 둔다
   if (id === 'users') loadUsers();
   if (id === 'app-tx') { fillServices(); lastSearch = []; $('txCount').textContent = ''; runSearch(); }
   if (id === 'app-stats' || id === 'app-err') loadStats();
-  if (id === 'app-dash') { $('aTop').innerHTML = ''; loadDashTop(); }
+  if (id === 'app-dash') { $('aTop').innerHTML = ''; topAt.key = ''; loadDashTop(); }
   if (cur.kind === 'web' && typeof loadWeb === 'function') loadWeb(true);
   if (cur.kind === 'mw' && window.loadMw) window.loadMw(true);
   if (id === 'add' && window.openCatalog) window.openCatalog();
   renderPage();
   redraw();
+  if (wasPage !== id) document.dispatchEvent(new CustomEvent('page', { detail: id })); // 화면에 새로 들어왔을 때 한 번
 }
 
 // 기간이 선택되어 있으면 저장소에서 그 기간의 지표를 받아 온다
 async function loadHistory() {
   if (!RANGE || !['server', 'app', 'url', 'web'].includes(cur.kind)) return;
-  const key = `${cur.kind}:${cur.name}`;
+  const key = `${cur.kind}:${cur.name}`, same = still();
   const to = FIXED ? FIXED.to : Date.now();
   const res = await fetch(`/api/history?kind=${cur.kind}&name=${encodeURIComponent(cur.name)}&from=${to - RANGE}&to=${to}`).catch(() => null);
-  if (!res || !res.ok || key !== `${cur.kind}:${cur.name}`) return;
-  H = { key, from: to - RANGE, to, rows: await res.json() };
+  const rows = res && res.ok ? await res.json().catch(() => null) : null;
+  if (!rows || !same()) return;
+  H = { key, from: to - RANGE, to, rows };
+  if (cur.kind === 'server') renderServer(); else if (cur.kind === 'url') renderUrl();
   redraw();
   loadPast();
 }
+// 기간을 바꾼다: {range: 길이} = 지금부터 거슬러 (0 = 실시간), {from, to} = 정해진 구간. zoom = 그래프를 끌어서 고른 것
+function setPeriod(p, zoom) {
+  const was = `${RANGE}:${FIXED ? FIXED.from : ''}`;
+  FIXED = p.from ? { from: p.from, to: p.to } : null;
+  RANGE = p.from ? p.to - p.from : p.range || 0;
+  if (was !== `${RANGE}:${FIXED ? FIXED.from : ''}`) { H = { ...H, key: '' }; PAST = { key: '' }; } // 앞 기간의 값이 새 기간의 것처럼 보이지 않게
+  if (!zoom) zoomFrom = null;
+  $('zoomBack').hidden = !zoomFrom || NO_RANGE.has(pageId());
+  const known = !FIXED && document.querySelector(`button[data-range="${RANGE}"]`);
+  document.querySelectorAll('button[data-range]').forEach((x) => x.setAttribute('aria-pressed', x === known));
+  $('rangeCustom').setAttribute('aria-pressed', !known);
+  $('rangeCustom').textContent = FIXED ? fmtSpan(FIXED.from, FIXED.to) : known ? '직접 지정' : `최근 ${fmtDur(RANGE / 1000)}`;
+}
+$('zoomBack').addEventListener('click', () => {
+  const z = zoomFrom;
+  if (!z) return;
+  setPeriod(z.fixed || { range: z.range });
+  go(cur.kind, cur.name, cur.page);
+});
+// 그 일이 있던 때의 화면을 연다 (앞 20분 ~ 뒤 20분). 방금 일어난 일이면 실시간으로 연다
+function goAt(kind, name, page, t) {
+  const now = Date.now();
+  if (now - t < 240000) setPeriod({ range: 0 }); else setPeriod({ from: t - 1200000, to: Math.min(now, t + 1200000) });
+  go(kind, name, page);
+}
+// 알림의 내용에 맞는 메뉴 (모르면 한눈에 보기)
+const pageOfEvent = (e) => (e.target.kind === 'app' && /에러/.test(e.title) ? 'err' : e.target.kind === 'web' && /에러/.test(e.title) ? 'errors' : e.target.kind === 'web' && /호출/.test(e.title) ? 'ajax' : 'dash');
+const evAttr = (e) => (e.target && D.targets.has(`${e.target.kind}:${e.target.name}`) ? ` data-at="${e.t}" data-to="${esc(e.target.kind)}/${pageOfEvent(e)}/${esc(e.target.name)}"` : '');
+document.addEventListener('click', (e) => {
+  const b = e.target.closest('[data-at][data-to]');
+  if (!b) return;
+  const [kind, page, ...rest] = b.dataset.to.split('/');
+  goAt(kind, rest.join('/'), page, Number(b.dataset.at));
+});
 $('range').addEventListener('click', (e) => {
   const b = e.target.closest('button[data-range]');
   if (!b) return;
-  RANGE = Number(b.dataset.range);
-  FIXED = null;
-  $('rangeCustom').textContent = '직접 지정';
-  $('rangeCustom').setAttribute('aria-pressed', false);
   showRangePop(false);
-  document.querySelectorAll('button[data-range]').forEach((x) => x.setAttribute('aria-pressed', x === b));
+  setPeriod({ range: Number(b.dataset.range) });
   go(cur.kind, cur.name, cur.page); // 지금 화면을 새 기간으로 다시 불러온다
 });
 setInterval(() => { if (!FIXED) loadHistory(); }, 15000); // 정해 둔 과거 구간은 다시 받아 올 필요가 없다
@@ -2162,8 +2480,9 @@ function showRangePop(on) {
   $('rangeCustom').setAttribute('aria-expanded', on);
   if (!on) return;
   const r = $('rangeCustom').getBoundingClientRect();
-  pop.style.top = r.bottom + 8 + 'px';
-  pop.style.left = Math.max(8, Math.min(r.left, innerWidth - 316)) + 'px';
+  const z = zoomed();
+  pop.style.top = r.bottom / z + 8 + 'px';
+  pop.style.left = Math.max(8, Math.min(r.left / z, innerWidth / z - 316)) + 'px';
   const now = Date.now();
   $('rFrom').value = toLocal(FIXED ? FIXED.from : now - (RANGE || 3600000));
   $('rTo').value = toLocal(FIXED ? FIXED.to : now);
@@ -2178,6 +2497,26 @@ function showRangePop(on) {
 $('rangeCustom').addEventListener('click', () => showRangePop($('rangePop').hidden));
 $('rangeClose').addEventListener('click', () => showRangePop(false));
 document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && !$('rangePop').hidden) { showRangePop(false); $('rangeCustom').focus(); } });
+// ---- 대상의 "더 보기" 메뉴 ----
+const closeTMenu = () => { if ($('tMenu').hidden) return; $('tMenu').hidden = true; const b = document.querySelector('[data-tmenu]'); if (b) b.setAttribute('aria-expanded', 'false'); };
+document.addEventListener('click', (e) => {
+  const b = e.target.closest('[data-tmenu]');
+  if (!b) { if (!e.target.closest('#tMenu') || e.target.closest('#tMenu button')) closeTMenu(); return; }
+  if (!$('tMenu').hidden) return closeTMenu();
+  $('tMenu').innerHTML = '<button type="button" role="menuitem" data-tmeta>이름표 · 묶음 · 메모</button><button type="button" role="menuitem" data-tmute>이 대상의 알림 잠시 끄기</button><hr><button type="button" role="menuitem" class="danger" data-deltarget>이 대상 지우기</button>';
+  $('tMenu').hidden = false;
+  b.setAttribute('aria-expanded', 'true');
+  const r = b.getBoundingClientRect();
+  const z = zoomed();
+  $('tMenu').style.top = r.bottom / z + 6 + 'px';
+  $('tMenu').style.left = Math.max(8, Math.min(r.right / z - 220, innerWidth / z - 232)) + 'px';
+  $('tMenu').querySelector('button').focus();
+});
+$('tMenu').addEventListener('keydown', (e) => {
+  const list = [...$('tMenu').querySelectorAll('button')], i = list.indexOf(document.activeElement);
+  if (e.key === 'ArrowDown' || e.key === 'ArrowUp') { e.preventDefault(); list[(i + (e.key === 'ArrowDown' ? 1 : -1) + list.length) % list.length].focus(); }
+  if (e.key === 'Escape') { e.stopPropagation(); closeTMenu(); const b = document.querySelector('[data-tmenu]'); if (b) b.focus(); }
+});
 document.addEventListener('mousedown', (e) => { if (!$('rangePop').hidden && !e.target.closest('#rangePop, #rangeCustom')) showRangePop(false); });
 $('rangePreset').addEventListener('click', (e) => {
   const b = e.target.closest('button[data-preset]');
@@ -2202,11 +2541,7 @@ $('rangeApply').addEventListener('click', () => {
   if (from >= to) return fail('시작이 끝보다 앞서야 합니다');
   if (to - from < 60000) return fail('1분 이상으로 정해 주세요');
   if (storageInfo && to < Date.now() - (storageInfo.keepLongDays || storageInfo.keepDays) * 86400000) return fail(`${storageInfo.keepLongDays || storageInfo.keepDays}일보다 오래된 기록은 지워져서 볼 수 없습니다`);
-  FIXED = { from, to };
-  RANGE = to - from;
-  document.querySelectorAll('button[data-range]').forEach((x) => x.setAttribute('aria-pressed', false));
-  $('rangeCustom').setAttribute('aria-pressed', true);
-  $('rangeCustom').textContent = `${fmtStamp(from)} ~ ${fmtStamp(to)}`;
+  setPeriod({ from, to });
   showRangePop(false);
   go(cur.kind, cur.name, cur.page);
 });
@@ -2222,7 +2557,7 @@ function renderPage() {
   renderAppKpis(); renderActive(); renderErrList(); renderTopology();
   renderServer(); renderProcs(); renderWatch();
   renderGameKpis(); renderGameLists();
-  renderEvents(); if (window.renderAdd) window.renderAdd(); renderHome(); renderUrl();
+  renderEvents(); if (window.renderAdd) window.renderAdd(); renderHome(); if (window.renderWall) window.renderWall(); renderUrl(); if (window.renderJob) window.renderJob();
   if (typeof renderWeb === 'function') renderWeb();
   if (typeof renderRoadmap === 'function') renderRoadmap();
 }
@@ -2235,8 +2570,14 @@ function redraw() {
 
 // 처음 열 때: 주소에 적힌 자리, 없으면 첫 애플리케이션 → 첫 서버 → 첫 게임
 function pickInitial() {
-  const [kind, name, page] = location.hash.replace(/^#\//, '').split('/').map(decodeURIComponent);
-  if (['events', 'add', 'roadmap', 'alerts', 'users', 'usage', 'audit', 'system', 'boards', 'explore', 'report', 'api'].includes(kind)) return go(kind, '');
+  const [path, query] = location.hash.replace(/^#\//, '').split('?');
+  const [kind, name, page] = path.split('/').map((x) => { try { return decodeURIComponent(x); } catch (e) { return ''; } });
+  const q = new URLSearchParams(query || ''), t = /^(\d{12,14})-(\d{12,14})$/.exec(q.get('t') || ''), last = Number((/^(\d{1,6})m$/.exec(q.get('last') || '') || [])[1]), at = Number(q.get('at'));
+  if (at > 1e12 && MENUS[kind] && D.targets.has(`${kind}:${name}`)) return goAt(kind, name, page, at); // 알림 메일의 단추: 그때의 화면
+  if (t && +t[2] > +t[1]) setPeriod({ from: +t[1], to: +t[2] });
+  else if (last) setPeriod({ range: last * 60000 });
+  else if (MENUS[kind]) setPeriod({ range: 0 });
+  if (['wall', 'events', 'add', 'roadmap', 'alerts', 'users', 'usage', 'audit', 'system', 'boards', 'explore', 'report', 'api'].includes(kind)) return go(kind, '');
   if (MENUS[kind] && D.targets.has(`${kind}:${name}`)) return go(kind, name, page);
   go('home', '');
 }
@@ -2246,6 +2587,7 @@ function pickInitial() {
 // ====================================================================
 function prune() {
   const cut = Date.now() - KEEP_MS - 5000;
+  if (D.events.length > 1000) D.events.splice(0, D.events.length - 1000);
   for (const s of Object.values(D.servers)) while (s.samples.length && s.samples[0].t < cut) s.samples.shift();
   for (const a of Object.values(D.apps)) {
     while (a.stats.length && a.stats[0].t < cut) a.stats.shift();
@@ -2365,22 +2707,32 @@ function connect() {
   const on = (name, fn) => es.addEventListener(name, (e) => fn(JSON.parse(e.data)));
   const setConn = (ok) => {
     $('connDot').className = `dot ${ok ? 'on' : 'off'}`;
-    $('connText').textContent = ok ? '수집 서버 연결됨' : '연결 끊김 · 재시도 중';
+    $('connText').textContent = $('connDot').title = ok ? '수집 서버 연결됨' : '연결 끊김 · 재시도 중';
+    $('connText').className = ok ? 'ok' : ''; // 좁은 창에서는 연결됐을 때만 글자를 줄인다
   };
   es.onopen = () => setConn(true);
-  es.onerror = () => setConn(false);
+  es.onerror = () => {
+    setConn(false);
+    // 서버가 오류로 답하면(다시 켜는 중의 503 등) 브라우저는 다시 잇기를 그만둔다. 그때는 직접 새로 잇는다
+    if (es.readyState !== EventSource.CLOSED) return;
+    es.close();
+    setTimeout(() => { loadMe(); connect(); }, 3000);
+  };
   on('init', (d) => {
+    syncClock(d.now);
     D.targets = new Map(d.targets.map((t) => [`${t.kind}:${t.name}`, t]));
-    D.servers = bare(d.servers); D.apps = bare(d.apps); D.games = bare(d.games); D.urls = bare(d.urls); D.webs = bare(d.webs); D.dbs = bare(d.dbs); D.nets = bare(d.nets); D.mws = bare(d.mws); D.events = d.events; D.mute = d.mute || null; if (window.renderMute) window.renderMute();
-    // 수집 서버와 다시 이어진 것이면 채우던 등록 화면은 그대로 둔다
-    if (!(opened && showing('add'))) { opened = false; pickInitial(); opened = true; }
+    D.servers = bare(d.servers); D.apps = bare(d.apps); D.games = bare(d.games); D.urls = bare(d.urls); D.webs = bare(d.webs); D.dbs = bare(d.dbs); D.nets = bare(d.nets); D.mws = bare(d.mws); D.jobs = bare(d.jobs); D.events = d.events; D.mute = d.mute || null; META = bare(d.meta); if (window.renderMute) window.renderMute();
+    // 수집 서버와 다시 이어진 것이면 보던 화면을 그대로 두고 값만 새로 그린다 (채우던 칸 · 열어 둔 요청 상세가 사라지지 않게)
+    const stay = opened && cur.kind !== 'none' && (!MENUS[cur.kind] || D.targets.has(`${cur.kind}:${cur.name}`));
+    if (!stay) { opened = false; pickInitial(); opened = true; }
+    else { renderSide(); renderHead(); if (!showing('add')) { loadHistory(); renderPage(); redraw(); } }
   });
   on('target', (t) => seen(t.kind, t.name, t));
   on('server', (m) => { seen('server', m.agent, { os: m.os, host: m.info && m.info.host }); bucket('server', m.agent).samples.push(m); if (isCur('server', m.agent)) renderServer(); });
   on('procs', (p) => { seen('server', p.agent); bucket('server', p.agent).procs = p; if (isCur('server', p.agent)) { renderProcs(); renderWatch(); } });
   on('tx', (d) => { seen('app', d.agent); bucket('app', d.agent).tx.push(...d.points); if (isCur('app', d.agent)) renderErrList(); });
   on('active', (d) => { seen('app', d.agent); bucket('app', d.agent).active = d; if (isCur('app', d.agent)) renderActive(); });
-  on('stat', (d) => { bucket('app', d.agent).stats.push(d); prune(); if (isCur('app', d.agent)) renderAppKpis(); });
+  on('stat', (d) => { bucket('app', d.agent).stats.push(d); if (isCur('app', d.agent)) renderAppKpis(); });
   on('topology', (d) => { bucket('app', d.agent).topology = d.edges; if (isCur('app', d.agent)) renderTopology(); });
   on('game', (d) => {
     seen('game', d.agent);
@@ -2393,6 +2745,7 @@ function connect() {
     gm.notes.push(...d.notes);
     if (isCur('game', d.agent) && (d.spikes.length || d.logs.length || d.spans.length || d.notes.length)) renderGameLists();
   });
+  on('meta', (m) => { const k = `${m.kind}:${m.name}`; if (m.meta) META[k] = m.meta; else delete META[k]; renderSide(); renderHead(); renderHome(); });
   on('mute', (m) => { D.mute = m; if (window.renderMute) window.renderMute(); });
   on('url', (c) => { seen('url', c.agent); const u = bucket('url', c.agent); u.url = c.url; u.interval = c.interval; u.slowMs = c.slowMs || 0; u.expect = c.expect || ''; if (c.certUntil) u.certUntil = c.certUntil; u.checks.push(c); if (isCur('url', c.agent)) renderUrl(); });
   on('web', (d) => { seen('web', d.agent); bucket('web', d.agent).stats.push(d); });
@@ -2405,9 +2758,10 @@ function connect() {
     if (v != null) { b.spark.push(v); while (b.spark.length > Math.max(5, Math.ceil(300 / (b.interval || 10)))) b.spark.shift(); }
     if (isCur('mw', d.agent) && window.liveMw) window.liveMw(d);
   });
+  on('job', (j) => { seen('job', j.agent); Object.assign(bucket('job', j.agent), j); if (isCur('job', j.agent) && window.liveJob) window.liveJob(); });
   on('mw-conf', (d) => { const b = bucket('mw', d.agent); if (b.url && b.url !== d.url) b.spark = []; Object.assign(b, d); });
   on('db', (d) => { seen('db', d.agent, { engine: d.engine }); const b = bucket('db', d.agent); b.last = d; b.samples.push(d); if (b.samples.length > 120) b.samples.shift(); });
-  on('target-gone', (t) => { D.targets.delete(`${t.kind}:${t.name}`); delete D[STORE[t.kind]][t.name]; if (isCur(t.kind, t.name)) go('home', ''); else renderSide(); });
+  on('target-gone', (t) => { D.targets.delete(`${t.kind}:${t.name}`); delete META[`${t.kind}:${t.name}`]; delete D[STORE[t.kind]][t.name]; if (isCur(t.kind, t.name)) go('home', ''); else renderSide(); });
   on('event', (e) => { D.events.push(e); renderEvents(); if (window.watchingNotify) window.watchingNotify(e); });
 }
 
@@ -2419,6 +2773,7 @@ setInterval(() => {
 // 상태 점과 "응답 없음" 표시는 2초마다 갱신
 setInterval(() => { renderSide(); renderHead(); renderHome(); }, 2000);
 setInterval(loadDashTop, 5000);
+setInterval(prune, 5000); // 애플리케이션이 하나도 없어도 오래된 값은 치운다
 window.addEventListener('resize', redraw);
 
 renderSide();

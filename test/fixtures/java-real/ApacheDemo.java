@@ -23,6 +23,18 @@ public class ApacheDemo {
         if (p.equals("/t/a4")) { try (org.apache.http.client.methods.CloseableHttpResponse r = c4.execute(new org.apache.http.client.methods.HttpGet(url("/slow/12345?q=secret")))) { out = "" + r.getStatusLine().getStatusCode(); } }
         else if (p.equals("/t/a4-fail")) { try (org.apache.http.client.methods.CloseableHttpResponse r = c4.execute(new org.apache.http.client.methods.HttpPost(url("/fail")))) { out = "" + r.getStatusLine().getStatusCode(); } }
         else if (p.equals("/t/a4-refused")) { try { c4.execute(new org.apache.http.client.methods.HttpGet("http://127.0.0.1:1/x")).close(); out = "?"; } catch (java.io.IOException e) { out = "refused"; } }
+        else if (p.equals("/t/a4-reuse")) {
+          org.apache.http.client.methods.HttpGet g = new org.apache.http.client.methods.HttpGet(url("/slow/1"));
+          out = "";
+          for (int i = 0; i < 2; i++) try (org.apache.http.client.methods.CloseableHttpResponse r = c4.execute(g)) { out += r.getStatusLine().getStatusCode() + ","; org.apache.http.util.EntityUtils.consume(r.getEntity()); }
+          out += g.containsHeader("traceparent") ? "left" : "clean";
+        }
+        else if (p.equals("/t/a5-reuse")) {
+          org.apache.hc.client5.http.classic.methods.HttpGet g = new org.apache.hc.client5.http.classic.methods.HttpGet(url("/slow/1"));
+          out = "";
+          for (int i = 0; i < 2; i++) out += c5.execute(g, r -> r.getCode()) + ",";
+          out += g.containsHeader("traceparent") ? "left" : "clean";
+        }
         // 5.x 의 권장 방식: 응답 처리기를 넘긴다
         else if (p.equals("/t/a5")) out = "" + c5.execute(new org.apache.hc.client5.http.classic.methods.HttpGet(url("/slow/12345?q=secret")), r -> r.getCode());
         else if (p.equals("/t/a5-fail")) out = "" + c5.execute(new org.apache.hc.client5.http.classic.methods.HttpPost(url("/fail")), r -> r.getCode());

@@ -107,15 +107,17 @@ function parseFrame(text) {
 const pathOf = (url) => { try { return new URL(url).pathname; } catch { return String(url).split(/[?#]/)[0]; } };
 
 module.exports = function createSourcemaps({ storage }) {
-  const cache = new Map(); // 올린 소스맵 번호 -> 읽어 둔 내용 (최근에 쓴 8개)
+  const cache = new Map(); // 올린 소스맵 번호 -> 읽어 둔 내용 (최근에 쓴 것부터, 모두 합쳐 원본 크기 64MB 까지)
+  const CACHE_BYTES = 64 * 1024 * 1024; const sizes = new Map(); let held = 0;
+  const forget = (id) => { held -= sizes.get(id) || 0; sizes.delete(id); cache.delete(id); };
   const load = (id) => {
     if (cache.has(id)) { const v = cache.get(id); cache.delete(id); cache.set(id, v); return v; }
     const row = storage.smGet(id);
     if (!row) return null;
     let p = null;
     try { p = parse(row.json); } catch { p = null; }
-    cache.set(id, p);
-    if (cache.size > 8) cache.delete(cache.keys().next().value);
+    cache.set(id, p); sizes.set(id, row.json.length); held += row.json.length;
+    while (cache.size > 1 && (held > CACHE_BYTES || cache.size > 200)) forget(cache.keys().next().value);
     return p;
   };
   const known = new Map(); // 앱 -> 올린 소스맵 목록 (자주 묻기 때문에 기억해 둔다)
@@ -139,7 +141,7 @@ module.exports = function createSourcemaps({ storage }) {
     if (mine.length >= MAX_PER_APP && !mine.some((m) => m.rel === rel && m.file === file)) return { ok: false, error: `소스맵은 사이트마다 ${MAX_PER_APP}개까지 올릴 수 있습니다. 오래된 것을 지워 주세요` };
     const id = storage.smPut(app, rel, file, text, p.sources.length, p.contents.some((c) => typeof c === 'string'));
     known.delete(app);
-    cache.delete(id);
+    forget(id);
     return { ok: true, id, sources: p.sources.length, hasCode: p.contents.some((c) => typeof c === 'string') };
   }
   function remove(id) {
@@ -147,9 +149,11 @@ module.exports = function createSourcemaps({ storage }) {
     if (!row) return false;
     storage.smDelete(id);
     known.delete(row.app);
-    cache.delete(id);
+    forget(id);
     return true;
   }
+  // 사이트를 지웠을 때: 목록도 다시 읽는다
+  function drop(app) { for (const m of known.get(app) || []) forget(m.id); known.delete(app); }
 
   // 이 스크립트(주소)에 맞는 소스맵: 같은 배포 버전이 먼저, 없으면 가장 최근에 올린 것
   function pick(app, rel, url) {
@@ -193,7 +197,7 @@ module.exports = function createSourcemaps({ storage }) {
     const stack = d.stack || (d.src && d.line ? `at http://x${String(d.src).startsWith('/') ? '' : '/'}${d.src}:${d.line}:${d.col || 1}` : '');
     return resolve(app, d.rel || '', stack);
   };
-  return { put, remove, resolve, resolveError, list: (app) => listOf(app), has: (app) => listOf(app).length > 0, MAX_SIZE };
+  return { drop, put, remove, resolve, resolveError, list: (app) => listOf(app), has: (app) => listOf(app).length > 0, MAX_SIZE };
 };
 module.exports.parse = parse;
 module.exports.lookup = lookup;

@@ -59,9 +59,9 @@
     if (showing('web-paths') || showing('web-releases') || showing('web-settings')) return window.loadWebExtra(force);
     // 펼쳐 놓고 읽는 중이면 자동 갱신으로 접히지 않게 둔다
     if (!force && document.querySelector('.page.on .rk[open]')) return;
-    const name = cur.name;
+    const name = cur.name, same = still(() => cur.page);
     const res = await api(`summary?${query()}`);
-    if (!res || cur.kind !== 'web' || cur.name !== name) return;
+    if (!res || !same()) return;
     S = res;
     sFor = name;
     renderWeb();
@@ -202,13 +202,15 @@
   const SORTS = { recent: '최근 순', long: '오래 머문 순', errors: '에러 많은 순', pages: '많이 본 순' };
   async function loadVisits(force) {
     if (cur.kind !== 'web') return;
-    if (V.forName !== cur.name) Object.assign(V, { only: '', q: '', cc: '', sort: 'recent', page: 0, data: null, sid: '', detail: null, forName: cur.name });
+    if (V.forName !== cur.name) { Object.assign(V, { only: '', q: '', cc: '', sort: 'recent', page: 0, data: null, sid: '', detail: null, forName: cur.name }); $('wVisQ').value = ''; }
+    const span = `${RANGE}|${FIXED ? FIXED.from : ''}`;
+    if (V.span !== span) { V.span = span; V.page = 0; } // 기간을 바꾸면 첫 쪽부터
     if (V.sid) { if (force || !V.detail) await loadVisit(); return renderVisits(); }
     // 다음 쪽을 보는 중이거나 검색어를 치는 중이면 자동 갱신으로 밀리지 않게 둔다
     if (!force && (V.page > 0 || document.activeElement === $('wVisQ'))) return;
-    const name = cur.name;
+    const same = still(() => [V.only, V.sort, V.page, V.q, V.cc]);
     const res = await api(`sessions?${query()}&only=${V.only}&sort=${V.sort}&page=${V.page}&q=${encodeURIComponent(V.q)}&cc=${encodeURIComponent(V.cc || '')}`);
-    if (!res || cur.name !== name) return;
+    if (!res || !same()) return;
     V.data = res;
     renderVisits();
   }

@@ -77,6 +77,7 @@ public class WatchingAgent {
       // Hooks · Gate 는 traceInit 이 부트스트랩 경로에 올린 뒤에만 건드린다 (먼저 읽히면 애플리케이션 쪽과 서로 다른 클래스가 된다)
       Gate.allow = tracing && !"0".equals(conf("WATCHING_CONTROL", "watching.control", "1"));
       Gate.lost = confLong("WATCHING_CONTROL_LOST_MS", "watching.control.lost", 300000, 1000);
+      Hooks.rumLink = !"0".equals(conf("WATCHING_RUM_LINK", "watching.rum.link", "1"));
       Hooks.clientIp = !"0".equals(conf("WATCHING_CLIENT_IP", "watching.client.ip", "1"));
       logs = !"0".equals(conf("WATCHING_LOGS", "watching.logs", "1"));
       if (logs) WatchingLogs.install();
@@ -346,9 +347,17 @@ public class WatchingAgent {
       s.append(",\"rtInfo\":{\"lang\":\"java\",\"version\":").append(q(System.getProperty("java.version"))).append(",\"pid\":").append(pid())
         .append(",\"arch\":").append(q(System.getProperty("os.arch"))).append(",\"platform\":").append(q(System.getProperty("os.name")))
         .append(",\"vm\":").append(q(rt.getVmName() + " " + rt.getVmVersion())).append(",\"gc\":").append(q(gcNames.toString()))
-        .append(",\"entry\":").append(q(System.getProperty("sun.java.command", ""))).append("}");
+        .append(",\"entry\":").append(q(entry())).append("}");
     }
     s.append(",\"pools\":").append(pools());
+  }
+
+  // 무엇을 실행했는가: 실행한 클래스나 jar 이름만 보낸다. 뒤에 적은 인자에는 비밀번호(--spring.datasource.password=…)가 들어 있을 수 있다
+  static String entry() {
+    String cmd = System.getProperty("sun.java.command", "").trim();
+    int jar = cmd.toLowerCase().indexOf(".jar"), sp = cmd.indexOf(' ');
+    if (jar >= 0 && (jar + 4 == cmd.length() || cmd.charAt(jar + 4) == ' ')) return cmd.substring(0, jar + 4); // 띄어쓰기가 든 폴더 이름도 있다
+    return sp > 0 ? cmd.substring(0, sp) : cmd;
   }
 
   // HikariCP 는 registerMbeans=true 일 때 JMX 로 풀 상태를 내놓는다

@@ -53,7 +53,7 @@ async function toCollector(path, opt) {
 const KEY = process.env.WATCHING_KEY || conf.key || '';
 const SLOW_MS = Math.max(100, Number(process.env.WATCHING_DB_SLOW_MS || conf.dbSlowMs || 1000));
 const CONTROL = process.env.WATCHING_DB_CONTROL !== '0';
-const LIST = (process.env.WATCHING_DBS ? process.env.WATCHING_DBS.split(',') : Array.isArray(conf.dbs) ? conf.dbs : [])
+const LIST = (process.env.WATCHING_DBS ? process.env.WATCHING_DBS.split(/,(?=[^,=:/@]+=\s*\w+:\/\/)/) : Array.isArray(conf.dbs) ? conf.dbs : [])
   .map((s) => String(s).trim()).filter(Boolean)
   .map((s) => { const i = s.indexOf('='); return i > 0 ? { name: s.slice(0, i).trim(), url: s.slice(i + 1).trim() } : null; })
   .filter(Boolean);

@@ -4,7 +4,7 @@
   'use strict';
   const ROW = 22, MAX_ROWS = 36, MIN_PCT = 0.35;
   // 색은 "누구의 코드인가": 내 코드가 가장 눈에 띄고, 런타임은 물러나 있다
-  const CAT = { mine: ['내 코드', '#338ced', '#ffffff'], lib: ['라이브러리', '#00a888', '#ffffff'], rt: ['런타임 · 언어 자체', '#474747', '#efefef'] };
+  const CAT = { mine: ['내 코드', '#1f6fd0', '#ffffff'], lib: ['라이브러리', '#00a888', '#06211c'], rt: ['런타임 · 언어 자체', 'var(--axis)', 'var(--ink)'] };
   const JAVA_RT = /^(java|javax|jdk|sun|com\.sun|jakarta)\./;
   const JAVA_LIB = /^(org\.springframework|org\.apache|org\.hibernate|org\.postgresql|org\.slf4j|org\.eclipse|org\.jboss|org\.wildfly|io\.netty|io\.undertow|io\.micrometer|reactor|com\.zaxxer|com\.fasterxml|com\.mysql|com\.google|ch\.qos|okhttp3|okio|kotlin|scala)\./;
   const cat = (f, lang) => {
@@ -52,7 +52,7 @@
     }
     return `<div class="flame" style="position:relative;height:${rows.length * ROW}px;min-width:520px" role="tree" aria-label="불꽃 그래프">` +
       rows.map((row, y) => row.map((it) => {
-        const c = it.n === root ? ['', '#303030', '#efefef'] : CAT[cat(it.n.name, lang)];
+        const c = it.n === root ? ['', 'var(--grid)', 'var(--ink)'] : CAT[cat(it.n.name, lang)];
         return `<button type="button" data-pf="${esc(JSON.stringify(it.path))}" data-tipname="${esc(it.n.name)}" data-ms="${it.n.ms}" data-self="${it.n.self}"
           style="position:absolute;left:${it.x.toFixed(3)}%;width:calc(${it.w.toFixed(3)}% - 1px);top:${y * ROW}px;height:${ROW - 2}px;background:${c[1]};color:${c[2]};opacity:${it.anc ? 0.55 : 1};border:0;border-radius:3px;padding:0 5px;font:11px/20px system-ui,sans-serif;text-align:left;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;cursor:pointer"
           aria-label="${esc(it.n.name)} ${p1(pct(it.n.ms, root.ms))}">${it.w > 4 ? esc(it.n.name) : ''}</button>`;
@@ -104,10 +104,15 @@
     if (!force && k === key && Date.now() - lastAt < 30000) return;
     if (k !== key) { view = null; root = null; focus = []; render(); }
     loading = true;
-    const name = cur.name;
+    const name = cur.name, same2 = still(() => cur.page);
     const r = await fetch(`/api/app/${encodeURIComponent(name)}/profile?from=${from}&to=${to}`).then((x) => (x.ok ? x.json() : null)).catch(() => null);
     loading = false;
-    if (!r || name !== cur.name) return;
+    if (!same2()) return;
+    if (!r) { // 실패하면 30초 뒤에 다시 부른다 (0.5초마다 되풀이하지 않는다)
+      key = k; lastAt = Date.now();
+      if (!view && $('profBox')) $('profBox').innerHTML = '<div class="empty">프로파일을 불러오지 못했습니다. 30초 뒤 다시 시도합니다.</div>';
+      return;
+    }
     const same = view && key === k && view.n === r.n && view.busyMs === r.busyMs;
     key = k; lastAt = Date.now(); view = r;
     if (same) return; // 달라진 것이 없으면 다시 그리지 않는다 (보고 있던 자리와 툴팁이 흔들리지 않게)

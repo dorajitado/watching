@@ -28,12 +28,13 @@ function sendMail(m, subject, text, html) {
     let buf = '';
     let waiter = null;
     let done = false;
+    const refused = [];
     const finish = (ok, error) => {
       if (done) return;
       done = true;
       clearTimeout(timer);
       try { sock.destroy(); } catch {}
-      resolve({ t: Date.now(), ok, error });
+      resolve({ t: Date.now(), ok, error, ...(ok && refused.length ? { refused: refused.join(', ').slice(0, 300) } : {}) });
     };
     const timer = setTimeout(() => finish(false, '시간 초과(15초)'), 15000);
     const onData = (d) => {
@@ -85,7 +86,10 @@ function sendMail(m, subject, text, html) {
         }
       }
       await cmd(`MAIL FROM:<${from}>`, 250);
-      for (const a of to) await cmd(`RCPT TO:<${a}>`, 25);
+      // 받는 사람 가운데 한 명의 주소가 틀려도 나머지에게는 보낸다
+      const good = [];
+      for (const a of to) { try { await cmd(`RCPT TO:<${a}>`, 25); good.push(a); } catch (e) { refused.push(`${a} (${e.message})`); } }
+      if (!good.length) throw new Error(`받는 주소를 모두 거부했습니다: ${refused.join(', ').slice(0, 300)}`);
       await cmd('DATA', 354);
       const part = (type, v) => [`Content-Type: ${type}; charset=utf-8`, 'Content-Transfer-Encoding: base64', '', b64(v).replace(/(.{76})/g, '$1\r\n')].join('\r\n');
       const bound = 'watching-' + Date.now().toString(36) + Math.random().toString(36).slice(2);

@@ -9,7 +9,7 @@
   pre.smcode { margin: 4px 0 8px; padding: 6px 0; background: var(--surface-2); border-radius: 6px; font: 12px/1.6 ui-monospace, Consolas, monospace; overflow: auto; }
   pre.smcode div { padding: 0 10px 0 0; white-space: pre; }
   pre.smcode .ln { display: inline-block; width: 44px; padding-right: 10px; text-align: right; opacity: .5; user-select: none; }
-  pre.smcode .hit { background: rgba(220,60,61,.22); box-shadow: inset 3px 0 0 #dc3c3d; }
+  pre.smcode .hit { background: rgba(220,60,61,.22); box-shadow: inset 3px 0 0 var(--crit); }
   .smf { display: flex; gap: 10px; align-items: baseline; padding: 3px 0; font-size: 12.5px; }
   .smf .n { flex: none; width: 18px; opacity: .5; text-align: right; }
   .fstep { padding: 10px 0; border-bottom: 1px solid var(--line, #2c2c2c); }
@@ -22,7 +22,7 @@
   .wset textarea { min-height: 84px; font: 12.5px/1.5 ui-monospace, Consolas, monospace; }
   .wset .row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; margin: 8px 0; }
   .wset .row > input[type=text] { flex: 1; min-width: 180px; width: auto; }
-  .up { color: #dc3c3d; } .down { color: #0aac23; }`;
+  .up { color: var(--crit); } .down { color: var(--good); }`;
   document.head.appendChild(style);
 
   const bytes = (n) => (n >= 1048576 ? (n / 1048576).toFixed(1) + 'MB' : n >= 1024 ? Math.round(n / 1024) + 'KB' : (n || 0) + 'B');
@@ -53,16 +53,15 @@
   const which = () => PAGES.find((p) => showing(p)) || '';
 
   async function loadWebExtra(force) {
-    const page = which(), name = cur.name;
+    const page = which(), name = cur.name, same = still(() => [cur.page, X.funnel]);
     if (!page) return;
     if (page === 'web-paths') {
       if (!force && (X.editing || document.querySelector('.page.on .rk[open]'))) return;
       const res = await api(`paths?${query()}&funnel=${encodeURIComponent(X.funnel)}`);
-      if (res && cur.name === name) { X.paths = res; X.forName = name; renderPaths(); }
+      if (res && same()) { X.paths = res; X.forName = name; renderPaths(); }
     } else if (page === 'web-releases') {
-      if (!force && document.querySelector('.page.on .rk[open]') && X.rels) return;
       const res = await api(`releases?${query()}`);
-      if (res && cur.name === name) { X.rels = res; X.forName = name; renderRels(); }
+      if (res && same()) { X.rels = res; X.forName = name; renderRels(); }
     } else if (force) {
       const res = await api('settings');
       if (res && cur.name === name) { X.set = res; X.forName = name; renderSettings(true); }
@@ -141,7 +140,7 @@
     void maxViews;
   }
   $('wFunnelEdit').addEventListener('click', () => { X.editing = true; renderPaths(); $('wFunnelText').focus(); });
-  $('wFunnelCancel').addEventListener('click', () => { X.editing = false; $('wFunnelMsg').textContent = ''; renderPaths(); });
+  $('wFunnelCancel').addEventListener('click', () => { X.editing = false; $('wFunnelMsg').textContent = ''; X.funnel = (X.paths && X.paths.funnel) || ''; renderPaths(); });
   $('wFunnelHints').addEventListener('click', (e) => {
     const b = e.target.closest('button[data-add]');
     if (!b) return;
@@ -204,6 +203,9 @@
         (fresh.length ? ` 앞 버전에 없던 에러가 <b>${fresh.length}가지</b> 새로 생겼습니다: <span class="mono">${esc(fresh[0][0])}</span>${fresh.length > 1 ? ' 외' : ''}.` : ' 새로 생긴 에러 종류는 없습니다.');
     }
     const top = Math.max(1, ...rows.map((r) => r.errRate));
+    // 펼쳐 둔 줄은 새 값으로 다시 그려도 펼친 채로 둔다. 처음에는 가장 최근 버전을 펼친다
+    const was = X.relsFor === cur.name ? new Set([...$('wRels').querySelectorAll('.rk[open]')].map((x) => x.dataset.k)) : null;
+    X.relsFor = cur.name;
     $('wRels').innerHTML = rows.length
       ? rows.slice().reverse().map((r, i) => {
           const b = r.prev, bRate = b && b.sessions ? (b.errSessions / b.sessions) * 100 : null, bFail = b && b.calls ? (b.ajaxFail / b.calls) * 100 : null;
@@ -225,7 +227,8 @@
         }).join('')
       : '<div class="empty">이 기간에 방문이 없습니다</div>';
     const newestRow = $('wRels').querySelector('.rk');
-    if (newestRow) newestRow.open = true;
+    if (was) $('wRels').querySelectorAll('.rk').forEach((x) => { x.open = was.has(x.dataset.k); });
+    else if (newestRow) newestRow.open = true;
   }
 
   // ---------- 설정 ----------
@@ -235,7 +238,7 @@
     $('wSetNote').hidden = admin;
     if (!d) { $('wTraffic').innerHTML = $('wMaps').innerHTML = '<div class="empty">불러오는 중…</div>'; return; }
     if (fill) $('wOrigins').value = d.origins.join('\n');
-    const limited = d.origins.length > 0;
+    const limited = d.limited == null ? d.origins.length > 0 : d.limited;
     const row = (t, bad) => `<tr><td class="mono">${esc(t.origin)}</td><td class="fit">${bad ? (d.origins.includes(t.origin) ? '<span class="note">전에 거부됨 (지금은 허용)</span>' : '<span class="st critical">✕ 거부됨</span>') : '<span class="st ok">✓ 받는 중</span>'}</td><td class="num">${t.n}번</td><td class="fit">${fmtStamp(t.last)}</td><td class="fit">${admin && (bad || !limited) && /^https?:/.test(t.origin) && !d.origins.includes(t.origin) ? `<button class="chip" type="button" data-allow="${esc(t.origin)}">허용 목록에 추가</button>` : ''}</td></tr>`;
     const all = [...d.traffic.rejected.map((t) => row(t, true)), ...d.traffic.seen.map((t) => row(t, false))];
     const g = d.geo || {};
@@ -244,7 +247,7 @@
       : `<span class="st warning">꺼짐</span> 지역 데이터가 없어 방문의 접속 지역이 "알 수 없음"(내부망은 "내부망")으로 남습니다. 아래 버튼으로 받으면 그 뒤에 온 방문부터 나라가 기록됩니다.${g.error ? `<div class="note" style="margin-top:4px">읽지 못한 파일: ${esc(g.error)}</div>` : ''}`;
     $('wGeoGet').textContent = g.loaded ? '지역 데이터 다시 받기' : '지역 데이터 받기';
     $('wOriginState').innerHTML = limited
-      ? `<span class="st ok">✓ 제한 중</span> 목록에 있는 <b>${d.origins.length}곳</b>에서 보낸 데이터만 받습니다.`
+      ? `<span class="st ok">✓ 제한 중</span> ${d.partial ? '관리자가 정한 주소에서' : `목록에 있는 <b>${d.origins.length}곳</b>에서`} 보낸 데이터만 받습니다.`
       : `<span class="st warning">제한 없음</span> 지금은 브라우저 키만 맞으면 어느 사이트에서 보내도 받습니다.`;
     $('wTraffic').innerHTML = all.length
       ? `<div class="note" style="margin-bottom:4px">수집 서버가 켜진 뒤로 데이터를 보낸 주소</div><table><thead><tr><th>보낸 사이트 주소</th><th>상태</th><th class="num">횟수</th><th>마지막</th><th></th></tr></thead><tbody>${all.join('')}</tbody></table>`

@@ -7,7 +7,8 @@
 //   data-app            대시보드에 나올 이름 (필수)
 //   data-key            브라우저 키 (필수. 대시보드의 "대상 추가"에 나온다. 공개되어도 되는 키다)
 //   data-trace-origins  서버 쪽 요청과 이어 볼 다른 주소 목록 (쉼표로 구분). 같은 주소(same-origin)는 자동이다.
-//                       그 서버가 x-watching-rum 헤더를 CORS 로 허용해야 한다.
+//                       여기 적은 주소로 가는 요청에만 x-watching-rum 헤더를 보탠다. 그 서버가 이 헤더를 CORS 로 허용해야 한다.
+//                       (같은 주소로 가는 요청에는 아무것도 보태지 않는다. 서버의 에이전트가 응답에 적어 준 번호를 읽는다)
 //   data-release        배포 버전 (예: 1.4.2). 버전별로 나눠 볼 때 쓴다.
 //   data-user           로그인한 사용자 아이디. 페이지를 서버에서 만들 때 넣는다. (아래 setUser 와 같다)
 //   data-actions="off"  누른 버튼·링크 기록을 끈다.
@@ -33,7 +34,7 @@
   if (!app) return;
   var base = new URL(me.src).origin;
   var endpoint = base + '/rum?app=' + encodeURIComponent(app) + '&key=' + encodeURIComponent(key);
-  var traceOrigins = [location.origin].concat((me.getAttribute('data-trace-origins') || '').split(',').map(function (s) { return s.trim(); }).filter(Boolean));
+  var traceOrigins = (me.getAttribute('data-trace-origins') || '').split(',').map(function (s) { return s.trim(); }).filter(Boolean);
 
   var rid = function () { return Math.random().toString(16).slice(2, 10) + Math.random().toString(16).slice(2, 10); };
   // 방문 한 번(탭 하나)을 구분하는 임의의 번호. 사람을 식별하는 값이 아니다.
@@ -85,17 +86,31 @@
   crumb('page', pagePath());
   var lastSent = Date.now();
   var nativeFetch = window.fetch;
+  var post = function (body, keep) { return nativeFetch(endpoint, { method: 'POST', body: body, mode: 'no-cors', keepalive: keep, headers: { 'content-type': 'text/plain' } }); };
   function flush() {
     if (!queue.length) return;
-    var conn = navigator.connection || {};
-    var body = JSON.stringify({ sid: sid, vid: vid, ret: returning, user: user, ref: ref, rel: release, tz: tz, net: conn.effectiveType || '', ua: navigator.userAgent, w: screen.width, h: screen.height, vw: window.innerWidth, vh: window.innerHeight, lang: navigator.language, events: queue });
+    var all = queue, conn = navigator.connection || {};
+    var head = { sid: sid, vid: vid, ret: returning, user: user, ref: ref, rel: release, tz: tz, net: conn.effectiveType || '', ua: navigator.userAgent, w: screen.width, h: screen.height, vw: window.innerWidth, vh: window.innerHeight, lang: navigator.language, events: [] };
     queue = [];
     lastSent = Date.now();
-    try {
-      // text/plain 으로 보내면 브라우저가 사전 확인(preflight) 없이 바로 보낸다
-      if (navigator.sendBeacon && navigator.sendBeacon(endpoint, new Blob([body], { type: 'text/plain' }))) return;
-      if (nativeFetch) nativeFetch(endpoint, { method: 'POST', body: body, mode: 'no-cors', keepalive: true, headers: { 'content-type': 'text/plain' } }).catch(function () {});
-    } catch (e) {}
+    var part = [], size = 0;
+    var go = function () {
+      if (!part.length) return;
+      head.events = part; part = []; size = 0;
+      var body = JSON.stringify(head);
+      try {
+        // text/plain 으로 보내면 브라우저가 사전 확인(preflight) 없이 바로 보낸다
+        if (navigator.sendBeacon && navigator.sendBeacon(endpoint, new Blob([body], { type: 'text/plain' }))) return;
+        if (nativeFetch) post(body, true).catch(function () { return post(body, false); }).catch(function () {});
+      } catch (e) {}
+    };
+    // 브라우저가 "화면을 떠나도 끝까지" 보내 주는 크기는 64KB 까지다: 넘지 않게 나눠 보낸다 (에러 스택이 쏟아질 때 통째로 사라지지 않게)
+    all.forEach(function (ev) {
+      var n = new Blob([JSON.stringify(ev)]).size;
+      if (size + n > 50000) go();
+      part.push(ev); size += n;
+    });
+    go();
   }
   setInterval(flush, 5000);
   // 화면을 보고 있는 동안 30초마다 "아직 있음" 신호: 머문 시간과 지금 접속자 수가 맞게 나온다 (최대 2시간)
@@ -222,7 +237,7 @@
     try {
       var u = new URL(url, location.href);
       if (u.origin === base && (u.pathname === '/rum' || u.pathname === '/browser.js')) return null; // 자기 자신
-      return { name: (u.origin === location.origin ? '' : u.host) + shape(u.pathname), trace: traceOrigins.indexOf(u.origin) >= 0 };
+      return { name: (u.origin === location.origin ? '' : u.host) + shape(u.pathname), trace: u.origin !== location.origin && traceOrigins.indexOf(u.origin) >= 0, same: u.origin === location.origin };
     } catch (e) { return null; }
   }
   function sendAjax(method, tg, status, t0, trace, failed) {
@@ -231,6 +246,8 @@
     crumb(okay ? 'ajax' : 'ajaxFail', nm + ' → ' + (status || '응답 없음'));
     push({ type: 'ajax', name: nm, status: status, ms: Math.round(performance.now() - t0), ok: okay, trace: trace || '' });
   }
+  // 서버의 에이전트가 응답에 적어 준 요청 번호 (Server-Timing: watching;desc="…")
+  function linkOf(v) { var m = /(?:^|,)\s*watching;desc="?([0-9a-f]{8,32})/.exec(v || ''); return m ? m[1] : ''; }
   if (nativeFetch) {
     window.fetch = function (input, init) {
       var url = typeof input === 'string' ? input : input && input.url ? input.url : String(input);
@@ -245,12 +262,16 @@
         try {
           var h = new Headers((init && init.headers) || (typeof input !== 'string' && input && input.headers) || undefined);
           h.set('x-watching-rum', trace);
-          args = [input, Object.assign({}, init, { headers: h })];
+          // 설정 자리에 Request 같은 객체가 올 수도 있다: fetch 가 읽는 이름을 하나씩 옮긴다 (그냥 베끼면 메서드와 본문이 사라진다)
+          var o = Object.assign({}, init);
+          if (init) ['method', 'body', 'mode', 'credentials', 'cache', 'redirect', 'referrer', 'referrerPolicy', 'integrity', 'keepalive', 'signal', 'duplex', 'priority'].forEach(function (k) { if (!(k in o) && init[k] !== undefined) o[k] = init[k]; });
+          o.headers = h;
+          args = [input, o];
         } catch (e) { trace = ''; }
       }
       var t0 = performance.now();
       return nativeFetch.apply(this, args).then(
-        function (res) { sendAjax(method, tg, res.status, t0, trace, false); return res; },
+        function (res) { var id = trace; if (tg.same) try { id = linkOf(res.headers.get('server-timing')); } catch (e) {} sendAjax(method, tg, res.status, t0, id, false); return res; },
         function (err) { sendAjax(method, tg, 0, t0, trace, true); throw err; }
       );
     };
@@ -314,7 +335,13 @@
         var t0 = performance.now();
         var trace = '';
         if (w.tg.trace) { trace = rid(); try { xhr.setRequestHeader('x-watching-rum', trace); } catch (e) { trace = ''; } }
-        xhr.addEventListener('loadend', function () { sendAjax(w.method, w.tg, xhr.status, t0, trace, xhr.status === 0); });
+        // 같은 XHR 을 여러 번 쓰는 페이지가 있다: 한 번 끝나면 듣기를 그만둔다 (안 그러면 다음 호출이 두 번, 세 번으로 세어진다)
+        xhr.addEventListener('loadend', function done() {
+          xhr.removeEventListener('loadend', done);
+          var id = trace;
+          if (w.tg.same) try { if (/(^|\n)server-timing:/i.test(xhr.getAllResponseHeaders() || '')) id = linkOf(xhr.getResponseHeader('server-timing')); } catch (e) {}
+          sendAjax(w.method, w.tg, xhr.status, t0, id, xhr.status === 0);
+        });
       }
       return send.apply(this, arguments);
     };

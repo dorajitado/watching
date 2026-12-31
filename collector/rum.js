@@ -37,7 +37,7 @@ const MAX_REPLAY_CHUNK = 1.5 * 1024 * 1024; // 화면 다시 보기: 한 번에 
 const MAX_REPLAY_SESSION = 12 * 1024 * 1024; // 방문 한 건의 녹화 크기
 const MAX_REPLAY_PER_MIN = 30 * 1024 * 1024; // 주소(IP) 하나가 1분에 보낼 수 있는 녹화 크기
 
-module.exports = function createRum({ storage, key, touch, broadcast, setAlert, ruleOf, held, sm, originList = () => [], usage = () => {}, whereIs = () => null }) {
+module.exports = function createRum({ storage, key, touch, broadcast, setAlert, ruleOf, held, sm, originList = () => [], usage = () => {}, whereIs = () => null, claim = () => true, ipOf = (req) => req.socket.remoteAddress, checkCustom = () => {} }) {
   // ---------- 브라우저 키를 쓸 수 있는 사이트 주소 ----------
   // 브라우저 키는 페이지 소스에 보이는 공개 키라서, 허용 목록을 두면 다른 사이트가 그 키로 보내는 것을 막을 수 있다.
   // (브라우저가 붙여 주는 Origin 을 본다. 브라우저가 아닌 프로그램은 이 값을 꾸밀 수 있으므로 완전한 차단은 아니다)
@@ -118,7 +118,9 @@ module.exports = function createRum({ storage, key, touch, broadcast, setAlert, 
         continue;
       } else if (raw.type === 'ajax') {
         count.ajax++; if (!raw.ok) count.ajaxFail++;
-        e = { ...base, type: 'ajax', name: cut(raw.name, 240) || '?', ms: num(raw.ms), ok: raw.ok ? 1 : 0, trace: cut(raw.trace, 32).replace(/[^0-9a-f]/gi, ''), d: { status: num(raw.status, 999) } };
+        let trace = cut(raw.trace, 32).replace(/[^0-9a-f]/gi, '');
+        if (trace.length === 12 && !claim(trace)) trace = ''; // 서버의 에이전트가 응답에 적어 준 번호. 이미 이은 번호면 브라우저가 저장해 둔 답을 다시 쓴 것이다
+        e = { ...base, type: 'ajax', name: cut(raw.name, 240) || '?', ms: num(raw.ms), ok: raw.ok ? 1 : 0, trace, d: { status: num(raw.status, 999) } };
       } else if (raw.type === 'action') {
         e = { ...base, type: 'action', name: cut(raw.name, 80) || '?', ms: 0, ok: 1, d: { kind: raw.kind === 'custom' ? 'custom' : 'click' } };
         count.actions++;
@@ -169,7 +171,7 @@ module.exports = function createRum({ storage, key, touch, broadcast, setAlert, 
       try {
         const body = JSON.parse(Buffer.concat(chunks).toString());
         const count = Array.isArray(body.events) ? Math.min(200, body.events.length) : 0;
-        if (!count || !allow(req.socket.remoteAddress, count)) { res.writeHead(count ? 429 : 204, cors).end(); return; }
+        if (!count || !allow(ipOf(req), count)) { res.writeHead(count ? 429 : 204, cors).end(); return; }
         if (ingest(app, body, whereIs(req))) { touch('web', app); usage('web', app, chunks.reduce((a, c) => a + c.length, 0)); }
         res.writeHead(204, cors).end();
       } catch {
@@ -194,7 +196,7 @@ module.exports = function createRum({ storage, key, touch, broadcast, setAlert, 
     req.on('data', (c) => { size += c.length; if (size > MAX_REPLAY_CHUNK) req.destroy(); else chunks.push(c); });
     req.on('end', () => {
       try {
-        const minute = Math.floor(Date.now() / 60000), ip = req.socket.remoteAddress;
+        const minute = Math.floor(Date.now() / 60000), ip = ipOf(req);
         const q = replayQuota.get(ip);
         if (!q || q[0] !== minute) { replayQuota.set(ip, [minute, size]); if (replayQuota.size > 5000) replayQuota.clear(); } else q[1] += size;
         if (replayQuota.get(ip)[1] > MAX_REPLAY_PER_MIN || replayBytes.get(id) + size > MAX_REPLAY_SESSION) { res.writeHead(413, cors).end(); return; }
@@ -286,30 +288,19 @@ module.exports = function createRum({ storage, key, touch, broadcast, setAlert, 
   function releases(name, from, to) {
     storage.flush();
     const of = (map, k, make) => { let v = map.get(k); if (!v) map.set(k, (v = make())); return v; };
-    const make = (rel) => ({ rel, first: Infinity, last: 0, sessions: 0, errSessions: 0, pv: 0, load: [], lcp: [], ajax: [], ajaxFail: 0, errors: 0, kinds: new Map() });
-    const rels = new Map(), relOf = new Map();
-    for (const s of storage.rumSessionRows(name, from, to, 50000)) {
-      const r = of(rels, s.rel || '', () => make(s.rel || ''));
-      relOf.set(s.sid, r);
-      r.sessions++; if (s.errors > 0) r.errSessions++;
-      if (s.start < r.first) r.first = s.start;
-      if (s.last > r.last) r.last = s.last;
-    }
-    for (const e of storage.rumRows(name, from, to, 30000)) {
-      const r = relOf.get(e.sid);
-      if (!r) continue;
-      const d = e.d || {};
-      if (e.type === 'page') { r.pv++; if (e.ms > 0) r.load.push(e.ms); if (d.lcp > 0 && !d.soft) r.lcp.push(d.lcp); }
-      else if (e.type === 'ajax') { r.ajax.push(e.ms); if (!e.ok) r.ajaxFail++; }
-      else if (e.type === 'error') { r.errors++; r.kinds.set(e.name, (r.kinds.get(e.name) || 0) + 1); }
-    }
-    const avg = (xs) => (xs.length ? xs.reduce((x, y) => x + y, 0) / xs.length : 0);
+    const make = (rel) => ({ rel, first: Infinity, last: 0, sessions: 0, errSessions: 0, pv: 0, load: 0, loads: 0, lcp: 0, ajax: 0, calls: 0, ajaxFail: 0, errors: 0, kinds: new Map() });
+    const rels = new Map();
+    // 방문이 많아도 일부만 보고 비교하지 않게, 버전별 합계는 저장소에서 바로 낸다
+    const g = storage.rumReleases(name, from, to);
+    for (const s of g.sessions) Object.assign(of(rels, s.rel, () => make(s.rel)), s);
+    for (const e of g.events) if (rels.has(e.rel)) Object.assign(rels.get(e.rel), e);
+    for (const k of g.kinds) if (rels.has(k.rel)) rels.get(k.rel).kinds.set(k.name, k.n);
     // 버전 표시가 있는 것끼리만 시간순으로 비교한다. 표시 없는 방문은 맨 앞에 따로 두고 비교에서 뺀다.
     const list = [...rels.values()].sort((x, y) => (x.rel ? 1 : 0) - (y.rel ? 1 : 0) || x.first - y.first);
     return {
       rows: list.map((r, i) => {
         const before = i > 0 && r.rel && list[i - 1].rel ? list[i - 1].kinds : null;
-        return { rel: r.rel, first: r.first, last: r.last, sessions: r.sessions, errSessions: r.errSessions, pv: r.pv, load: avg(r.load), loads: r.load.length, lcp: avg(r.lcp), ajax: avg(r.ajax), calls: r.ajax.length, ajaxFail: r.ajaxFail, errors: r.errors,
+        return { rel: r.rel, first: r.first, last: r.last, sessions: r.sessions, errSessions: r.errSessions, pv: r.pv, load: r.load || 0, loads: r.loads, lcp: r.lcp || 0, ajax: r.ajax || 0, calls: r.calls, ajaxFail: r.ajaxFail, errors: r.errors,
           kinds: [...r.kinds].sort((x, y) => y[1] - x[1]).slice(0, 8).map(([m, n]) => [m, n, before ? !before.has(m) : false]) };
       }),
     };
@@ -329,7 +320,7 @@ module.exports = function createRum({ storage, key, touch, broadcast, setAlert, 
       const stat = {
         t: now,
         pv: pages.length,
-        load: avg(loads),
+        load: avg(loads), loads: loads.length,
         err: min.filter((e) => e.type === 'error').length,
         ajax: ajax.length,
         ajaxFail: ajax.filter((e) => !e.ok).length,
@@ -342,6 +333,7 @@ module.exports = function createRum({ storage, key, touch, broadcast, setAlert, 
       const R = (k) => ruleOf('web', name, k);
       const on = (k, cond) => held(`web:${k}:${name}`, R(k).on && cond, R(k).for);
       const failRate = stat.ajax ? (stat.ajaxFail / stat.ajax) * 100 : 0;
+      checkCustom('web', name, { pv: stat.pv, users: stat.users, load: loads.length ? stat.load : null, err: stat.err, ajaxAvg: ajax.length ? stat.ajaxAvg : null, ajaxFail: ajax.length ? failRate : null });
       setAlert(`web:jsErr:${name}`, on('jsErr', stat.err >= R('jsErr').value), 'serious', '화면 에러 급증', `최근 1분 ${stat.err}건`, tg, R('jsErr').on);
       setAlert(`web:load:${name}`, on('load', loads.length >= 3 && stat.load >= R('load').value), 'warning', '페이지 로딩 지연', `최근 1분 평균 ${Math.round(stat.load)}ms`, tg, R('load').on);
       setAlert(`web:ajaxFail:${name}`, on('ajaxFail', stat.ajax >= 10 && failRate >= R('ajaxFail').value), 'serious', '서버 호출 실패 증가', `최근 1분 ${stat.ajax}건 중 ${stat.ajaxFail}건 실패`, tg, R('ajaxFail').on);

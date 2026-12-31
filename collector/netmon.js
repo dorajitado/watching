@@ -20,7 +20,7 @@ function cleanHealth(h) {
   return o.cpu == null && o.memPct == null && o.temp == null && !o.disks.length ? null : o;
 }
 
-module.exports = function createNetmon({ storage, touch, broadcast, setAlert }) {
+module.exports = function createNetmon({ storage, touch, broadcast, setAlert, checkCustom = () => {} }) {
   const db = storage.db;
   db.exec('CREATE TABLE IF NOT EXISTS net_samples (name TEXT, t REAL, in_bps REAL, out_bps REAL, up REAL, total REAL, errs REAL, down REAL); CREATE INDEX IF NOT EXISTS net_samples_i ON net_samples (name, t);');
   db.exec('CREATE TABLE IF NOT EXISTS net_health (name TEXT, t REAL, cpu REAL, mem REAL, temp REAL); CREATE INDEX IF NOT EXISTS net_health_i ON net_health (name, t);');
@@ -30,7 +30,11 @@ module.exports = function createNetmon({ storage, touch, broadcast, setAlert }) 
   const insT = db.prepare('INSERT INTO net_traps VALUES (?, ?, ?, ?)');
   const trimT = db.prepare('DELETE FROM net_traps WHERE name = ? AND t < (SELECT t FROM net_traps WHERE name = ? ORDER BY t DESC LIMIT 1 OFFSET 2000)');
   const last = new Map(), wasUp = new Map(), trapRate = new Map();
-  setInterval(() => { for (const t of ['net_samples', 'net_health', 'net_traps']) db.prepare(`DELETE FROM ${t} WHERE t < ?`).run(Date.now() - 7 * 86400000); }, 3600000).unref();
+  // 켜져 있던 포트와 내려간 포트를 저장해 둔다. 수집 서버를 다시 켜도 아직 내려가 있는 포트의 알림이 거짓으로 풀리지 않는다
+  const ports = storage.getSetting('netPorts') || {}; // 장비 -> { up: [번호], dropped: [이름] }
+  for (const [n, p] of Object.entries(ports)) wasUp.set(n, new Set(p.up || []));
+  const savePorts = (name, s) => { const now = { up: [...(wasUp.get(name) || [])].sort((a, b) => a - b), dropped: s.dropped }; if (JSON.stringify(now) !== JSON.stringify(ports[name])) { ports[name] = now; storage.setSetting('netPorts', ports); } };
+  setInterval(() => { for (const t of ['net_samples', 'net_health', 'net_traps']) storage.purgeOld(t, ['name'], 't', Date.now() - storage.keepMs); }, 3600000).unref();
 
   // 장비가 스스로 보낸 알림(트랩) 한 건을 보관한다
   function trapIn(name, m) {
@@ -54,7 +58,7 @@ module.exports = function createNetmon({ storage, touch, broadcast, setAlert }) 
 
   return {
     names: () => db.prepare('SELECT DISTINCT name FROM net_samples').all().map((r) => r.name),
-    drop(name) { last.delete(name); wasUp.delete(name); trapRate.delete(name); },
+    drop(name) { last.delete(name); wasUp.delete(name); trapRate.delete(name); if (ports[name]) { delete ports[name]; storage.setSetting('netPorts', ports); } },
     ingest(name, m) {
       if (!obj(m)) return;
       if (m.trap) return trapIn(name, m);
@@ -68,13 +72,17 @@ module.exports = function createNetmon({ storage, touch, broadcast, setAlert }) 
       // 지난번에 켜져 있던 포트가 꺼졌는지
       const prev = wasUp.get(name) || new Set();
       const downNow = s.down ? [] : ifs.filter((f) => !f.up && prev.has(f.i)).map((f) => f.name);
-      s.dropped = [...new Set([...(last.get(name) && !s.down ? last.get(name).dropped || [] : []), ...downNow])].filter((n) => ifs.some((f) => f.name === n && !f.up));
+      const before = (ports[name] && ports[name].dropped) || [];
+      // 장비가 답하지 않는 동안에는 포트가 어떤지 알 수 없으므로 앞서 알던 것을 그대로 둔다
+      s.dropped = s.down ? before : [...new Set([...before, ...downNow])].filter((n) => ifs.some((f) => f.name === n && !f.up));
       if (!s.down) wasUp.set(name, new Set([...prev, ...ifs.filter((f) => f.up).map((f) => f.i)]));
+      savePorts(name, s);
       last.set(name, s);
       ins.run(name, now, s.inBps, s.outBps, s.up, s.total, s.errs, s.down ? 1 : 0);
       if (s.health && (s.health.cpu != null || s.health.memPct != null || s.health.temp != null)) insH.run(name, now, s.health.cpu, s.health.memPct, s.health.temp);
       setAlert(`net:${name}:down`, !!s.down, 'critical', '네트워크 장비 응답 없음', s.down || '다시 응답함', tg);
       setAlert(`net:${name}:port`, s.dropped.length > 0, 'serious', '켜져 있던 포트가 내려감', s.dropped.length ? s.dropped.slice(0, 6).join(', ') : '모두 다시 올라옴', tg);
+      if (!s.down) checkCustom('net', name, { inMbps: s.inBps / 1e6, outMbps: s.outBps / 1e6, cpu: s.health ? s.health.cpu : null, mem: s.health ? s.health.memPct : null, temp: s.health ? s.health.temp : null, errs: s.errs });
       broadcast('net', s);
     },
     snapshot() { const o = {}; for (const [n, s] of last) o[n] = { last: s, samples: [] }; return o; },

@@ -159,7 +159,7 @@ module.exports = function createStats({ storage, txById, txOfSpan, geo }) {
   }
   storage.beforeFlush.push(flush);
   storage.onExit.push(() => { for (const q of wait) for (const w of q.splice(0)) settle(w, whoIs(w.ref)); });
-  storage.onPurge.push(() => { for (const d of ['svc', 'api', 'caller', 'ip']) db.prepare(`DELETE FROM ${DIM[d].table} WHERE minute < ?`).run(Date.now() - KEEP_MS); });
+  storage.onPurge.push(() => { for (const d of ['svc', 'api', 'caller', 'ip']) storage.purgeOld(DIM[d].table, ['name'], 'minute', Date.now() - KEEP_MS); });
 
   // 지운 대상의 것이 뒤늦게 다시 적히지 않게, 아직 쓰지 않은 것도 버린다
   function drop(name) {

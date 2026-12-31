@@ -18,11 +18,15 @@
   const canEdit = (b) => !!b && (isMine(b) || admin());
   const board = () => allB().find((b) => b.id === curId) || allB()[0];
   const period = () => { const to = FIXED ? FIXED.to : Date.now(); return { from: FIXED ? FIXED.from : to - (RANGE || 1800000), to }; };
+  let ver = ''; // 함께 보는 대시보드의 판 번호: 그 사이에 다른 사람이 고쳤으면 서버가 알려 준다
   async function save(own) {
-    if (own) { const r = await postJson('/api/my-dashboards', { boards: mine }); if (r && r.boards) mine = r.boards; return; }
-    const r = await postJson('/api/dashboards', { boards }); if (r && r.boards) boards = r.boards;
+    const r = await postJson(own ? '/api/my-dashboards' : '/api/dashboards', own ? { boards: mine } : { boards, ver }).catch(() => ({ ok: false }));
+    if (r.ok && r.boards) { if (own) mine = r.boards; else { boards = r.boards; ver = r.ver || ''; } return true; }
+    await loadBoards(); // 화면이 저장된 것과 달라지지 않게 되돌린다
+    tell(r.stale ? '그 사이에 다른 사람이 대시보드를 고쳤습니다. 최신 내용을 불러왔으니 다시 고쳐 주세요.' : `저장하지 못했습니다${r.error ? ` — ${r.error}` : ''}. 방금 고친 것은 되돌렸습니다.`);
+    return false;
   }
-  async function loadBoards() { const r = await fetch('/api/dashboards').catch(() => null); if (r && r.ok) { const j = await r.json(); boards = j.boards; mine = j.mine || []; } }
+  async function loadBoards() { const r = await fetch('/api/dashboards').catch(() => null); if (r && r.ok) { const j = await r.json(); boards = j.boards; ver = j.ver || ''; mine = j.mine || []; } }
 
   function render() {
     const el = $('boardsBox');
@@ -40,8 +44,8 @@
     const p = period();
     el.innerHTML =
       `<div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center">${allB().map((x) => `<button class="chip" data-bd="open" data-id="${x.id}" aria-pressed="${x.id === b.id}" title="${isMine(x) ? '나만 보는 대시보드' : '모두가 함께 보는 대시보드'}">${esc(x.name)}${isMine(x) ? ' <span class="note">· 나만</span>' : ''}</button>`).join('')}` +
-      (admin() ? '<button class="chip" data-bd="new" title="모두가 함께 보는 대시보드">＋ 새 대시보드</button>' : '') + '<button class="chip" data-bd="newmine" title="다른 사람에게는 보이지 않습니다">＋ 나만 보는 대시보드</button><span style="flex:1"></span>' + (canEdit(b) ? `<button class="chip" data-bd="edit" aria-pressed="${editing}">${editing ? '편집 끝내기' : '편집'}</button>` : '') + '</div>' +
-      `<div class="note" style="margin:8px 0">${FIXED ? `${fmtStamp(p.from)} ~ ${fmtStamp(p.to)}` : RANGE ? '위쪽 "기간"에서 고른 구간' : '최근 30분'} · 그래프 제목을 누르면 그 대상의 화면으로 갑니다${FIXED ? '' : ' · 10초마다 새로 고침'}</div>` +
+      (admin() ? '<button class="chip" data-bd="new" title="모두가 함께 보는 대시보드">＋ 새 대시보드</button>' : '') + '<button class="chip" data-bd="newmine" title="다른 사람에게는 보이지 않습니다">＋ 나만 보는 대시보드</button><span style="flex:1"></span><button class="chip" data-bd="full" title="메뉴 없이 그래프만 크게 봅니다. Esc 를 누르면 돌아옵니다" aria-pressed="' + window.isWide() + '">' + (window.isWide() ? '크게 보기 끝내기' : '크게 보기') + '</button>' + (canEdit(b) ? `<button class="chip" data-bd="edit" aria-pressed="${editing}">${editing ? '편집 끝내기' : '편집'}</button>` : '') + '</div>' +
+      `<div class="note" style="margin:8px 0">${FIXED ? fmtSpan(p.from, p.to) : RANGE ? '위쪽 "기간"에서 고른 구간' : '최근 30분'} · 그래프 제목을 누르면 그 대상의 화면으로 갑니다${FIXED ? '' : ' · 10초마다 새로 고침'}</div>` +
       (editing ? `<div class="panel" style="margin-bottom:10px"><h2>이 대시보드 고치기</h2><div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center">
         <label class="note">이름 <input class="inp" id="bdName" value="${esc(b.name)}" maxlength="40" style="width:200px"></label>
         <label class="note">대상 <select class="inp" id="bdTarget">${all.map((t) => `<option value="${t.kind}:${esc(t.name)}">${KIND[t.kind]} · ${esc(t.name)}</option>`).join('')}</select></label>
@@ -70,9 +74,10 @@
   async function refresh() {
     const b = board();
     if (!b || !showing('boards')) return;
+    const same = still(() => b.widgets.map((w) => w.kind + w.name + w.metric));
     const p = period();
     const rows = await Promise.all(b.widgets.map((w) => fetch(`/api/history?kind=${w.kind}&name=${encodeURIComponent(w.name)}&from=${p.from}&to=${p.to}`).then((r) => (r.ok ? r.json() : [])).catch(() => [])));
-    if (board() !== b) return;
+    if (board() !== b || !same()) return;
     span = p;
     data = rows.map((list, i) => (Array.isArray(list) ? list : []).map((r) => ({ t: r.t, v: val(b.widgets[i], r) })).filter((d) => d.v != null));
     document.querySelectorAll('#boardsBox .bdNow').forEach((n) => { const i = Number(n.dataset.i), w = b.widgets[i], last = (data[i] || []).at(-1); n.textContent = last ? show(last.v, METRIC[w.kind][w.metric][1]) : '기록 없음'; });
@@ -102,7 +107,7 @@
   });
   document.addEventListener('change', (e) => {
     if (e.target.id === 'bdTarget') fillMetric();
-    if (e.target.id === 'bdName') { const b = board(); if (!canEdit(b)) return; b.name = e.target.value.trim().slice(0, 40) || b.name; save(isMine(b)).then(render); }
+    if (e.target.id === 'bdName') { const b = board(); if (!canEdit(b)) return; b.name = e.target.value.trim().slice(0, 40) || b.name; const c = document.querySelector('#boardsBox [data-bd="open"][aria-pressed="true"]'); if (c) c.firstChild.textContent = b.name; /* 여기서 다시 그리면 이어서 누른 "추가"가 사라진다 */ return save(isMine(b)).then((ok) => { if (!ok) render(); }); }
   });
   document.addEventListener('click', async (e) => {
     const a = e.target.closest('#boardsBox [data-bd]');
@@ -113,6 +118,7 @@
     if (act === 'go') { const w = b.widgets[i]; return go(w.kind, w.name, MENUS[w.kind][0][0]); }
     const own = act === 'newmine' || (act !== 'new' && act !== 'auto' && isMine(b));
     if (act === 'newmine' ? false : (act === 'new' || act === 'auto') ? !admin() : !canEdit(b)) return;
+    if (act === 'full') { window.setWide(!window.isWide()); return render(); }
     if (act === 'edit') { editing = !editing; return render(); }
     if (act === 'new' || act === 'auto' || act === 'newmine') {
       if ((own ? mine : boards).length >= 20) return tell('대시보드는 20개까지 만들 수 있습니다. 쓰지 않는 것을 지운 뒤 다시 만들어 주세요.');
@@ -135,7 +141,7 @@
     else if (act === 'up') b.widgets.splice(i - 1, 0, b.widgets.splice(i, 1)[0]);
     else if (act === 'wide') b.widgets[i].wide = !b.widgets[i].wide;
     else if (act === 'del') { if (!(await askConfirm(`"${b.name}" 대시보드를 지울까요?\n${b.widgets.length ? `안에 넣어 둔 그래프 ${b.widgets.length}개의 구성이 함께 지워집니다. ` : ""}수집된 데이터는 그대로 남습니다.`, { title: '대시보드 지우기', ok: '지우기', danger: true }))) return; if (own) mine = mine.filter((x) => x !== b); else boards = boards.filter((x) => x !== b); curId = ''; editing = false; }
-    await save(own);
+    if (!(await save(own))) return render();
     if (act === 'new' || act === 'auto' || act === 'newmine') curId = (own ? mine : boards).at(-1).id;
     render();
   });
@@ -152,11 +158,13 @@
   const bad = (on, text) => (on ? `<span class="st warning">! ${text}</span>` : text);
   async function loadReport() {
     const el = $('reportBox');
-    const [from, to] = rpRange();
+    const [from, to] = rpRange(), want = rp;
     if (!el.innerHTML) el.innerHTML = '<div class="empty">보고서를 만드는 중…</div>';
     const res = await fetch(`/api/report?from=${from}&to=${to}`).catch(() => null);
-    if (!res || !res.ok || !showing('report')) return;
+    if (!showing('report') || want !== rp) return;
+    if (!res || !res.ok) { el.innerHTML = `<div class="empty">${res && res.status === 403 ? '일부 대상만 볼 수 있는 계정에서는 전체를 합쳐 보여 주는 보고서를 볼 수 없습니다.' : '보고서를 만들지 못했습니다. 잠시 뒤 다시 시도해 주세요.'}</div>`; return; }
     const r = await res.json();
+    if (want !== rp) return;
     const reqs = r.apps.reduce((a, x) => a + x.n, 0), errs = r.apps.reduce((a, x) => a + x.err, 0);
     const n = r.servers.length + r.apps.length + r.dbs.length + r.urls.length;
     el.innerHTML =
@@ -202,5 +210,6 @@
     if (k === 'boards') { await loadBoards(); render(); }
     if (k === 'report') { $('reportBox').innerHTML = ''; loadReport(); }
   }, 300);
+  document.addEventListener('wide', () => { if (showing('boards')) render(); }); // Esc 로 크게 보기를 끝냈을 때 단추 글자도
   setInterval(() => { if (showing('boards') && !FIXED && !editing) refresh(); }, 10000);
 })();

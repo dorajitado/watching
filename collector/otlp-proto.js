@@ -100,6 +100,7 @@ function logRecord(buf) {
 function numberPoint(buf) {
   const o = { attributes: [] };
   for (const [no, wt, v] of fields(buf)) {
+    if (wt === 1 && no === 2) o.startTimeUnixNano = String(v.readBigUInt64LE(0));
     if (wt === 1 && no === 3) o.timeUnixNano = String(v.readBigUInt64LE(0));
     else if (wt === 1 && no === 4) o.asDouble = v.readDoubleLE(0);
     else if (wt === 1 && no === 6) o.asInt = String(v.readBigInt64LE(0));
@@ -110,6 +111,7 @@ function numberPoint(buf) {
 function histPoint(buf) {
   const o = { attributes: [] };
   for (const [no, wt, v] of fields(buf)) {
+    if (wt === 1 && no === 2) o.startTimeUnixNano = String(v.readBigUInt64LE(0));
     if (wt === 1 && no === 3) o.timeUnixNano = String(v.readBigUInt64LE(0));
     else if (wt === 1 && no === 4) o.count = String(v.readBigUInt64LE(0));
     else if (wt === 1 && no === 5) o.sum = v.readDoubleLE(0);
@@ -126,7 +128,7 @@ function metric(buf) {
     else if (no === 3) m.unit = str(v);
     else if (no === 5) m.gauge = { dataPoints: points(v, numberPoint) };
     else if (no === 7) { m.sum = { dataPoints: points(v, numberPoint) }; for (const [a, b, x] of fields(v)) { if (b === 0 && a === 2) m.sum.aggregationTemporality = Number(x); else if (b === 0 && a === 3) m.sum.isMonotonic = x !== 0n; } }
-    else if (no === 9) m.histogram = { dataPoints: points(v, histPoint) };
+    else if (no === 9) { m.histogram = { dataPoints: points(v, histPoint) }; for (const [a, b, x] of fields(v)) if (b === 0 && a === 2) m.histogram.aggregationTemporality = Number(x); }
   }
   return m;
 }

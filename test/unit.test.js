@@ -126,8 +126,9 @@ test('strict: 런타임 지표의 언어 표시(lang)는 글자로 남긴다', (
 test('정기 보고서: 보낼 시각에 꺼져 있었으면 켜진 뒤에 보낸다 (하루에 한 번만)', () => {
   const saved = {};
   const report = require('../collector/report')({ storage: { getSetting: (k) => saved[k], setSetting: (k, v) => { saved[k] = v; } }, targets: new Map() });
-  report.setSched({ daily: true, weekly: true, hour: 9 });
   const at = (d, h) => new Date(2026, 11, d, h, 30).getTime(); // 2026년 12월 d일 h시 30분. 12월 28일이 월요일
+  report.setSched({ daily: true, weekly: true, hour: 9 }, at(27, 13));
+  assert.deepEqual(report.due(at(27, 14)), [], '켜자마자 지난 기간의 보고서를 보내지 않는다');
   assert.deepEqual(report.due(at(30, 8)).map((x) => x.title).sort(), ['일일 보고서', '주간 보고서'], '어제 9시 · 지난 월요일 9시 것을 아직 안 보냈다');
   assert.deepEqual(report.due(at(30, 8)), [], '같은 것을 두 번 보내지 않는다');
   const late = report.due(at(30, 13)); // 9시에 꺼져 있다가 13시에 켜짐

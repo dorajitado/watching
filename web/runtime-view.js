@@ -20,12 +20,13 @@
 
   async function load() {
     if (!showing('app-runtime')) return;
-    const name = cur.name;
+    const name = cur.name, same = still(() => cur.page);
     const to = FIXED ? FIXED.to : Date.now();
     const from = FIXED ? FIXED.from : to - (RANGE || 600000);
     const res = await fetch(`/api/app/${encodeURIComponent(name)}/runtime?from=${from}&to=${to}`).catch(() => null);
-    if (!res || !res.ok || name !== cur.name || !showing('app-runtime')) return;
-    R = { name, from, to, past: !!(RANGE || FIXED), ...(await res.json()) };
+    const d = res && res.ok ? await res.json() : null;
+    if (!d || !same()) return;
+    R = { name, from, to, past: !!(RANGE || FIXED), ...d };
     render();
     redraw();
   }
@@ -94,7 +95,16 @@
       $('rtLead').innerHTML = stale ? `<span class="st critical">✕ 멈춤</span> 마지막 런타임 지표가 ${fmtTime(R.last.t)} 에 들어온 뒤로 끊겼습니다. 아래 숫자는 그때 값입니다.` : verdict(rt, pools);
       $('rtLead').style.display = $('rtLead').innerHTML ? '' : 'none';
       const heapPct = rt.heapMax ? (rt.heap / rt.heapMax) * 100 : 0;
-      if (isPy()) $('rtKpis').innerHTML = kpiTiles([
+      if (R.past) {
+        $('rtLead').style.display = 'none'; // 지금 상태에 대한 말이라 지난 기간에는 맞지 않는다
+        const int = (v) => String(Math.round(v)), memo = (f) => (r) => { const v = f(r); return v == null ? null : v / MB; };
+        $('rtKpis').innerHTML = spanTiles(R.rows, [
+          isPy() ? ['메모리 (RSS)', memo((r) => r.rss), ' MB', int] : ['힙 메모리', memo((r) => r.heap), ' MB', int],
+          java || isPy() ? ['스레드', (r) => r.threads, '개', int] : ['이벤트 루프 지연', (r) => r.lagMax, 'ms', int],
+          isPy() ? ['GC', (r) => r.gcN, '번', int] : ['GC', (r) => r.gcMs, 'ms/초', int],
+          ['프로세스 CPU', (r) => r.cpu, '%', int],
+        ]);
+      } else if (isPy()) $('rtKpis').innerHTML = kpiTiles([
         ['메모리 (RSS)', mb(rt.rss).split(' ')[0], mb(rt.rss).split(' ')[1], '운영체제가 본 이 프로세스의 메모리'],
         ['스레드', rt.threads, '개', '계속 늘기만 하면 스레드가 새고 있는 것입니다'],
         ['GC', rt.gcN || 0, '번', '최근 5초 동안 메모리 정리가 돈 횟수'],

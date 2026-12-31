@@ -38,7 +38,7 @@ module.exports = function createAccess(S) {
     if (url.pathname === '/api/auth/state') return sendJson(res, 200, { setup: auth.empty(), canSetup: local, user: me, tls: !!tlsFiles });
     if (!me && !url.pathname.startsWith('/api/auth/')) {
       if (url.pathname.startsWith('/api/') || url.pathname === '/stream') return sendJson(res, 401, { error: '로그인이 필요합니다' });
-      if (!['/login.html', '/login.js', '/manifest.webmanifest', '/icon.svg'].includes(url.pathname)) {
+      if (!['/login.html', '/login.js', '/look.js', '/manifest.webmanifest', '/icon.svg'].includes(url.pathname)) {
         res.writeHead(302, { location: '/login.html', 'cache-control': 'no-store' });
         return res.end();
       }
@@ -46,10 +46,12 @@ module.exports = function createAccess(S) {
     // 일부 대상만 보는 계정: 주소에서 대상을 알아내 허용된 것만 통과시킨다. 전체를 합쳐 보여 주는 화면(보고서 · 사용량 · 이상 탐지)은 막는다.
     if (scoped(me)) {
       const q = url.searchParams, p = url.pathname;
-      const pm = /^\/api\/(app|web|db|net|mw|server)\/([^/]+)/.exec(p);
+      // 이름에 / 가 든 대상이 있다. 조회 쪽이 이름으로 읽는 것과 똑같이 읽어야 다른 대상의 권한으로 통과하지 않는다
+      const pm = /^\/api\/(app|web|server)\/([^/]+)/.exec(p) || /^\/api\/(db)\/([^/]+)\/snap$/.exec(p) || /^\/api\/(db|net|mw|job)\/(.+)$/.exec(p);
       let tg = null;
       if (pm) tg = { kind: pm[1], name: dec(pm[2]) };
       else if (p === '/api/history') tg = { kind: ['server', 'url', 'web'].includes(q.get('kind')) ? q.get('kind') : 'app', name: q.get('name') || '' }; // 아래 처리와 같은 방식으로 종류를 정한다
+      else if (p === '/api/logs' && q.get('tx')) tg = null; // 요청 하나의 로그: 여러 대상에 걸칠 수 있어 조회한 뒤 줄마다 거른다
       else if (p === '/api/logs' || p === '/api/anomaly') tg = { kind: q.get('kind') || '', name: q.get('name') || '' };
       else if (['/api/report', '/api/usage', '/api/storage', '/api/custom-rules', '/api/log-rules'].includes(p) || p.startsWith('/api/rum/trace/') || p.startsWith('/api/trace/')) return sendJson(res, 403, { error: '일부 대상만 볼 수 있는 계정에서는 열 수 없는 화면입니다' });
       if (tg && !can(me, tg.kind, tg.name)) return sendJson(res, 403, { error: '이 대상을 볼 권한이 없습니다' });

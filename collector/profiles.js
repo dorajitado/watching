@@ -60,6 +60,6 @@ module.exports = function createProfiles({ storage }) {
     };
   }
 
-  setInterval(() => { try { db.prepare('DELETE FROM profiles WHERE t < ?').run(Date.now() - KEEP_MS); } catch { /* 다음에 다시 */ } }, 3600000).unref();
+  setInterval(() => { try { storage.purgeOld('profiles', ['app'], 't', Date.now() - KEEP_MS); } catch { /* 다음에 다시 */ } }, 3600000).unref();
   return { ingest, view, drop: (app) => db.prepare('DELETE FROM profiles WHERE app = ?').run(app) };
 };

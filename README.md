@@ -92,6 +92,7 @@ OkHttp · Apache HttpClient · Tomcat · Flask · FastAPI 로 확인하는 테�
 코드는 고치지 않습니다. 그만두려면 앞에 붙인 것을 빼고 `watching` 폴더를 지웁니다. `watching/watching.env`(윈도우는 `env.cmd`)에는 프로젝트 키가 들어 있습니다. git 에는 저절로 제외되지만, 다른 방법으로 폴더를 나눠 줄 때는 빼고 주세요.
 
 - **Java**: 11 이상에서 기록합니다. 그보다 낮은 버전에서는 안내 한 줄만 남기고 애플리케이션은 평소처럼 뜹니다. Tomcat 은 `bin/setenv.sh`, JBoss(WildFly)는 `bin/standalone.conf` 로 붙입니다(화면에 나옵니다).
+- **브라우저 화면과 잇기**: 웹페이지에 브라우저 스크립트를 넣어 두면, 화면에서 부른 요청이 서버 쪽 기록과 저절로 이어집니다. 서버의 에이전트가 응답의 `Server-Timing` 에 요청 번호를 적는 방식입니다. 끄기: `WATCHING_RUM_LINK=0`.
 - **로그**: 콘솔에 찍는 로그를 저절로 모으고, 그 줄을 남긴 요청과 이어 줍니다 (Java 의 Logback · Log4j2 · java.util.logging, Node.js 의 console · pino · winston · morgan, Python 의 logging · print). 파일에만 남기는 로그는 서버 에이전트가 읽게 합니다. 끄기: `WATCHING_LOGS=0`
 - **실제로 돌려 확인한 것**: Spring Boot 3.3(JDK 21) · 2.7(JDK 11, systemd 서비스), Tomcat 10.1(JSP · 서블릿), WildFly 42(서블릿 · JAX-RS · EJB), Express(CommonJS · ESM), Flask · Django(gunicorn), FastAPI(uvicorn). DB 드라이버: PostgreSQL JDBC, pg, mysql2, psycopg(비동기 포함), asyncpg(SQLAlchemy 포함), PyMySQL, aiomysql
 
@@ -148,7 +149,8 @@ gunicorn 의 기본 방식(sync)은 프로세스 하나가 한 번에 한 건만
 | `core.js` | 대상 목록, 최근 데이터, 프로젝트, 계정별 권한, 실시간 연결 |
 | `ingest.js` | 에이전트가 보낸 데이터 받기 |
 | `alerts.js`, `rules.js`, `mailer.js` | 알림 판단, 알림 기준, 웹훅 · 메일 보내기 |
-| `urlmon.js` | URL 모니터링 |
+| `urlmon.js`, `jobmon.js` | URL · 포트 확인 / 정기 작업(배치 · 크론) 감시 |
+| `custom-metrics.js`, `meta.js` | 직접 만드는 알림 조건에서 고를 수 있는 지표 / 대상의 별칭 · 묶음 · 담당 · 메모 |
 | `mwmon.js`, `prom.js` | 미들웨어(웹서버 · 메시지 큐 · 캐시 · 컨테이너): 상태 주소를 읽고 저장하고 알림 판단 / 지표 글자를 읽어 값으로 계산 |
 | `templates.js`, `templates/*.json` | 제품별 템플릿 읽기와 검사 / 제품마다 파일 하나. 직접 만든 것은 `collector/data/templates/` 에 넣는다 |
 | `http-access.js` | 로그인과 권한 검사 (한 곳에서만 한다) |

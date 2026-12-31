@@ -40,7 +40,10 @@ async function boot(set, main) {
     const body = await r.text();
     const tx = await until(() => fake.got.flatMap((m) => m.tx || []).find((t) => t.service === 'GET ' + p), 15000);
     assert.ok(tx, p + ' 의 기록이 오지 않았습니다. ' + log.slice(-500));
-    return { body, tx, api: tx.steps.filter((s) => s.t === 'api'), port };
+    const api = tx.steps.filter((s) => s.t === 'api');
+    // 부른 쪽의 그 구간 번호를 달고 온, 받은 쪽의 기록
+    const callee = (s) => until(() => fake.got.flatMap((m) => m.tx || []).find((t) => t.trace === tx.trace && t.parent === tx.id + tx.steps.indexOf(s).toString(16).padStart(4, '0')), 8000);
+    return { body, tx, api, port, callee };
   };
 }
 
@@ -54,6 +57,7 @@ for (const set of ['okhttp4', 'okhttp3']) {
     assert.equal(ex.api[0].target, '127.0.0.1:' + ex.port);
     assert.equal(ex.api[0].status, 200);
     assert.ok(ex.api[0].el >= 250, String(ex.api[0].el));
+    assert.ok(await ex.callee(ex.api[0]), 'execute: 받은 쪽 기록이 같은 흐름으로 이어지지 않는다');
 
     const en = await hit('/t/enqueue');
     assert.equal(en.body, '200');
@@ -62,6 +66,7 @@ for (const set of ['okhttp4', 'okhttp3']) {
     assert.equal(en.api[0].status, 200);
     assert.ok(en.api[0].el >= 250, 'enqueue 는 바로 돌아오지만 0.3초 걸린 호출로 남아야 한다: ' + en.api[0].el);
     assert.ok(en.tx.apiTime >= 250, '요청의 외부 호출 시간: ' + en.tx.apiTime);
+    assert.ok(await en.callee(en.api[0]), 'enqueue: 받은 쪽 기록이 같은 흐름으로 이어지지 않는다');
 
     const bad = await hit('/t/enqueue-fail');
     assert.equal(bad.body, '503');
@@ -77,7 +82,7 @@ for (const set of ['okhttp4', 'okhttp3']) {
     assert.equal(two.body, '200,200');
     assert.equal(two.api.length, 2);
     assert.deepEqual(two.api.map((s) => s.name), ['GET /slow/:id', 'GET /slow/:id']);
-    for (const s of two.api) { assert.equal(s.status, 200); assert.ok(s.el >= 250, String(s.el)); }
+    for (const s of two.api) { assert.ok(await two.callee(s), '동시에 보낸 두 호출이 저마다 제 줄에 이어져야 한다'); assert.equal(s.status, 200); assert.ok(s.el >= 250, String(s.el)); }
   });
 }
 
@@ -92,7 +97,14 @@ test('실제 Apache HttpClient 4.5 · 5.3: 주소 · 시간 · 상태 · 실패�
     assert.equal(ok.api[0].status, 200, v);
     assert.ok(ok.api[0].el >= 250, v + ' ' + ok.api[0].el);
     assert.ok(ok.tx.apiTime >= 250, v);
+    assert.ok(await ok.callee(ok.api[0]), v + ': 받은 쪽 기록이 같은 흐름으로 이어지지 않는다');
     assert.ok(!JSON.stringify(ok.tx).includes('secret'), v + ': 주소의 ? 뒤(검색어 등)는 보내지 않는다');
+
+    // 요청 객체 하나를 두 번 쓴다: 두 번째에 첫 번째의 추적 번호가 남아 있으면 안 된다
+    const again = await hit('/t/' + v + '-reuse');
+    assert.equal(again.body, '200,200,clean', v);
+    assert.equal(again.api.length, 2, v);
+    for (const s of again.api) assert.ok(await again.callee(s), v + ': 다시 쓴 요청 객체');
 
     const bad = await hit('/t/' + v + '-fail');
     assert.equal(bad.body, '503', v);

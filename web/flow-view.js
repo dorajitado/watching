@@ -66,7 +66,7 @@
   }
 
   // "안에서 SQL 3번 · 외부 1번". 바로 아래 함수 하나가 그대로 이어받은 것이면 같은 말이 되풀이되므로 접었을 때만 보인다(quiet)
-  const tallyHtml = (sql, api, quiet) => (sql || api ? `<span class="tally${quiet ? ' quiet' : ''}">${sql ? `<i style="background:${C.blue}"></i>SQL ${sql}번` : ''}${api ? `<i style="background:${C.orange}"></i>외부 ${api}번` : ''}</span>` : '');
+  const tallyHtml = (sql, api, quiet) => (sql || api ? `<span class="tally${quiet ? ' quiet' : ''}">${sql ? `<i style="background:var(--blue)"></i>SQL ${sql}번` : ''}${api ? `<i style="background:var(--orange)"></i>외부 ${api}번` : ''}</span>` : '');
   const tally = (n) => tallyHtml(n.c.sql, n.c.api, n.c.sql + n.c.api < 2 || n.kids.some((k) => k.s.t === 'method' && k.c.sql === n.c.sql && k.c.api === n.c.api));
   const innerHtml = (rows) => `<span class="inner">안쪽 ${rows}단계 접힘</span>`;
   const counts = (n) => innerHtml(n.c.rows) + tally(n);
@@ -172,6 +172,7 @@
       '<div class="fhint note" hidden></div>' +
       `<div class="flow"><div class="fl root" data-id="r" data-path="" data-t="tx" data-el="${x.elapsed}" style="--d:0"><div class="fn"><span class="tw"></span><span class="nmb"><span class="fhd"><span class="badge" style="background:${apiColor}">API</span><span class="mono nn">${esc(x.service)}</span></span><span class="src">${esc(x.agent || '')}</span></span><span class="cts">${countsAll(t)}</span></div><div class="tr"><i style="left:0;width:100%;background:${x.error ? C.crit : apiColor}"></i></div><div class="ms">${fmtMs(x.elapsed)}</div></div>` +
       rows(x, t, o) + '</div><div class="ftable mstack" hidden></div>' +
+      (x.moreSteps > 0 ? `<div class="lim" style="margin-top:8px">한 요청에서 DB · 외부 호출이 아주 많아 앞의 ${x.steps.length.toLocaleString('ko-KR')}개까지만 보여 줍니다. <b>${Number(x.moreSteps).toLocaleString('ko-KR')}개가 더 있었습니다.</b> 반복문 안에서 쿼리를 하나씩 부르고 있지 않은지 살펴보세요.</div>` : '') +
       (fns || !x.steps.length || x.otel ? '' : `<div class="note" style="margin-top:6px">함수 이름이 나오지 않나요? 에이전트를 새 버전으로 바꾸면 코드를 고치지 않고도 함수 흐름이 함께 나옵니다 (Java 11 이상 · Node.js · Python 3.12 이상).</div>`);
     const flow = host.querySelector('.flow'), table = host.querySelector('.ftable'), hint = host.querySelector('.fhint');
     const btn = (k) => host.querySelector(`.fbar [data-${k}]`);
@@ -300,7 +301,7 @@
       el.innerHTML =
         `<div class="lane">${[...seen].sort((a, b) => a.hop - b.hop).map(layer).join('')}</div>` +
         `<div class="ax">${[0, 0.25, 0.5, 0.75, 1].map((v) => `<span>${fmtMs(span * v)}</span>`).join('')}</div>` +
-        `<div class="note"><i class="sw" style="background:var(--fl-fn)"></i>함수 처리 <i class="sw" style="background:${C.blue}"></i>SQL <i class="sw" style="background:${C.orange}"></i>외부 호출 <i class="sw" style="background:${C.crit}"></i>실패 · 색칠된 곳을 누르면 그 줄로 갑니다</div>`;
+        `<div class="note"><i class="sw" style="background:var(--fl-fn)"></i>함수 처리 <i class="sw" style="background:var(--blue)"></i>SQL <i class="sw" style="background:var(--orange)"></i>외부 호출 <i class="sw" style="background:var(--crit)"></i>실패 · 색칠된 곳을 누르면 그 줄로 갑니다</div>`;
     }
 
     const open = (row, on) => {

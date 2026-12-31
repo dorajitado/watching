@@ -52,10 +52,11 @@
   let showDown = true;
   async function load() {
     if (!showing('net-dash')) return;
+    const same = still(() => cur.page);
     const to = FIXED ? FIXED.to : Date.now(), from = FIXED ? FIXED.from : to - (RANGE || 1800000);
     const res = await fetch(`/api/net/${encodeURIComponent(cur.name)}?from=${from}&to=${to}`).catch(() => null);
-    if (!res || !res.ok || !showing('net-dash')) return;
-    const d = await res.json();
+    const d = res && res.ok ? await res.json() : null;
+    if (!d || !same()) return;
     view = { from, to, rows: d.rows || [], health: Array.isArray(d.health) ? d.health : [] };
     hcEl.style.display = view.health.some((r) => r.cpu != null || r.mem != null) ? '' : 'none';
     fill(trapEl, trapsHtml(d.traps));
@@ -66,12 +67,12 @@
     const downs = s.ifs.filter((f) => !f.up), busy = s.ifs.filter((f) => f.speed && Math.max(f.inBps, f.outBps) / f.speed >= 0.8);
     box.innerHTML =
       `<div class="verdict"${(s.dropped && s.dropped.length) || busy.length ? "" : " hidden"}>${s.dropped && s.dropped.length ? `<span class="st serious">! 포트 내려감</span> 켜져 있던 포트 <b>${s.dropped.map(esc).join(', ')}</b> 가 내려갔습니다. 케이블 · 상대 장비를 확인하세요.` : busy.length ? `<span class="st warning">! 거의 꽉 참</span> <b>${busy.map((f) => esc(f.name)).join(', ')}</b> 포트가 속도 한도의 80% 넘게 쓰고 있습니다.` : ""}</div>` +
-      `<div class="row kpis" style="margin-top:10px">${kpiTiles([['받는 양', bps(s.inBps), '', '모든 포트 합계'], ['보내는 양', bps(s.outBps), '', '모든 포트 합계'], ['연결된 포트', `${s.up}/${s.total}`, '개', downs.length ? `꺼진 포트 ${downs.length}개` : '모두 연결됨', s.dropped && s.dropped.length ? 'serious' : undefined], ['통신 에러', s.errs, '건', '방금 읽은 간격 동안', s.errs > 0 ? 'warning' : undefined], ['켜진 지', dur(s.uptime), '', '장비가 마지막으로 켜진 뒤']])}</div>` + healthHtml(s.health, alive(D.targets.get('net:' + cur.name)));
+      `<div class="row kpis" style="margin-top:10px">${RANGE ? spanTiles(view.rows, [['받는 양', (r) => (r.inBps == null ? null : r.inBps / 1e6), ' Mbps', (v) => v.toFixed(1)], ['보내는 양', (r) => (r.outBps == null ? null : r.outBps / 1e6), ' Mbps', (v) => v.toFixed(1)], ['연결된 포트', (r) => r.up, '개', (v) => v.toFixed(0), 'min'], ['통신 에러', (r) => r.errs, '건', (v) => v.toFixed(v < 10 && v % 1 ? 1 : 0), 'max', (a) => (a.max > 0 ? 'warning' : 'ok')]]) : kpiTiles([['받는 양', bps(s.inBps), '', '모든 포트 합계'], ['보내는 양', bps(s.outBps), '', '모든 포트 합계'], ['연결된 포트', `${s.up}/${s.total}`, '개', downs.length ? `꺼진 포트 ${downs.length}개` : '모두 연결됨', s.dropped && s.dropped.length ? 'serious' : undefined], ['통신 에러', s.errs, '건', '방금 읽은 간격 동안', s.errs > 0 ? 'warning' : undefined], ['켜진 지', dur(s.uptime), '', '장비가 마지막으로 켜진 뒤']])}</div>` + healthHtml(s.health, alive(D.targets.get('net:' + cur.name)));
     fill(diskEl, disksHtml(s.health));
     const max = Math.max(1, ...s.ifs.map((f) => Math.max(f.inBps, f.outBps)));
     const list = s.ifs.filter((f) => showDown || f.up).sort((a, b) => b.inBps + b.outBps - (a.inBps + a.outBps));
-    $('netIfs').innerHTML = `<h2>포트 (인터페이스) <span class="note">통신량이 많은 순서 · ${esc(s.sysName || '')} ${esc(s.host || '')}</span><label class="note" style="float:right"><input type="checkbox" id="netShowDown" ${showDown ? 'checked' : ''}> 꺼진 포트도 보기</label></h2>` +
-      (list.length ? `<table class="rules"><thead><tr><th>이름</th><th>상태</th><th class="r">속도 한도</th><th style="padding-left:28px">받는 양</th><th>보내는 양</th><th class="r">에러</th></tr></thead><tbody>${list.map((f) => `<tr><td><b>${esc(f.name)}</b></td><td>${f.up ? '<span class="st ok">✓ 연결됨</span>' : (s.dropped || []).includes(f.name) ? '<span class="st serious">! 내려감</span>' : '<span class="note">꺼짐</span>'}</td><td class="r">${f.speed ? bps(f.speed) : '–'}</td>${[f.inBps, f.outBps].map((v, i) => `<td${i ? '' : ' style="padding-left:28px"'}><div class="stack" style="width:110px;display:inline-flex;vertical-align:middle"><i style="flex:${(v / max) * 100};background:${C.blue}"></i><i style="flex:${100 - (v / max) * 100};background:var(--surface-2)"></i></div> ${bps(v)}${f.speed && v / f.speed >= 0.8 ? ' <span class="st warning">!</span>' : ''}</td>`).join('')}<td class="r">${f.errs || '–'}</td></tr>`).join('')}</tbody></table>` : '<div class="empty">보여 줄 포트가 없습니다.</div>') +
+    $('netIfs').innerHTML = `<h2>포트 (인터페이스) <span class="note">${RANGE ? '지금 상태 · ' : ''}통신량이 많은 순서 · ${esc(s.sysName || '')} ${esc(s.host || '')}</span><label class="note" style="float:right"><input type="checkbox" id="netShowDown" ${showDown ? 'checked' : ''}> 꺼진 포트도 보기</label></h2>` +
+      (list.length ? `<table class="rules"><thead><tr><th>이름</th><th>상태</th><th class="r">속도 한도</th><th style="padding-left:28px">받는 양</th><th>보내는 양</th><th class="r">에러</th></tr></thead><tbody>${list.map((f) => `<tr><td><b>${esc(f.name)}</b></td><td>${f.up ? '<span class="st ok">✓ 연결됨</span>' : (s.dropped || []).includes(f.name) ? '<span class="st serious">! 내려감</span>' : '<span class="note">꺼짐</span>'}</td><td class="r">${f.speed ? bps(f.speed) : '–'}</td>${[f.inBps, f.outBps].map((v, i) => `<td${i ? '' : ' style="padding-left:28px"'}><div class="stack" style="width:110px;display:inline-flex;vertical-align:middle"><i style="flex:${(v / max) * 100};background:var(--blue)"></i><i style="flex:${100 - (v / max) * 100};background:var(--surface-2)"></i></div> ${bps(v)}${f.speed && v / f.speed >= 0.8 ? ' <span class="st warning">!</span>' : ''}</td>`).join('')}<td class="r">${f.errs || '–'}</td></tr>`).join('')}</tbody></table>` : '<div class="empty">보여 줄 포트가 없습니다.</div>') +
       `<div class="note" style="margin-top:6px">${esc(s.descr)}${s.sec ? ` · 읽는 방식: SNMP ${esc(s.sec === 'v3 authPriv' ? 'v3 (암호로 확인 + 내용 암호화)' : s.sec === 'v3 authNoPriv' ? 'v3 (암호로 확인, 내용은 암호화 안 함)' : s.sec === 'v3 noAuthNoPriv' ? 'v3 (암호 없음)' : 'v2c (암호화 없음)')}` : ''}</div>`;
     redraw();
   }

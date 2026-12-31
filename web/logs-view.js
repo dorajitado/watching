@@ -39,11 +39,12 @@
     if (!el) return;
     if (!el.firstChild) skeleton(el);
     const { from, to } = period();
-    const name = cur.name, kind = cur.kind;
+    const name = cur.name, kind = cur.kind, same = still(() => [st.q, st.lv, st.src]);
     const p = new URLSearchParams({ kind, name, from, to, q: st.q, lv: st.lv, src: st.src, limit: 200 });
     const res = await fetch('/api/logs?' + p).catch(() => null);
-    if (!res || !res.ok || name !== cur.name || kind !== cur.kind) return;
-    st.data = await res.json();
+    const d = res && res.ok ? await res.json() : null;
+    if (!d || !same() || (!reset && st.paused)) return;
+    st.data = d;
     st.rows = st.data.rows;
     if (reset) st.open.clear();
     render();
@@ -51,17 +52,20 @@
   async function more() {
     const last = st.rows.at(-1);
     if (!last) return;
-    const { from, to } = st.data;
+    const { from, to } = st.data, same = still(() => [st.q, st.lv, st.src, st.rows.length]);
     const p = new URLSearchParams({ kind: cur.kind, name: cur.name, from, to, q: st.q, lv: st.lv, src: st.src, limit: 200, before: last.id });
     const res = await fetch('/api/logs?' + p).catch(() => null);
-    if (!res || !res.ok) return;
-    st.rows = st.rows.concat((await res.json()).rows);
+    const d = res && res.ok ? await res.json() : null;
+    if (!d || !same()) return; // 두 번 눌러도 같은 줄이 두 번 붙지 않는다
+    st.rows = st.rows.concat(d.rows);
     st.paused = true; // 더 읽는 동안에는 목록이 움직이지 않게 한다
     render();
   }
   async function loadRules() {
     const res = await fetch('/api/log-rules').catch(() => null);
-    if (res && res.ok) { st.rules = (await res.json()).rules; if (here()) renderRules(); }
+    st.noRules = !!res && res.status === 403; // 일부 대상만 보는 계정
+    if (res && res.ok) st.rules = (await res.json()).rules;
+    if (here() && res) renderRules();
   }
 
   const hl = (msg) => {
@@ -141,7 +145,7 @@
     const el = box();
     if (!el || !el.firstChild) return;
     const mine = st.rules.filter((r) => (!r.kind || r.kind === cur.kind) && (!r.target || r.target === cur.name));
-    const list = mine.length
+    const list = st.noRules ? '<div class="note">일부 대상만 볼 수 있는 계정에서는 로그 알림 목록을 볼 수 없습니다. 관리자에게 물어보세요.</div>' : mine.length
       ? '<table class="rules"><thead><tr><th>이름</th><th>찾는 말</th><th>범위</th><th>등급</th><th>지금</th><th></th></tr></thead><tbody>' +
         mine.map((r) => {
           const f = r.firing.find((x) => x.kind === cur.kind && x.name === cur.name);
@@ -158,8 +162,8 @@
         '<button class="chip lgRAdd">알림 추가</button><span class="note lgRMsg"></span></div>'
       : '<div class="note" style="margin-top:8px">보기 전용 계정은 추가하거나 지울 수 없습니다.</div>';
     const holder = el.querySelector('.lgRules');
-    // 입력 중인 내용을 지우지 않는다
-    if (holder.querySelector('.lgRP') && document.activeElement && holder.contains(document.activeElement)) { holder.querySelector('.lgRList').innerHTML = list; return; }
+    // 같은 대상의 입력 칸은 다시 그리지 않는다 (적던 내용이 지워지지 않게)
+    if (holder.querySelector('.lgRList') && !!holder.querySelector('.lgRP') === !!admin()) { holder.querySelector('.lgRList').innerHTML = list; return; }
     holder.innerHTML = `<div class="lgRList">${list}</div>${form}`;
   }
   async function saveRules(next) {
