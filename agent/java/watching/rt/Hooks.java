@@ -69,6 +69,7 @@ public final class Hooks {
     Object req; // 서블릿 요청 객체 (비동기로 넘어갔는지 볼 때 쓴다)
     volatile boolean over; // 기록을 마쳤다 (비동기 요청은 끝나는 길이 여럿이라 한 번만 적는다)
     Throwable late; // 비동기 처리 중에 컨테이너가 알려 준 예외
+    boolean threw; // 서블릿 밖으로 예외가 나갔다
     boolean timedOut;
     volatile long first = -1; // 비동기로 넘어간 요청: 처음 스레드가 돌아가기까지 걸린 시간 (ns)
     int kind;
@@ -396,6 +397,7 @@ public final class Hooks {
     leave(tx);
     s.sqlDepth = 0;
     s.apiDepth = 0;
+    tx.threw = tx.kind == SERVLET && t != null;
     if (tx.kind == SERVLET && t == null && goesOn(tx)) return; // 비동기로 넘어갔다: 다 끝나면 적는다
     finish(tx, tx.kind > JEDIS ? Mq.cause(t) : t);
   }
@@ -498,7 +500,7 @@ public final class Hooks {
     tx.current = null;
     int status = 0;
     try {
-      if (tx.kind == SERVLET) status = servletStatus(tx.resp);
+      if (tx.kind == SERVLET) status = tx.threw ? thrownStatus(tx.resp, t) : servletStatus(tx.resp);
       else if (tx.kind == EXCHANGE) status = exchangeStatus(tx.resp);
     } catch (Throwable e) { }
     if (tx.http != null) tx.http.end(tx.kind, tx.req, tx.resp, status);
@@ -825,7 +827,7 @@ public final class Hooks {
     @Override protected Method[] computeValue(Class<?> c) {
       try {
         Class<?> i = iface(c, ".servlet.http.HttpServletResponse");
-        return i == null ? new Method[0] : new Method[] { i.getMethod("getStatus"), maybe(i, "addHeader", String.class, String.class) };
+        return i == null ? new Method[0] : new Method[] { i.getMethod("getStatus"), maybe(i, "addHeader", String.class, String.class), maybe(i, "isCommitted") };
       } catch (Throwable e) { return new Method[0]; }
     }
   };
@@ -876,6 +878,20 @@ public final class Hooks {
     if (resp == null) return 0;
     Method[] m = SERVLET_RESP.get(resp.getClass());
     return m.length == 0 ? 0 : ((Number) m[0].invoke(resp)).intValue();
+  }
+
+  // 서블릿 밖으로 예외가 나간 요청의 응답 코드. 컨테이너는 우리가 재기를 마친 뒤에 500 으로 바꾸므로, 지금 읽으면 200 이 나온다.
+  // 이미 나가기 시작한 응답은 코드가 바뀌지 않는다. 바깥의 필터(Spring Security)나 컨테이너가 다른 코드로 답하는 예외는 알 수 없으므로 0(적지 않음)
+  static int thrownStatus(Object resp, Throwable t) throws Exception {
+    Method[] m = resp == null ? null : SERVLET_RESP.get(resp.getClass());
+    if (m != null && m.length > 2 && m[2] != null && Boolean.TRUE.equals(m[2].invoke(resp))) return servletStatus(resp);
+    int n = 0;
+    for (Throwable e = t; e != null && n < 20; e = e.getCause(), n++)
+      for (Class<?> c = e.getClass(); c != null && c != Throwable.class; c = c.getSuperclass()) {
+        String name = c.getName();
+        if (name.equals("org.springframework.security.access.AccessDeniedException") || name.equals("org.springframework.security.core.AuthenticationException") || name.endsWith(".servlet.UnavailableException")) return 0;
+      }
+    return 500;
   }
 
   static volatile Method[] mExchange; // com.sun.net.httpserver.HttpExchange 의 { getRequestMethod, getRequestURI, getRequestHeaders, getResponseCode, getRemoteAddress, getResponseHeaders }

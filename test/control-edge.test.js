@@ -35,8 +35,10 @@ async function app(cmd, args, name, env = {}) {
   // 응답을 끝까지 받지 않고 열어 둔다
   const open = (p) => new Promise((ok, no) => { const q = http.get(base + p, (r) => { r.resume(); ok(q); }); q.on('error', no); });
   // 이름에 그 글자가 든 기록: [{ service, elapsed }]
-  const rows = async (part) => { await sleep(1500); return (await c.get(`/api/app/${name}/tx?limit=200`)).json.rows.map((r) => ({ elapsed: r[2], service: r[4] })).filter((r) => r.service.includes(part)); };
-  return { c, url: base, hit, burst, limit, open, rows, view, log: () => log };
+  const rows = async (part) => { await sleep(1500); return (await c.get(`/api/app/${name}/tx?limit=200`)).json.rows.map((r) => ({ id: r[0], elapsed: r[2], service: r[4] })).filter((r) => r.service.includes(part)); };
+  // 그 요청 하나의 상세
+  const detail = async (part) => (await c.get('/api/tx/' + (await rows(part))[0].id)).json;
+  return { c, url: base, detail, hit, burst, limit, open, rows, view, log: () => log };
 }
 
 test('Node: 안쪽 서버로 넘긴 요청은 한 번만 세고, 한글 주소의 규칙도 지키고, 이어 보내는 응답(SSE)은 자리를 붙잡지 않는다', async () => {
@@ -86,11 +88,24 @@ test('실제 Tomcat: 비동기 요청은 답이 나갈 때까지 자리를 잡�
   const out = fs.mkdtempSync(path.join(os.tmpdir(), 'watching-tomcat-'));
   stops.unshift(async () => fs.rmSync(out, { recursive: true, force: true }));
   const cp = [out, TOMCAT, path.join(__dirname, 'lib-java', 'jakarta.annotation-api-2.1.1.jar')].join(path.delimiter);
-  const built = spawnSync('javac', ['-encoding', 'UTF-8', '-nowarn', '-cp', cp, '-d', out, path.join(FIX, 'java-real', 'TomcatAsync.java')], { encoding: 'utf8' });
+  const built = spawnSync('javac', ['-encoding', 'UTF-8', '-nowarn', '-cp', cp, '-d', out, path.join(FIX, 'java-real', 'TomcatAsync.java'), path.join(FIX, 'java-real', 'org', 'springframework', 'security', 'access', 'AccessDeniedException.java')], { encoding: 'utf8' });
   assert.equal(built.status, 0, built.stderr);
   const a = await app('java', ['-javaagent:' + path.join(ROOT, 'agent', 'java', 'watching-agent.jar'), '-Dfile.encoding=UTF-8', '-cp', cp, 'TomcatAsync', out], 'edge-tomcat');
   assert.equal(await a.burst(2, '/later'), 2);
   assert.equal((await a.hit('/bad')).status, 400);
+  // 처리 중에 예외가 나면 컨테이너가 나중에 500 으로 답한다: 기록도 500 이어야 한다
+  assert.equal((await a.hit('/boom')).status, 500);
+  const boom = await a.detail('boom');
+  assert.equal(boom.http.st, 500);
+  assert.match(boom.error, /주문이 없습니다/);
+  // 이미 200 으로 나가기 시작했으면 받은 쪽이 본 그대로 200
+  await a.hit('/half').catch(() => {});
+  const half = await a.detail('half');
+  assert.equal(half.http.st, 200);
+  assert.match(half.error, /보내다가 실패/);
+  // 바깥의 필터가 403 으로 바꿔 답하는 예외: 모르는 코드를 지어내지 않는다
+  assert.equal((await a.hit('/denied')).status, 403);
+  assert.equal((await a.detail('denied')).http.st, undefined);
   await a.limit({ max: 3 });
   assert.equal(await a.burst(10, '/later'), 3);
   assert.equal(JSON.parse((await a.hit('/peak')).body).peak, 3, '비동기 요청이 자리를 잡지 않고 모두 들어갔다');

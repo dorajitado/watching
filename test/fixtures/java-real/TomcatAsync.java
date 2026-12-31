@@ -25,6 +25,9 @@ public class TomcatAsync {
       }
       if (p.equals("/sse")) { q.startAsync().setTimeout(0); r.setContentType("text/event-stream"); r.getWriter().print("data: 1\n\n"); r.flushBuffer(); return; }
       if (p.equals("/bad")) { r.sendError(400, "x"); return; }
+      if (p.equals("/boom")) throw new IllegalStateException("주문이 없습니다");
+      if (p.equals("/half")) { r.getWriter().print("half"); r.flushBuffer(); throw new IllegalStateException("보내다가 실패"); }
+      if (p.equals("/denied")) throw new org.springframework.security.access.AccessDeniedException("권한 없음");
       r.getWriter().print("ok");
     }
   }
@@ -39,6 +42,17 @@ public class TomcatAsync {
     Context c = t.addContext("", dir.getAbsolutePath());
     Tomcat.addServlet(c, "api", new Api()).setAsyncSupported(true);
     c.addServletMappingDecoded("/*", "api");
+    // Spring Security 처럼, 바깥의 필터가 예외를 받아 403 으로 답한다
+    Filter guard = (q, r, chain) -> { try { chain.doFilter(q, r); } catch (org.springframework.security.access.AccessDeniedException x) { ((HttpServletResponse) r).sendError(403); } };
+    org.apache.tomcat.util.descriptor.web.FilterDef d = new org.apache.tomcat.util.descriptor.web.FilterDef();
+    d.setFilterName("guard");
+    d.setFilter(guard);
+    d.setAsyncSupported("true");
+    c.addFilterDef(d);
+    org.apache.tomcat.util.descriptor.web.FilterMap fm = new org.apache.tomcat.util.descriptor.web.FilterMap();
+    fm.setFilterName("guard");
+    fm.addURLPattern("/*");
+    c.addFilterMap(fm);
     org.apache.tomcat.util.descriptor.web.ErrorPage e = new org.apache.tomcat.util.descriptor.web.ErrorPage();
     e.setErrorCode(400);
     e.setLocation("/error");
