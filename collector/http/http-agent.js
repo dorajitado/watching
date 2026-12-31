@@ -150,9 +150,9 @@ module.exports = function createAgentRoutes(S) {
       fs.readFile(file, 'utf8', (err, text) => {
         if (err) return res.writeHead(404).end();
         // 설치 스크립트에는 "이 파일을 받은 주소"를 수집 서버 주소로 채워 준다
-        const body = text.replace(/\r\n/g, '\n').replace('__URL__', () => S.proxy.originOf(req)).replace('__PEERS__', () => S.ha.peers().join(','))
+        const body = text.replace(/\r\n/g, '\n').replace('__URL__', () => S.proxy.originOf(req)).replace('__UPDATE_KEY__', () => S.sign.pub).replace('__PEERS__', () => S.ha.peers().join(','))
           .replace('__KEY__', (m) => (keyOk(req) ? String(req.headers['x-watching-key']) : m)); // 맞는 키로 받아 간 경우에만 그 키를 채워 준다
-        res.writeHead(200, { 'content-type': 'text/plain; charset=utf-8', 'cache-control': 'no-store' });
+        res.writeHead(200, { 'content-type': 'text/plain; charset=utf-8', 'cache-control': 'no-store', ...(name === 'server-agent.js' ? S.sign.headers(name, body) : {}) });
         res.end(body);
       });
       return;

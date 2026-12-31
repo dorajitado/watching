@@ -5,6 +5,7 @@
 //
 // 설정: 이 파일 옆의 watching.conf (JSON) 또는 환경 변수. 환경 변수가 우선한다.
 //   { "collector": "http://수집서버:7700", "key": "프로젝트 키", "name": "서버 이름", "autoUpdate": false }
+//   updateKey: 자동 업데이트로 받은 파일의 서명을 확인하는 공개 열쇠 (설치 스크립트가 넣는다)
 //   더 넣을 수 있는 것: "logs": [로그 파일], "disks": ["/", "/data"], "ca": "인증서 파일" (설치 스크립트를 다시 돌려도 지워지지 않는다)
 // 설치: 수집 서버의 /install.sh (리눅스), /install.ps1 (윈도우) 가 이 파일을 내려받아 서비스로 등록한다.
 //   WATCHING_URL, WATCHING_KEY, WATCHING_AGENT
@@ -40,7 +41,7 @@ async function toCollector(path, opt) {
     else if (path === '/ingest' && text.includes('"peers"')) {
       try { learn(JSON.parse(text).peers); } catch { /* 주소가 아닌 답은 넘어간다 */ }
     }
-    return { ok: r.ok, status: r.status, text: async () => text, json: async () => JSON.parse(text) };
+    return { ok: r.ok, status: r.status, headers: r.headers, text: async () => text, json: async () => JSON.parse(text) };
   } catch (e) { turn(); throw e; }
 }
 const KEY = process.env.WATCHING_KEY || conf.key || '';
@@ -60,7 +61,7 @@ function callCollector(url, { method = 'GET', headers = {}, body } = {}) {
       let text = '';
       res.setEncoding('utf8');
       res.on('data', (d) => (text += d));
-      res.on('end', () => resolve({ ok: res.statusCode >= 200 && res.statusCode < 300, status: res.statusCode, text: async () => text }));
+      res.on('end', () => resolve({ ok: res.statusCode >= 200 && res.statusCode < 300, status: res.statusCode, headers: { get: (k) => res.headers[k] || null }, text: async () => text }));
     });
     req.on('timeout', () => req.destroy(new Error('timeout')));
     req.on('error', reject);
@@ -927,12 +928,32 @@ const collectProcesses = WINDOWS ? collectWindows : LINUX ? collectLinux : () =>
 
 // ---------- 자동 업데이트 (설정에서 켠 경우에만) ----------
 // 수집 서버에 올라온 에이전트가 지금 것과 다르면 내려받아 자기 파일을 바꾸고 다시 시작한다.
+// 받은 파일이 설치할 때 정한 수집 서버가 준 것인지 확인한다. 암호화되지 않은 연결에서는 중간에서 바꿔치기할 수 있기 때문이다.
+let refused = '';
+const refuse = (why) => { if (refused !== why) console.error(`자동 업데이트를 하지 않았습니다: ${why}`); refused = why; return false; };
+function signedOk(r, body) {
+  const at = Number(r.headers.get('x-watching-signed-at')), sign = String(r.headers.get('x-watching-sign') || '');
+  // 열쇠를 받기 전에 설치한 에이전트: 상대를 확인하는 HTTPS 이거나 이 PC 안이면 그것으로 갈음한다
+  if (!conf.updateKey && /^https:|^http:\/\/(127\.0\.0\.1|localhost|\[::1\])[:/]/.test(URLS[urlAt] + '/')) return true;
+  if (!conf.updateKey) return refuse('서명을 확인할 열쇠가 없습니다. 설치 명령을 한 번 다시 실행하세요');
+  if (!sign || !at) return refuse('받은 파일에 서명이 없습니다. 수집 서버를 최신으로 올리세요');
+  let ok = false;
+  try { ok = crypto.verify(null, Buffer.from(`server-agent.js\n${at}\n${body}`), crypto.createPublicKey({ key: Buffer.from(conf.updateKey, 'base64'), type: 'spki', format: 'der' }), Buffer.from(sign, 'base64')); } catch { /* 열쇠나 서명의 모양이 틀렸다 */ }
+  if (!ok) return refuse('서명이 맞지 않습니다. 수집 서버를 새로 만들었다면 설치 명령을 다시 실행하세요');
+  if (at <= (Number(conf.updateAt) || 0)) return refuse('지금 것보다 예전에 서명한 파일입니다');
+  conf.updateAt = at;
+  refused = '';
+  return true;
+}
 async function checkUpdate() {
   let next;
   try {
     const r = await toCollector('/install/server-agent.js', { headers: { 'x-watching-key': KEY } });
     if (!r.ok) return;
-    next = (await r.text()).replace(/\r\n/g, '\n');
+    const body = await r.text();
+    next = body.replace(/\r\n/g, '\n');
+    if (fingerprint(next) === VERSION) return;
+    if (!signedOk(r, body)) return;
   } catch {
     return;
   }
@@ -949,6 +970,10 @@ async function checkUpdate() {
   } catch (e) {
     return console.error(`업데이트 실패 (파일 쓰기 권한 확인): ${e.message}`);
   }
+  try { // 이 파일보다 예전 것으로 되돌리지 못하게 서명한 시각을 적어 둔다
+    const f = process.env.WATCHING_CONF || path.join(__dirname, 'watching.conf');
+    fs.writeFileSync(f, JSON.stringify({ ...JSON.parse(fs.readFileSync(f, 'utf8').replace(/^\uFEFF/, '')), updateAt: conf.updateAt }, null, 2) + '\n');
+  } catch { /* 설정 파일 없이 환경 변수로 돌리는 경우 */ }
   console.log(`새 버전 ${fingerprint(next)} 으로 교체했습니다. 다시 시작합니다.`);
   // systemd 는 종료하면 알아서 다시 띄운다. 그 밖의 환경에서는 직접 새로 띄우고 물러난다.
   if (!process.env.INVOCATION_ID) spawn(process.execPath, [__filename], { detached: true, stdio: 'inherit', windowsHide: true }).unref();

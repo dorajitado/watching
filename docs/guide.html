@@ -101,7 +101,7 @@ cd watching</pre></li>
   <tr><th style="width:26%">옵션</th><th>뜻</th></tr>
   <tr><td><code>--name 이름</code></td><td>대시보드에 나올 서버 이름 (기본: 호스트 이름)</td></tr>
   <tr><td><code>--install-node</code></td><td>Node.js 가 없거나 20 미만이면 nodejs.org 에서 받아 설치 폴더 안에만 둡니다 (x64 · arm64, 일반 리눅스)</td></tr>
-  <tr><td><code>--auto-update</code></td><td>수집 서버에 새 에이전트가 올라오면 스스로 교체</td></tr>
+  <tr><td><code>--auto-update</code></td><td>수집 서버에 새 에이전트가 올라오면 스스로 교체. 받은 파일의 서명을 확인하고, 이 기능이 생기기 전에 HTTP 로 설치한 에이전트는 설치 명령을 한 번 다시 실행해야 합니다</td></tr>
   <tr><td><code>--dir 폴더</code></td><td>설치 폴더 바꾸기</td></tr>
   <tr><td><code>--ca 파일</code></td><td>수집 서버가 자체 서명 인증서(HTTPS)일 때 믿을 인증서 (7장)</td></tr>
   <tr><td><code>--uninstall</code></td><td>삭제 (같은 명령 끝에 붙임)</td></tr>

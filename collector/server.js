@@ -173,6 +173,8 @@ setInterval(() => {
   storage.flush();
 }, 1000);
 storage.purge();
+S.space = require('./store/space')({ storage, setAlert: S.setAlert, dir: DATA_DIR });
+S.sign = require('./core/sign')(storage);
 setInterval(() => storage.purge(), 10 * 60 * 1000);
 // 종료할 때 아직 쓰지 못한 것을 마저 기록한다
 process.on('exit', () => { for (const f of storage.onExit) f(); storage.flush(); });

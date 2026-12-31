@@ -83,6 +83,10 @@ module.exports = function createUpkeep(S) {
     running = new Promise((resolve) => {
       let err = '';
       try { fs.mkdirSync(BACKUP_DIR, { recursive: true }); } catch (e) { return resolve({ t: t0, ok: false, error: `백업 폴더를 만들 수 없습니다 (${e.message})` }); }
+      try { // 백업하다가 디스크를 다 채우면 수집까지 멈춘다
+        const st = fs.statfsSync(BACKUP_DIR), free = st.bavail * st.bsize, need = fs.statSync(path.join(DATA_DIR, 'watching.db')).size * 1.05 + 200 * 1048576;
+        if (free < need) return resolve({ t: t0, ok: false, error: `디스크에 자리가 모자랍니다 (${(need / 1e9).toFixed(1)}GB 필요, ${(free / 1e9).toFixed(1)}GB 남음). 보관 개수를 줄이거나 WATCHING_BACKUP_DIR 로 다른 디스크를 정하세요` });
+      } catch { /* 남은 자리를 알 수 없는 디스크면 그냥 뜬다 */ }
       const child = spawn(process.execPath, [path.join(__dirname, 'backup-worker.js'), path.join(DATA_DIR, 'watching.db'), dest], { stdio: ['ignore', 'ignore', 'pipe'], windowsHide: true });
       child.stderr.on('data', (d) => (err += d));
       child.on('error', (e) => resolve({ t: t0, ok: false, error: e.message }));

@@ -371,7 +371,7 @@ module.exports = function createReadRoutes(S) {
       const kind = ['server', 'url', 'web'].includes(q.get('kind')) ? q.get('kind') : 'app';
       return sendJson(res, 200, storage.history(kind, q.get('name') || '', from, to));
     }
-    if (url.pathname === '/api/storage') return sendJson(res, 200, storage.info());
+    if (url.pathname === '/api/storage') return sendJson(res, 200, { ...storage.info(), space: S.space.view() });
     return PASS;
   }
 

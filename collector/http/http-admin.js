@@ -156,7 +156,7 @@ module.exports = function createAdminRoutes(S) {
         if (st == null || !rum.mark(String(body.app || ''), String(body.name || ''), st, me.name)) return sendJson(res, 400, { error: '표시하지 못했습니다. 그 에러의 기록이 지워졌을 수 있습니다' });
         return sendJson(res, 200, { ok: true });
       }
-      if (url.pathname === '/api/keep' && req.method === 'POST') return sendJson(res, 200, { keep: storage.setKeep(body.keep || {}) });
+      if (url.pathname === '/api/keep' && req.method === 'POST') { const keep = storage.setKeep(body.keep || {}); S.space.check(); return sendJson(res, 200, { keep }); }
       if (url.pathname === '/api/backup' && req.method === 'POST') return sendJson(res, 200, { result: await S.upkeep.backup(), ...S.upkeep.view() });
       if (url.pathname === '/api/heartbeat-test' && req.method === 'POST') {
         const r = await S.upkeep.sendBeat();

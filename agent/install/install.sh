@@ -25,6 +25,7 @@
 set -e
 
 URL="__URL__"
+UPDATE_KEY="__UPDATE_KEY__" # 자동 교체할 파일이 이 수집 서버가 준 것인지 확인하는 공개 열쇠
 PEERS="__PEERS__" # 예비 수집 서버의 주소 (있을 때만 채워진다)
 case "$PEERS" in http*) PEERS=",$PEERS" ;; *) PEERS="" ;; esac
 KEY=""
@@ -185,7 +186,7 @@ fi
 
 # 설정 파일 (키가 들어 있으므로 소유자만 읽게 한다)
 # 이미 있으면 새로 쓰지 않고 고친다: 관리자가 직접 넣은 설정은 그대로 두고, 설치 스크립트가 맡는 값만 바꾼다.
-NAME="$(W_URL="$URL$PEERS" W_KEY="$KEY" W_NAME="$NAME" W_NAME_SET="$NAME_SET" W_AUTO="$AUTO" W_AUTO_SET="$AUTO_SET" W_CA="$CAFILE" W_ROLE="$ROLE" W_LIST="$LIST" W_REMOVE="$REMOVE" W_FILE="$DIR/watching.conf" "$NODE" -e '
+NAME="$(W_URL="$URL$PEERS" W_KEY="$KEY" W_NAME="$NAME" W_NAME_SET="$NAME_SET" W_AUTO="$AUTO" W_AUTO_SET="$AUTO_SET" W_CA="$CAFILE" W_UPDATE_KEY="$UPDATE_KEY" W_ROLE="$ROLE" W_LIST="$LIST" W_REMOVE="$REMOVE" W_FILE="$DIR/watching.conf" "$NODE" -e '
   const fs = require("fs"), e = process.env, f = e.W_FILE;
   let old = null, bad = false;
   try { old = JSON.parse(fs.readFileSync(f, "utf8").replace(/^\uFEFF/, "")); } catch (x) { bad = fs.existsSync(f); }
@@ -197,10 +198,11 @@ NAME="$(W_URL="$URL$PEERS" W_KEY="$KEY" W_NAME="$NAME" W_NAME_SET="$NAME_SET" W_
   if (e.W_NAME_SET === "1" || typeof conf.name !== "string" || !conf.name) conf.name = e.W_NAME;
   if (e.W_AUTO_SET === "1" || typeof conf.autoUpdate !== "boolean") conf.autoUpdate = e.W_AUTO === "true";
   if (e.W_CA) conf.ca = e.W_CA;
+  if (/^[A-Za-z0-9+\/=]{40,}$/.test(e.W_UPDATE_KEY || "")) conf.updateKey = e.W_UPDATE_KEY;
   // DB · 장비 목록: 같은 이름이면 바꾸고, 새 이름이면 더한다. 전에 넣은 것은 그대로 둔다
   const listKey = { db: "dbs", snmp: "snmp" }[e.W_ROLE];
   if (listKey) {
-    delete conf.autoUpdate; delete conf.name;
+    delete conf.autoUpdate; delete conf.name; delete conf.updateKey;
     const nameOf = (v) => String(v).split("=")[0].trim(), list = Array.isArray(conf[listKey]) ? conf[listKey] : [];
     for (const one of e.W_LIST.split("\n").map((v) => v.trim()).filter(Boolean)) {
       if (one.indexOf("=") < 1) { console.error("이름=주소 모양이 아닙니다: " + one.replace(/:[^:@/]*@/, ":***@")); process.exit(1); }
@@ -212,7 +214,7 @@ NAME="$(W_URL="$URL$PEERS" W_KEY="$KEY" W_NAME="$NAME" W_NAME_SET="$NAME_SET" W_
   }
   fs.writeFileSync(f, JSON.stringify(conf, null, 2) + "\n", { mode: 0o600 });
   fs.chmodSync(f, 0o600);
-  const kept = Object.keys(conf).filter((k) => !["collector", "key", "name", "autoUpdate", "dbs", "snmp"].includes(k) && !(k === "ca" && e.W_CA));
+  const kept = Object.keys(conf).filter((k) => !["collector", "key", "name", "autoUpdate", "updateKey", "updateAt", "dbs", "snmp"].includes(k) && !(k === "ca" && e.W_CA));
   if (bad) console.error("기존 watching.conf 를 읽을 수 없어(JSON 형식 오류) watching.conf.bad 로 남기고 새로 만들었습니다.");
   else if (old && !listKey) console.error("기존 watching.conf 를 고쳤습니다 (수집 서버 주소 · 키). 서버 이름: " + conf.name + ", 자동 교체: " + (conf.autoUpdate ? "켬" : "끔") + (kept.length ? "\n직접 넣은 설정은 그대로 두었습니다: " + kept.join(", ") : ""));
   process.stdout.write(listKey ? conf[listKey].map((v) => String(v).split("=")[0].trim()).join(", ") : conf.name);')" || { echo "설정을 바꾸지 못했습니다: $DIR/watching.conf" >&2; exit 1; }
