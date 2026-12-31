@@ -849,7 +849,7 @@ window.addEventListener('mouseup', (e) => {
       const x = geo.X(p[1]), y = geo.Y(p[2]);
       return x >= x0 && x <= x1 && y >= y0 && y <= y1;
     });
-    if (sel.length) openDrawer(sel, `선택한 트랜잭션 ${sel.length}건`);
+    if (sel.length) openDrawer(sel, `선택한 요청 ${sel.length}건`);
   }
   drawScatter();
 });
@@ -976,8 +976,10 @@ function openDrawer(points, title) {
   $('drawerTitle').textContent = title;
   $('drawerSub').textContent = points.length > 300 ? '느린 순 상위 300건' : points.length > 1 ? '느린 순' : '';
   $('txList').innerHTML = txTable(rows, false);
-  $('txList').style.flex = rows.length === 1 ? '0 0 auto' : ''; // 한 건이면 목록이 자리를 차지하지 않게
   $('txList').style.display = rows.length === 1 ? 'none' : ''; // 한 건이면 상세만
+  $('txSplit').hidden = rows.length === 1;
+  $('txDetail').scrollTop = 0;
+  $('drawer').classList.remove('sized'); // 새로 열면 목록이 짧을 때 빈칸이 남지 않게 다시 담긴 만큼만
   $('drawer').style.top = document.querySelector('header').offsetHeight + 'px';
   $('drawer').classList.add('open');
   document.body.classList.add('drawer-open');
@@ -994,6 +996,7 @@ const closeDrawer = () => {
 };
 $('txList').addEventListener('click', (e) => {
   const tr = e.target.closest('tr[data-id]');
+  if (tr && e.target.closest('.hop')) window.txView.first('multi'); // ⇄ 표시를 누르면 거친 서비스의 그림부터
   if (tr) loadTx(tr.dataset.id);
 });
 $('drawerClose').addEventListener('click', () => (TREE_ID ? closeTree() : closeDrawer()));
@@ -1007,6 +1010,36 @@ window.openTree = (id) => { const w = window.open('/#/tree/' + encodeURIComponen
 // 새 창이면 창을 닫고, 새 창을 막아 같은 자리에서 연 것이면 그 애플리케이션 화면으로 돌아간다
 let treeApp = '';
 const closeTree = () => { if (window.opener) window.close(); else location.hash = treeApp ? '#/app/' + encodeURIComponent(treeApp) + '/tx' : '#/home'; };
+// 목록과 상세 사이의 경계선: 끌거나 화살표 키로 크기를 나눈다. 정한 크기는 다음에 열 때도 쓴다
+{
+  const bar = $('txSplit'), box = $('drawer'), list = $('txList');
+  const room = () => box.getBoundingClientRect().bottom - list.getBoundingClientRect().top; // 목록 + 경계선 + 상세
+  const put = (r) => { box.style.setProperty('--listh', (r * 100).toFixed(2) + '%'); bar.setAttribute('aria-valuenow', Math.round(r * 100)); };
+  const save = (r) => { try { if (r) localStorage.setItem('wListH', r.toFixed(4)); else localStorage.removeItem('wListH'); } catch { /* 저장할 수 없으면 이번만 */ } };
+  let now = 0;
+  const size = (px) => { // 어느 쪽도 사라지지 않게: 목록은 한두 줄, 상세는 넉넉히 남긴다
+    const all = box.getBoundingClientRect().height, z = all / box.offsetHeight || 1;
+    now = Math.max(64 * z, Math.min(room() - 150 * z, px)) / all;
+    put(now); box.classList.add('sized');
+  };
+  const reset = () => { now = 0; box.style.removeProperty('--listh'); box.classList.remove('sized'); bar.setAttribute('aria-valuenow', 42); save(0); };
+  try { const r = Number(localStorage.getItem('wListH')); if (r > 0.03 && r < 0.95) put(r); else bar.setAttribute('aria-valuenow', 42); } catch { /* 처음 크기 */ }
+  bar.addEventListener('pointerdown', (e) => {
+    if (e.button) return;
+    const from = e.clientY, h = list.getBoundingClientRect().height;
+    let moved = false;
+    bar.setPointerCapture(e.pointerId); bar.classList.add('on');
+    const move = (v) => { if (!moved && Math.abs(v.clientY - from) < 3) return; moved = true; size(h + v.clientY - from); };
+    const end = () => { bar.removeEventListener('pointermove', move); bar.removeEventListener('pointerup', end); bar.removeEventListener('pointercancel', end); bar.classList.remove('on'); if (moved) save(now); };
+    bar.addEventListener('pointermove', move); bar.addEventListener('pointerup', end); bar.addEventListener('pointercancel', end);
+  });
+  bar.addEventListener('dblclick', reset);
+  bar.addEventListener('keydown', (e) => {
+    const d = { ArrowUp: -40, ArrowDown: 40, Home: -1e5, End: 1e5 }[e.key];
+    if (!d) return;
+    e.preventDefault(); size(list.getBoundingClientRect().height + d); save(now);
+  });
+}
 // 상세 패널 넓게 보기: 여러 서비스를 거친 깊은 흐름은 좁은 패널에서 이름이 잘린다
 const setWide = (on) => {
   $('drawer').classList.toggle('wide', on);
@@ -1025,6 +1058,7 @@ for (const id of ['txResult', 'errList', 'aSlow']) {
   $(id).addEventListener('mousedown', (e) => {
     const tr = e.target.closest('tr[data-id]');
     if (!tr) return;
+    if (e.target.closest('.hop')) window.txView.first('multi');
     const P = past();
     const p = (id === 'txResult' ? lastSearch : id === 'aSlow' && P ? P.slow : A().tx).find((x) => x[0] === tr.dataset.id);
     if (p) openDrawer([p], '요청 상세');
@@ -1075,7 +1109,7 @@ async function loadTx(id) {
     `<div class="note" style="margin-top:8px">요청 ID ${esc(x.id)}${x.trace ? ` · 추적 번호 <span class="mono">${esc(x.trace)}</span>` : ''}${!x.http && x.ip ? ` · 접속 IP <span class="mono">${esc(x.ip)}</span>` : ''} · <button class="lnk" type="button" id="txLike">이 기능의 다른 요청 보기</button> · <button class="lnk" type="button" id="txStat">이 기능의 통계 보기</button></div></div>` +
     window.txView.shell(x, (window.requestView ? window.requestView.info(x) : '') +
     '<div id="traceBox"></div><div id="txLogs"></div>' +
-    (x.sampledOut ? '<div class="empty">이 트랜잭션의 구간 상세는 보관되지 않았습니다.<br>10분이 지나면 에러 · 느린 요청(300ms 이상) · 그 밖의 10건 중 1건만 상세를 남깁니다.</div>' : '') +
+    (x.sampledOut ? '<div class="empty">이 요청의 구간 상세는 보관되지 않았습니다.<br>10분이 지나면 에러 · 느린 요청(300ms 이상) · 그 밖의 10건 중 1건만 상세를 남깁니다.</div>' : '') +
     (x.error ? `<div class="errbox"><span class="st critical">✕ 에러</span> ${esc(x.error)}</div>` : ''), '<div id="txFlow"></div>');
   $('txStat').addEventListener('click', () => window.statsFor(x.agent, 'svc', x.service));
   if (window.requestView) window.requestView.wire(box, x);
@@ -1111,7 +1145,7 @@ async function loadTrace(x, box, flow) {
     `<div style="margin:2px 0 8px">${firstFail ? `<span class="st critical">✕</span> 실패가 시작된 곳은 <b>${esc(firstFail.app)}</b> 입니다. ` : ''}시간을 가장 많이 쓴 곳은 <b>${esc(worst.app)}</b> (자기 시간 ${fmtMs(worst.own)}) 입니다.</div>` +
     '<div class="tmhost"></div></div>';
   el.querySelector('[data-multi]').addEventListener('click', () => window.txView.show('multi'));
-  window.requestView.mount(el.querySelector('.tmhost'), rows, x.id, color, loadTx);
+  window.requestView.mount(el.querySelector('.tmhost'), rows, x.id, color, window.txView.pickTx);
   // 외부 호출 줄 아래에 받은 쪽 서비스의 흐름을 이어 붙이고, 결론도 서비스 전체를 본 것으로 바꾼다
   if (flow) flow.join(rows).then((r) => { window.txView.joined(x); const h = r.joined && selectedTx === x.id && window.flowView.overallHtml(x, r), w = box.querySelector('#txWhy'); if (h && w) w.innerHTML = h; });
   const up = x.parent && byId.get(x.parent.slice(0, 12));
@@ -1151,18 +1185,22 @@ const setQuick = (q) => document.querySelectorAll('#txQuick button[data-q]').for
 $('txQuick').addEventListener('click', (e) => {
   const b = e.target.closest('button[data-q]');
   if (!b) return;
-  const q = b.dataset.q;
+  pickQuick(b.dataset.q);
+  runSearch();
+});
+function pickQuick(q) {
   $('fErr').checked = q === 'err';
   $('fMin').value = /^\d+$/.test(q) ? q : 0;
   $('fStatus').value = q === '4xx' ? '4xx' : '';
   $('fMulti').checked = q === 'multi';
+  window.txView.first(q === 'multi' ? 'multi' : ''); // 멀티 트랜잭션을 찾았으면 줄을 눌렀을 때 그 그림부터 보인다
   $('fMax').value = ''; $('fIp').value = ''; $('fInst').value = ''; $('fStk').checked = false;
   if (q === 'all') $('fText').value = '';
   $('fService').value = '';
   errFilter = null;
   setQuick(q);
-  runSearch();
-});
+}
+
 // reset = 조건이 바뀜(첫 쪽부터, 기간도 지금 기준으로 다시 잡음). 쪽·정렬만 바꿀 때는 같은 기간을 유지한다.
 async function runSearch(reset = true) {
   if (cur.kind !== 'app') return;
@@ -1180,12 +1218,12 @@ async function runSearch(reset = true) {
   const d = await res.json();
   if (!same()) return;
   lastSearch = d.rows;
-  const cond = [$('fService').value ? `기능 ${$('fService').value}` : '', Number($('fMin').value) > 0 ? `${fmtMs(Number($('fMin').value))} 이상 걸린 요청` : '', Number($('fMax').value) > 0 ? `${fmtMs(Number($('fMax').value))} 안에 끝난 요청` : '', $('fIp').value.trim() ? `접속 IP ${$('fIp').value.trim()}` : '', $('fInst').value ? `서버 ${$('fInst').value}` : '', $('fStk').checked ? '액티브 스택이 있는 것' : '', $('fErr').checked ? '실패한 요청만' : '', $('fStatus').value ? `응답 코드 ${$('fStatus').value}` : '', $('fMulti').checked ? '여러 서비스를 거친 요청' : '', $('fText').value.trim() ? `주소에 "${$('fText').value.trim()}" 이 든 요청` : ''].filter(Boolean).join(' · ') || '모든 요청';
+  const cond = [$('fService').value ? `기능 ${$('fService').value}` : '', Number($('fMin').value) > 0 ? `${fmtMs(Number($('fMin').value))} 이상 걸린 요청` : '', Number($('fMax').value) > 0 ? `${fmtMs(Number($('fMax').value))} 안에 끝난 요청` : '', $('fIp').value.trim() ? `접속 IP ${$('fIp').value.trim()}` : '', $('fInst').value ? `서버 ${$('fInst').value}` : '', $('fStk').checked ? '액티브 스택이 있는 것' : '', $('fErr').checked ? '실패한 요청만' : '', $('fStatus').value ? `응답 코드 ${$('fStatus').value}` : '', $('fMulti').checked ? '멀티 트랜잭션 (여러 서비스를 거친 요청)' : '', $('fText').value.trim() ? `주소에 "${$('fText').value.trim()}" 이 든 요청` : ''].filter(Boolean).join(' · ') || '모든 요청';
   $('txCount').textContent = '';
   $('txVerdict').innerHTML = d.total
-    ? `<span class="note">${esc(cond)} →</span> <b>${d.total.toLocaleString()}건</b>을 찾았습니다. 가장 오래 걸린 요청은 <b>${fmtMs(d.max)}</b>${d.fails ? `이고, 그중 <b>${d.fails.toLocaleString()}건</b>이 실패했습니다` : '이고, 실패한 요청은 없습니다'}. <span class="note">줄을 누르면 호출 트리(API → 함수 → SQL)가 열립니다.</span>`
+    ? `<span class="note">${esc(cond)} →</span> <b>${d.total.toLocaleString()}건</b>을 찾았습니다. 가장 오래 걸린 요청은 <b>${fmtMs(d.max)}</b>${d.fails ? `이고, 그중 <b>${d.fails.toLocaleString()}건</b>이 실패했습니다` : '이고, 실패한 요청은 없습니다'}. <span class="note">${$('fMulti').checked ? '줄을 누르면 거친 서비스가 그림으로 나옵니다.' : '줄을 누르면 호출 트리(API → 함수 → SQL)가 열립니다.'}</span>`
     : `<span class="note">${esc(cond)} → 찾은 요청이 없습니다</span>`;
-  Object.assign(st, { rows: d.rows, total: d.total, max: d.max, remote: () => runSearch(false), emptyText: '조건에 맞는 요청이 없습니다. 조건을 낮추거나 위쪽 "기간"을 넓혀 보세요.' });
+  Object.assign(st, { rows: d.rows, total: d.total, max: d.max, remote: () => runSearch(false), emptyText: $('txQuick').querySelector('[data-q="multi"][aria-pressed="true"]') ? '다른 서비스까지 이어진 요청이 없습니다. 부르는 쪽과 받는 쪽 애플리케이션에 모두 에이전트를 붙이면 저절로 이어집니다. 이미 붙였다면 위쪽 "기간"을 넓혀 보세요.' : '조건에 맞는 요청이 없습니다. 조건을 낮추거나 위쪽 "기간"을 넓혀 보세요.' });
   drawList('txResult', false);
 }
 $('txForm').addEventListener('submit', (e) => { e.preventDefault(); setQuick(''); runSearch(); });
@@ -2625,7 +2663,7 @@ window.addEventListener('popstate', () => {
 function go(kind, name, page) {
   const menu = MENUS[kind], wasPage = pageId();
   cur = { kind, name: menu ? name || '' : '', page: menu ? (menu.some(([id]) => id === page) ? page : menu[0][0]) : '' };
-  const hash = '#/' + [cur.kind, cur.name, cur.page].filter(Boolean).map(encodeURIComponent).join('/') + (RANGE && !NO_RANGE.has(pageId()) ? '?' + (FIXED ? `t=${FIXED.from}-${FIXED.to}` : `last=${RANGE / 60000}m`) : ''); // 주소를 그대로 보내면 받은 사람도 같은 때를 본다
+  const hash = kind === 'report' && window.reportView ? window.reportView.hash() : '#/' + [cur.kind, cur.name, cur.page].filter(Boolean).map(encodeURIComponent).join('/') + (RANGE && !NO_RANGE.has(pageId()) ? '?' + (FIXED ? `t=${FIXED.from}-${FIXED.to}` : `last=${RANGE / 60000}m`) : ''); // 주소를 그대로 보내면 받은 사람도 같은 때를 본다
   if (window.quickVisit && menu) window.quickVisit(kind, name);
   if (location.hash !== hash) history[opened ? 'pushState' : 'replaceState'](null, '', hash);
   closeDrawer();
@@ -2648,6 +2686,7 @@ function go(kind, name, page) {
   if (cur.kind === 'web' && typeof loadWeb === 'function') loadWeb(true);
   if (cur.kind === 'mw' && window.loadMw) window.loadMw(true);
   if (id === 'add' && window.openCatalog) window.openCatalog();
+  if (id === 'report' && window.reportView) window.reportView.load();
   renderPage();
   redraw();
   if (wasPage !== id) document.dispatchEvent(new CustomEvent('page', { detail: id })); // 화면에 새로 들어왔을 때 한 번
@@ -2816,6 +2855,7 @@ function pickInitial() {
   if (t && +t[2] > +t[1]) setPeriod({ from: +t[1], to: +t[2] });
   else if (last) setPeriod({ range: last * 60000 });
   else if (MENUS[kind]) setPeriod({ range: 0 });
+  if (kind === 'report' && window.reportView) window.reportView.read(q); // 종류 · 기간 · 대상까지 적힌 주소
   if (['wall', 'events', 'add', 'roadmap', 'alerts', 'users', 'usage', 'audit', 'system', 'agents', 'boards', 'explore', 'report', 'api'].includes(kind)) return go(kind, '');
   if (MENUS[kind] && D.targets.has(`${kind}:${name}`)) return go(kind, name, page);
   go('home', '');

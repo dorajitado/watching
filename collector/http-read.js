@@ -131,8 +131,8 @@ module.exports = function createReadRoutes(S) {
     }
     if (url.pathname === '/api/report' && req.method === 'GET') {
       const to = Number(url.searchParams.get('to')) || Date.now();
-      const from = Math.max(to - 31 * 86400000, Number(url.searchParams.get('from')) || to - 86400000);
-      return sendJson(res, 200, { ...report.build(from, to), sched: report.sched(), mailReady: !!(S.rules.mail && S.rules.mail.host && S.rules.mail.to) });
+      const from = Math.min(to - 60000, Math.max(to - 31 * 86400000 - 3600000, Number(url.searchParams.get('from')) || to - 86400000)), q = url.searchParams;
+      return sendJson(res, 200, { ...report.kind(q.get('kind') || 'all', q.get('name') || '', from, to, q.get('unit') || ''), sched: report.sched(), mailReady: !!(S.rules.mail && S.rules.mail.host && S.rules.mail.to) });
     }
     if (url.pathname === '/api/dashboards' && req.method === 'GET') return sendJson(res, 200, { boards: report.boards(), ver: S.verOf(report.boards()), mine: me.api ? [] : report.myBoards(me.name) });
     if (url.pathname === '/api/anomaly' && req.method === 'GET') return sendJson(res, 200, anomaly.view(url.searchParams.get('kind'), url.searchParams.get('name')));
