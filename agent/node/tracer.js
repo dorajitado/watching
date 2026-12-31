@@ -173,10 +173,26 @@ async function runDiag(cmd, activeList) {
 const ENV_SECRET = /pass(?!ive|enger|age|es\b)|passwd|pwd|(^|[_.\-])pw$|passphrase|secret|token|credential|authoriz|(^|[_.\-])auth$|(api|access|private|encrypt\w*|sign\w*|master|account|storage|license|_|-|\.)key$|^key$|jwt|cookie|session_?id|dsn$|salt$|webhook|access_?key|private_?key/i;
 // 이름으로는 모르지만 무작위 키처럼 생긴 값 (글자와 숫자가 섞인 20자 넘는 한 덩어리). 커밋 번호처럼 남겨도 되는 것은 이름으로 가려낸다
 const RANDOM = (k, v) => /^[A-Za-z0-9+=_-]{20,}$/.test(v) && /\d.*\d.*\d/.test(v) && /[A-Za-z].*[A-Za-z]/.test(v) && !/sha|commit|revision|digest|hash|version|build|image|host|name|region|zone|node|pod|_id$|\.id$/i.test(k);
+// 글 속에 띄어 쓴 비밀: "app --db-password abc" (JAVA_TOOL_OPTIONS · 실행 명령을 담은 환경 변수 등)
+const SPACED = /(^|[\s"'=])(--?(?:[\w.\-]*(?:pass(?!ive|enger|age|es\b)|pwd|secret|token|credential|(?:api|access|private)[-_]?key)[\w.\-]*|(?:[\w.\-]*[_.\-])?(?:pw|auth|key))\s+)(?!--|-\w(?:\s|$))("[^"]*"|'[^']*'|\S+)/gi;
 const envSafe = (k, v) => (v === '' || (/^(old)?pwd$/i.test(k) && /^(\/|[A-Za-z]:[\\/])/.test(v)) ? v : ENV_SECRET.test(k) || RANDOM(k, String(v)) ? '***' : String(v).slice(0, 2000)
   .replace(/([a-z][\w+.\-]*:\/\/)([^/@\s"']*)@/gi, '$1***@')
   .replace(/\b([\w.\-]*(?:pass(?:word|wd)?|pwd|secret|token|api[-_]?key|accountkey|sharedaccesskey)[\w.\-]*\s*[=:]\s*)("[^"]*"|'[^']*'|[^\s;&,"']+)/gi, '$1***')
+  .replace(SPACED, '$1$2***')
   .replace(/eyJ[\w-]{8,}\.[\w-]{8,}(?:\.[\w-]*)?/g, '***'));
+// 실행 명령의 인자 목록: --password=abc 는 값만, --password abc 처럼 띄어 쓴 것은 다음 칸을 가린다. 주소나 띄어쓰기가 든 글은 = 앞에도 비밀이 있을 수 있어 통째로 본다
+function argsSafe(list) {
+  let hide = false;
+  return list.map((a) => {
+    const mine = hide && !/^(--|-\w?$)/.test(a);
+    hide = !mine && /^--?[\w.\-]+$/.test(a) && ENV_SECRET.test(a);
+    if (mine) return '***';
+    const m = /^((?:(?!:\/\/)[^\s=])+)=/.exec(a); // 이름=값
+    if (m) return m[0] + envSafe(m[1], a.slice(m[0].length));
+    const s = envSafe('', a), i = s.indexOf('=');
+    return i > 0 && ENV_SECRET.test(s.slice(0, i)) ? s.slice(0, i + 1) + '***' : s;
+  });
+}
 function environment() {
   const fs = require('node:fs'), path = require('node:path'), libs = new Map();
   const add = (dir, n) => {
@@ -191,8 +207,7 @@ function environment() {
     if (j) { for (const n of Object.keys(j.dependencies || {}).slice(0, 500)) add(path.join(d, 'node_modules', ...n.split('/')), 0); break; }
     const up = path.dirname(d); if (up === d) break; d = up;
   }
-  const arg = (a) => { const i = a.indexOf('='); return i > 0 ? a.slice(0, i + 1) + envSafe(a.slice(0, i), a.slice(i + 1)) : envSafe('', a); };
-  return { env: Object.entries(process.env).sort((a, b) => (a[0] < b[0] ? -1 : 1)).slice(0, 500).map(([k, v]) => [k, envSafe(k, v || '')]), args: process.execArgv.slice(0, 50).map(arg), props: Object.entries(process.versions).map(([k, v]) => [k, String(v)]), libs: [...libs.values()].sort((a, b) => (a[0] < b[0] ? -1 : 1)).slice(0, 2000) };
+  return { env: Object.entries(process.env).sort((a, b) => (a[0] < b[0] ? -1 : 1)).slice(0, 500).map(([k, v]) => [k, envSafe(k, v || '')]), args: argsSafe(process.execArgv.slice(0, 50)), props: Object.entries(process.versions).map(([k, v]) => [k, String(v)]), libs: [...libs.values()].sort((a, b) => (a[0] < b[0] ? -1 : 1)).slice(0, 2000) };
 }
 
 // ---------- 상시 프로파일링 ----------

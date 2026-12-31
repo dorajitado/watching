@@ -440,6 +440,8 @@ public class WatchingAgent {
   static final Pattern ENV_SECRET = Pattern.compile("pass(?!ive|enger|age|es\\b)|passwd|pwd|(^|[_.\\-])pw$|passphrase|secret|token|credential|authoriz|(^|[_.\\-])auth$|(api|access|private|encrypt\\w*|sign\\w*|master|account|storage|license|_|-|\\.)key$|^key$|jwt|cookie|session_?id|dsn$|salt$|webhook|access_?key|private_?key", Pattern.CASE_INSENSITIVE);
   static final Pattern LOGIN = Pattern.compile("([a-z][\\w+.\\-]*://)([^/@\\s\"']*)@", Pattern.CASE_INSENSITIVE), JWT = Pattern.compile("eyJ[\\w-]{8,}\\.[\\w-]{8,}(?:\\.[\\w-]*)?");
   static final Pattern KVS = Pattern.compile("\\b([\\w.\\-]*(?:pass(?:word|wd)?|pwd|secret|token|api[-_]?key|accountkey|sharedaccesskey)[\\w.\\-]*\\s*[=:]\\s*)(\"[^\"]*\"|'[^']*'|[^\\s;&,\"']+)", Pattern.CASE_INSENSITIVE);
+  // 글 속에 띄어 쓴 비밀: "app --db-password abc" (JAVA_TOOL_OPTIONS · 실행 명령을 담은 환경 변수 등)
+  static final Pattern SPACED = Pattern.compile("(^|[\\s\"'=])(--?(?:[\\w.\\-]*(?:pass(?!ive|enger|age|es\\b)|pwd|secret|token|credential|(?:api|access|private)[-_]?key)[\\w.\\-]*|(?:[\\w.\\-]*[_.\\-])?(?:pw|auth|key))\\s+)(?!--|-\\w(?:\\s|$))(\"[^\"]*\"|'[^']*'|\\S+)", Pattern.CASE_INSENSITIVE);
   static String envSafe(String k, String v) {
     if (v == null || v.isEmpty()) return "";
     if (k.matches("(?i)(old)?pwd") && v.matches("(/|[A-Za-z]:[\\\\/]).*")) return v; // 지금 폴더
@@ -447,7 +449,7 @@ public class WatchingAgent {
     // 이름으로는 모르지만 무작위 키처럼 생긴 값 (글자와 숫자가 섞인 20자 넘는 한 덩어리). 커밋 번호처럼 남겨도 되는 것은 이름으로 가려낸다
     if (v.matches("[A-Za-z0-9+=_-]{20,}") && v.matches(".*\\d.*\\d.*\\d.*") && v.matches(".*[A-Za-z].*[A-Za-z].*") && !k.toLowerCase(Locale.ROOT).matches(".*(sha|commit|revision|digest|hash|version|build|image|host|name|region|zone|node|pod|_id$|\\.id$).*")) return "***";
     if (v.length() > 2000) v = v.substring(0, 2000);
-    return JWT.matcher(KVS.matcher(LOGIN.matcher(v).replaceAll("$1***@")).replaceAll("$1***")).replaceAll("***");
+    return JWT.matcher(SPACED.matcher(KVS.matcher(LOGIN.matcher(v).replaceAll("$1***@")).replaceAll("$1***")).replaceAll("$1$2***")).replaceAll("***");
   }
   static void pairs(StringBuilder s, Map<String, String> m) {
     boolean first = true;
@@ -477,7 +479,7 @@ public class WatchingAgent {
       s.append("],\"props\":["); pairs(s, props);
       s.append("],\"args\":[");
       boolean first = true;
-      for (String a : ManagementFactory.getRuntimeMXBean().getInputArguments()) { int i = a.indexOf('='); if (!first) s.append(','); first = false; s.append(q(i > 0 ? a.substring(0, i + 1) + envSafe(a.substring(0, i), a.substring(i + 1)) : a)); }
+      for (String a : ManagementFactory.getRuntimeMXBean().getInputArguments()) { int i = a.indexOf('='); if (!first) s.append(','); first = false; s.append(q(i > 0 ? a.substring(0, i + 1) + envSafe(a.substring(0, i), a.substring(i + 1)) : envSafe("", a))); }
       s.append("],\"libs\":[");
       // 실제로 불러온 클래스가 어느 jar 에서 왔는지 센다: 적어 둔 목록이 아니라 정말 쓰이는 것이 나온다
       java.util.TreeMap<String, int[]> libs = new java.util.TreeMap<>();

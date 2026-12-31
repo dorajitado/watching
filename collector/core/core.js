@@ -124,6 +124,12 @@ module.exports = function createCore(S) {
   const scoped = (me) => !!(me && me.role !== 'admin' && me.scope && me.scope.length);
   // scope 에는 대상('app:shop-api'), 종류 전체('server:*'), 프로젝트 전체('project:<id>') 를 적을 수 있다
   const can = (me, kind, name) => { if (!scoped(me)) return true; if (me.scope.includes(`${kind}:${name}`) || me.scope.includes(`${kind}:*`)) return true; const t = targets.get(`${kind}:${name}`); return !!t && me.scope.includes(`project:${t.project || 'default'}`); };
+  // can 과 같은 뜻을 DB 에서 바로 거를 수 있는 목록으로 (전부 보는 계정이면 null)
+  const seeOf = (me) => {
+    if (!scoped(me)) return null;
+    const mine = [...targets.values()].filter((t) => me.scope.includes(`project:${t.project || 'default'}`)).map((t) => `${t.kind}:${t.name}`);
+    return { kinds: me.scope.filter((s) => s.endsWith(':*')).map((s) => s.slice(0, -2)), names: [...me.scope, ...mine] };
+  };
   const EVENT_KIND = { server: 'server', procs: 'server', stat: 'app', tx: 'app', active: 'app', topology: 'app', game: 'game', url: 'url', 'url-conf': 'url', web: 'web', db: 'db', net: 'net', mw: 'mw', 'mw-conf': 'mw', job: 'job' };
   // 호출 관계도: 일부 대상만 보는 계정에게는 볼 수 없는 애플리케이션의 이름을 알리지 않는다 (통계 화면의 "부른 쪽" 과 같다)
   const seeEdges = (me, edges) => (!scoped(me) ? edges : edges.map((e) => (e.kind !== 'app' || (can(me, 'app', e.from) && can(me, 'app', e.to)) ? e : { ...e, kind: 'hidden', [can(me, 'app', e.from) ? 'to' : 'from']: '볼 수 없는 애플리케이션' })));
@@ -160,5 +166,5 @@ module.exports = function createCore(S) {
     return p;
   };
 
-  Object.assign(S, { sha256, projectOfKey, keyOk, foreign, setProj, targets, servers, apps, games, txById, restoredTraces, urlChecks, events, newServer, newApp, newGame, getOr, touch, prune, traceRoot, retag, clients, scoped, can, EVENT_KIND, broadcast, seeEdges, txPoint });
+  Object.assign(S, { sha256, projectOfKey, keyOk, foreign, setProj, targets, servers, apps, games, txById, restoredTraces, urlChecks, events, newServer, newApp, newGame, getOr, touch, prune, traceRoot, retag, clients, scoped, can, seeOf, EVENT_KIND, broadcast, seeEdges, txPoint });
 };

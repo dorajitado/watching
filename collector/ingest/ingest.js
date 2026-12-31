@@ -1,6 +1,6 @@
 // 수집: 에이전트가 보낸 묶음 하나를 받아 대상별로 보관 · 저장하고, 기준을 넘었는지 본다.
 const crypto = require('node:crypto');
-const { envSafe, badName, strict, numKeys, num, cleanTx, cleanActive, slimSample, shapeServer, shapeProcs } = require('../core/clean');
+const { hideEnv, badName, strict, numKeys, num, cleanTx, cleanActive, slimSample, shapeServer, shapeProcs } = require('../core/clean');
 
 module.exports = function createIngest(S) {
   const { foreign, storage, servers, apps, games, txById, newServer, newApp, newGame, getOr, touch, broadcast, txPoint, ruleOf, held, checkWatches, pushEvent, setAlert, traceRoot, logs, releases, dbmon, netmon, checkCustom, stats } = S;
@@ -191,13 +191,6 @@ module.exports = function createIngest(S) {
       broadcast('stat', { agent: name, ...stat });
     }
   }
-
-  // 환경 변수 · 설정값의 비밀은 에이전트가 가려서 보내지만, 옛 에이전트나 빠뜨린 것이 있어도 저장되지 않게 한 번 더 가린다
-  const hideEnv = (kind, r) => {
-    if (kind !== 'env' || !r || typeof r !== 'object') return r;
-    const hide = (l) => (Array.isArray(l) ? l : []).slice(0, 1500).filter(Array.isArray).map(([k, v]) => [String(k).slice(0, 200), envSafe(String(k), String(v == null ? '' : v).slice(0, 2000))]);
-    return { env: hide(r.env), props: hide(r.props), args: (Array.isArray(r.args) ? r.args : []).slice(0, 200).map((a) => { const s = String(a).slice(0, 1000), i = s.indexOf('='); return i > 0 ? s.slice(0, i + 1) + envSafe(s.slice(0, i), s.slice(i + 1)) : s; }), libs: (Array.isArray(r.libs) ? r.libs : []).slice(0, 3000).filter(Array.isArray).map((l) => [String(l[0]).slice(0, 200), String(l[1] == null ? '' : l[1]).slice(0, 60), Number(l[2]) || 0]) };
-  };
 
   // ---------- 수집 ----------
   // 원격 진단: 관리자가 요청하면 다음 전송의 응답에 실어 에이전트로 보낸다

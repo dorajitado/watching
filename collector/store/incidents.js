@@ -58,7 +58,8 @@ module.exports = function createIncidents(db) {
       if (p.q) { where.push("(title LIKE ? ESCAPE '\\' OR detail LIKE ? ESCAPE '\\' OR tname LIKE ? ESCAPE '\\' OR ack LIKE ? ESCAPE '\\')"); const l = like(p.q); args.push(l, l, l, l); }
       if (Number(p.from) > 0) { where.push('(until IS NULL OR until >= ?)'); args.push(Number(p.from)); }
       if (Number(p.to) > 0) { where.push('t <= ?'); args.push(Number(p.to)); }
-      const limit = Math.min(1000, Math.max(1, Math.round(Number(p.limit)) || 100));
+      if (p.see) { where.push("(tkind IN (SELECT value FROM json_each(?)) OR tkind || ':' || tname IN (SELECT value FROM json_each(?)))"); args.push(JSON.stringify(p.see.kinds), JSON.stringify(p.see.names)); } // 일부 대상만 보는 계정
+      const limit = Math.min(1001, Math.max(1, Math.round(Number(p.limit)) || 100));
       return db.prepare(`SELECT * FROM incidents WHERE ${where.join(' AND ')} ORDER BY id DESC LIMIT ?`).all(...args, limit)
         .map((r) => ({ id: r.id, key: r.key, t: r.t, until: r.until, level: r.level, title: r.title, detail: r.detail, last: r.last, target: r.tkind ? { kind: r.tkind, name: r.tname } : undefined, ack: r.ack ? JSON.parse(r.ack) : null, once: r.once || 0, // 1 = 한 번뿐인 일, 2 = 풀린 때가 남아 있지 않은 옛 기록
  muted: !!r.muted }));

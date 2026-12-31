@@ -5,8 +5,7 @@
 const crypto = require('node:crypto');
 const zlib = require('node:zlib');
 
-const KEEP_MS = 7 * 24 * 3600 * 1000;
-const SNAP_MS = (Number(process.env.WATCHING_DB_SNAP_DAYS) || 3) * 24 * 3600 * 1000; // 세션 상황을 남겨 두는 기간
+const SNAP_MS = (Number(process.env.WATCHING_DB_SNAP_DAYS) || 3) * 24 * 3600 * 1000; // 세션 상황을 남겨 두는 기간 (지표의 보관 기간보다 길 수는 없다)
 const SNAP_MAX = 100; // 한 번에 남기는 세션 수
 
 module.exports = function createDbmon({ note, storage, touch, broadcast, setAlert, held, pushEvent, checkCustom }) {
@@ -268,8 +267,8 @@ module.exports = function createDbmon({ note, storage, touch, broadcast, setAler
 
   let purged = 0;
   setInterval(() => {
-    const cutAt = Date.now() - KEEP_MS;
-    if (Date.now() - purged > 600000) { purged = Date.now(); for (const t of ['db_samples', 'db_slow', 'db_stmt_log']) storage.purgeOld(t, ['name'], 't', cutAt); storage.purgeOld('db_sizes', ['name'], 'day', Date.now() - 100 * 86400000); storage.purgeOld('db_param_log', ['name'], 't', Date.now() - 400 * 86400000); storage.purgeOld('db_snaps', ['name'], 't', Date.now() - SNAP_MS); }
+    const cutAt = Date.now() - storage.keepMs; // 보관 기간은 화면에서 바꿀 수 있어 그때그때 읽는다
+    if (Date.now() - purged > 600000) { purged = Date.now(); for (const t of ['db_samples', 'db_slow', 'db_stmt_log']) storage.purgeOld(t, ['name'], 't', cutAt); storage.purgeOld('db_sizes', ['name'], 'day', Date.now() - 100 * 86400000); storage.purgeOld('db_param_log', ['name'], 't', Date.now() - 400 * 86400000); storage.purgeOld('db_snaps', ['name'], 't', Date.now() - Math.min(SNAP_MS, storage.keepMs)); }
     for (const [id, c] of cmds) if (c.status === 'wait' && Date.now() - c.t > 30000) { c.status = 'fail'; c.result = { error: 'DB 에이전트가 30초 안에 답하지 않았습니다.' }; }
   }, 10000).unref();
 
@@ -278,6 +277,6 @@ module.exports = function createDbmon({ note, storage, touch, broadcast, setAler
     drop(name) { state.delete(name); stats.delete(name); waitLog.delete(name); queue.delete(name); },
     cmd: (id) => cmds.get(id) || null,
     snapshot: () => Object.fromEntries([...state.entries()].map(([name, s]) => [name, { last: summary(name, s), samples: [] }])),
-    names: () => db.prepare('SELECT DISTINCT name FROM db_samples WHERE t >= ?').all(Date.now() - KEEP_MS).map((r) => r.name),
+    names: () => db.prepare('SELECT DISTINCT name FROM db_samples WHERE t >= ?').all(Date.now() - storage.keepMs).map((r) => r.name),
   };
 };

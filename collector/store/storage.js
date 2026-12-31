@@ -744,7 +744,8 @@ const api = {
     if (p.q) { where.push("(title LIKE ? ESCAPE '\\' OR detail LIKE ? ESCAPE '\\' OR tname LIKE ? ESCAPE '\\')"); const like = '%' + String(p.q).slice(0, 100).replace(/[\\%_]/g, '\\$&') + '%'; args.push(like, like, like); }
     if (Number(p.from) > 0) { where.push('t >= ?'); args.push(Number(p.from)); }
     if (Number(p.to) > 0) { where.push('t <= ?'); args.push(Number(p.to)); }
-    const limit = Math.min(500, Math.max(1, Math.round(Number(p.limit)) || 100));
+    if (p.see) { where.push("(tkind IN (SELECT value FROM json_each(?)) OR tkind || ':' || tname IN (SELECT value FROM json_each(?)))"); args.push(JSON.stringify(p.see.kinds), JSON.stringify(p.see.names)); } // 일부 대상만 보는 계정
+    const limit = Math.min(501, Math.max(1, Math.round(Number(p.limit)) || 100));
     return db.prepare(`SELECT * FROM events WHERE ${where.join(' AND ')} ORDER BY id DESC LIMIT ?`).all(...args, limit)
       .map((r) => ({ id: r.id, t: r.t, level: r.level, title: r.title, detail: r.detail, target: r.tkind ? { kind: r.tkind, name: r.tname } : undefined }));
   },

@@ -28,6 +28,8 @@ test('명령줄에 적힌 비밀번호 · 토큰은 가리고, 나머지는 그�
     [['nginx', '-g', 'daemon off;'], 'nginx -g daemon off;'],
     [['node', '--no-passive', '/srv/passenger/app.js', '-p', '8080'], 'node --no-passive /srv/passenger/app.js -p 8080'],
     [['node', '--token'], 'node --token'],
+    [['app', '--db-pw', 'pw1', '--api-key', '-pw1', '--port', '80'], 'app --db-pw *** --api-key *** --port 80'],
+    [['sh', '-c', 'app --db-password pw1=x --port 80'], 'sh -c app --db-password *** --port 80'],
   ]) {
     const got = S(...args);
     assert.ok(!got.includes('pw1'), got);

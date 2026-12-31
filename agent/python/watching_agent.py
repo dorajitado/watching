@@ -2572,6 +2572,9 @@ def _fds():
 _ENV_SECRET = re.compile(r'pass(?!ive|enger|age|es\b)|passwd|pwd|(^|[_.\-])pw$|passphrase|secret|token|credential|authoriz|(^|[_.\-])auth$|(api|access|private|encrypt\w*|sign\w*|master|account|storage|license|_|-|\.)key$|^key$|jwt|cookie|session_?id|dsn$|salt$|webhook|access_?key|private_?key', re.I)
 _ENV_KV = re.compile(r'''\b([\w.\-]*(?:pass(?:word|wd)?|pwd|secret|token|api[-_]?key|accountkey|sharedaccesskey)[\w.\-]*\s*[=:]\s*)("[^"]*"|'[^']*'|[^\s;&,"']+)''', re.I)
 
+# 글 속에 띄어 쓴 비밀: "app --db-password abc" (실행 명령을 담은 환경 변수 등)
+_ENV_SPACED = re.compile(r'''(^|[\s"'=])(--?(?:[\w.\-]*(?:pass(?!ive|enger|age|es\b)|pwd|secret|token|credential|(?:api|access|private)[-_]?key)[\w.\-]*|(?:[\w.\-]*[_.\-])?(?:pw|auth|key))\s+)(?!--|-\w(?:\s|$))("[^"]*"|'[^']*'|\S+)''', re.I)
+
 
 def _env_safe(k, v):
     v = '' if v is None else str(v)
@@ -2585,7 +2588,25 @@ def _env_safe(k, v):
     if re.match(r'^[A-Za-z0-9+=_-]{20,}$', v) and re.search(r'\d.*\d.*\d', v) and re.search(r'[A-Za-z].*[A-Za-z]', v) and not re.search(r'sha|commit|revision|digest|hash|version|build|image|host|name|region|zone|node|pod|_id$|\.id$', k, re.I):
         return '***'
     v = re.sub(r'([a-z][\w+.\-]*://)([^/@\s"\']*)@', r'\1***@', v[:2000], flags=re.I)
-    return re.sub(r'eyJ[\w-]{8,}\.[\w-]{8,}(?:\.[\w-]*)?', '***', _ENV_KV.sub(r'\1***', v))
+    return re.sub(r'eyJ[\w-]{8,}\.[\w-]{8,}(?:\.[\w-]*)?', '***', _ENV_SPACED.sub(r'\1\2***', _ENV_KV.sub(r'\1***', v)))
+
+
+def _args_safe(items):
+    """실행 명령의 인자 목록: --password=abc 는 값만, --password abc 처럼 띄어 쓴 것은 다음 칸을 가린다. 주소나 띄어쓰기가 든 글은 = 앞에도 비밀이 있을 수 있어 통째로 본다."""
+    out, hide = [], False
+    for a in items:
+        if hide and not re.match(r'--|-\w?$', a):
+            out.append('***')
+            hide = False
+            continue
+        hide = bool(re.match(r'--?[\w.\-]+$', a) and _ENV_SECRET.search(a))
+        k, eq, v = a.partition('=')
+        if eq and k and '://' not in k and not re.search(r'\s', k):  # 이름=값
+            out.append(k + eq + _env_safe(k, v))
+            continue
+        k, eq, v = _env_safe('', a).partition('=')
+        out.append(k + eq + ('***' if eq and _ENV_SECRET.search(k) else v))
+    return out
 
 
 def _diag_threads():
@@ -2614,10 +2635,7 @@ def _diag_env():
                 libs.append([n, d.version or '', 1 if n.replace('-', '_').lower() in sys.modules or n.lower() in sys.modules else 0])
     except Exception:
         pass
-    args = []
-    for a in (getattr(sys, 'orig_argv', None) or [sys.executable])[:50]:
-        k, eq, v = a.partition('=')
-        args.append(k + eq + _env_safe(k, v) if eq else _env_safe('', a))
+    args = _args_safe((getattr(sys, 'orig_argv', None) or [sys.executable])[:50])
     return {'env': [[k, _env_safe(k, v)] for k, v in sorted(os.environ.items())[:500]], 'args': args, 'libs': sorted(libs, key=lambda x: x[0].lower())[:2000],
             'props': [['sys.path', os.pathsep.join(sys.path)[:2000]], ['sys.prefix', sys.prefix], ['getfilesystemencoding', sys.getfilesystemencoding()], ['recursionlimit', str(sys.getrecursionlimit())]]}
 
