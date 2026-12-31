@@ -1145,7 +1145,7 @@ const showVal = (v) => {
 async function loadTx(id) {
   selectedTx = id;
   document.querySelectorAll('tr[data-id]').forEach((tr) => tr.classList.toggle('sel', tr.dataset.id === id));
-  const box = $('txDetail');
+  const box = $('txDetail'), other = box.dataset.shown !== id;
   const res = await fetch(`/api/tx/${encodeURIComponent(id)}`);
   if (selectedTx !== id) return;
   if (!res.ok) { box.innerHTML = `<div class="empty">이 번호의 요청을 찾을 수 없습니다. 보관 기간(${keepTx()})이 지났거나 번호가 다릅니다</div>`; return; }
@@ -1188,6 +1188,8 @@ async function loadTx(id) {
     pendingService = x.service; $('fMin').value = 0; $('fErr').checked = false; closeDrawer(); go('app', x.agent, 'tx');
   });
   const flow = x.steps.length || x.trace ? window.flowView.render(x, $('txFlow')) : null;
+  if (other) box.scrollTop = 0; // 앞 요청에서 내려 둔 자리에서 시작하면 맨 위의 줄이 안 보인다
+  box.dataset.shown = x.id;
   window.txView.wire(box, x, flow);
   if (x.trace) loadTrace(x, box, flow);
 }
@@ -1217,7 +1219,15 @@ async function loadTrace(x, box, flow) {
   el.querySelector('[data-multi]').addEventListener('click', () => window.txView.show('multi'));
   window.requestView.mount(el.querySelector('.tmhost'), rows, x.id, color, window.txView.pickTx);
   // 외부 호출 줄 아래에 받은 쪽 서비스의 흐름을 이어 붙이고, 결론도 서비스 전체를 본 것으로 바꾼다
-  if (flow) flow.join(rows).then((r) => { window.txView.joined(x); const h = r.joined && selectedTx === x.id && window.flowView.overallHtml(x, r), w = box.querySelector('#txWhy'); if (h && w) w.innerHTML = h; });
+  // 다른 서비스가 부른 요청이면 맨 처음 요청부터 다시 그린다
+  if (flow) (async () => {
+    const top = x.parent ? await window.flowView.fromTop(x, $('txFlow'), rows, () => selectedTx === x.id && box.dataset.shown === x.id) : null;
+    if (selectedTx !== x.id) return;
+    const r = top ? top.done : await flow.join(rows);
+    window.txView.joined(x, top && top.flow);
+    const h = r.joined && selectedTx === x.id && window.flowView.overallHtml(x, r), w = box.querySelector('#txWhy');
+    if (h && w) w.innerHTML = h;
+  })();
   const up = x.parent && byId.get(x.parent.slice(0, 12));
   const who = box.querySelector('#txWho');
   if (up && who) who.innerHTML = window.requestView.whoHtml(x, up);

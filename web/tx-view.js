@@ -696,8 +696,9 @@
   }
 
   // 이어진 서비스의 함수까지 트리에 붙었다: 메소드 요약도 그것까지 센다
-  function joined(x) {
+  function joined(x, flow) {
     if (st.x !== x) return;
+    if (flow) st.flow = flow; // 맨 처음 요청부터 다시 그린 나무
     retab();
     if (!st.made.has('fn')) return;
     st.made.delete('fn');

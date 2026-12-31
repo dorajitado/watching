@@ -71,3 +71,12 @@ test('요청 줄(API)을 눌러도 다른 요청으로 넘어가지 않는다: �
   assert.ok(!/class="nmb"[^>]*data-goto/.test(code));
   assert.strictEqual(code.split('data-goto=').length, 2);
 });
+
+test('실행 순서는 맨 처음 요청부터: 부른 쪽을 끝까지 거슬러 올라간다', () => {
+  const id = (n) => String(n).repeat(12), up = (me, rows) => plain(window.flowView.above(id(me), rows).map((r) => r.id[0]));
+  const rows = [{ id: id(1) }, { id: id(2), parent: id(1) + '3' }, { id: id(3), parent: id(2) + '0' }, { id: id(4), parent: id(9) + '1' }];
+  assert.deepStrictEqual(up(3, rows), ['1', '2']);
+  assert.deepStrictEqual(up(1, rows), [], '맨 처음 요청은 그대로');
+  assert.deepStrictEqual(up(4, rows), [], '부른 쪽의 기록이 없으면 그 요청부터');
+  assert.deepStrictEqual(up(5, [{ id: id(5), parent: id(6) + '0' }, { id: id(6), parent: id(5) + '0' }]), ['6'], '서로를 가리켜도 멈춘다');
+});

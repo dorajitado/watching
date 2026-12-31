@@ -176,7 +176,7 @@
   }
 
   // 요청 줄(API)의 자세한 내용. r: 이어진 요청의 기록(맨 위 요청이면 없다), at: 맨 위 요청이 시작된 뒤 몇 ms
-  function txDetail(x, r, at) {
+  function txDetail(x, r, at, go) {
     const h = x.http || {}, facts = [
       ['애플리케이션', `<b>${esc(x.agent || '')}</b>${x.inst ? ` <span class="note mono">${esc(x.inst)}</span>` : ''}`],
       h.url && ['주소', `<span class="mono">${esc(`${h.m} ${(h.h || {}).host || ''}${h.url}`)}</span>`],
@@ -189,21 +189,23 @@
       ['외부 호출', x.apiCount || x.apiTime ? `${ms(x.apiTime || 0)}${x.apiCount ? ` · ${x.apiCount}번` : ''}` : '없음'],
     ];
     return `<table class="ffacts"><tbody>${facts.filter(Boolean).map(([k, v]) => `<tr><td class="note">${k}</td><td>${v}</td></tr>`).join('')}</tbody></table>` +
-      (r ? `<button class="btn" type="button" data-goto="${esc(x.id)}">이 요청의 상세 전체 보기 →</button>` : '');
+      (go ? `<button class="btn" type="button" data-goto="${esc(x.id)}">이 요청의 상세 전체 보기 →</button>` : '');
   }
 
-  // host 안에 흐름을 그린다
-  function render(x, host) {
+  // host 안에 흐름을 그린다. x: 맨 위에 놓을 요청
+  // o1.me: 보고 있는 요청이 x 가 부른 안쪽의 것이면 그 번호, o1.path: x 에서 거기까지 거치는 요청들. 함수 합계와 결론은 보고 있는 요청부터만 센다
+  function render(x, host, o1 = {}) {
+    const me = o1.me || x.id, way = o1.path || new Set(), HERE = '<span class="here">지금 보는 요청</span>';
     const t = tree(x), reg = new Map(), span = Math.max(1, x.elapsed), win = document.body.classList.contains('treewin');
     const o = { base: 0, span, depth: 1, path: 'r', key: x.id, reg, hop: 0 };
-    const seen = [{ x, t, hop: 0, id: 'r' }]; // 이 흐름에 나온 서비스들
-    const heads = new Map([['r', () => txDetail(x)]]); // 요청 줄 → 펼쳤을 때의 내용
+    const seen = [{ x, t, hop: 0, id: 'r', mine: me === x.id }]; // 이 흐름에 나온 서비스들
+    const heads = new Map([['r', () => txDetail(x, null, 0, me !== x.id)]]); // 요청 줄 → 펼쳤을 때의 내용
     const subs = new Map(); // 외부 호출 → 받은 쪽 서비스의 나무
     const fns = t.nodes.filter((n) => n.s.t === 'method').length;
     const [, apiColor] = KIND.tx;
     const tab = (id, label) => `<button class="chip" type="button" data-only="${id}" aria-pressed="${id === ''}">${label}</button>`;
     host.innerHTML =
-      `<h2 class="fhead"><span class="note">위에서 아래로 실행된 순서입니다. 줄을 누르면 소스 위치 · SQL 전체 · 넣은 값이 펼쳐집니다</span>${win ? '' : '<button class="chip" type="button" data-win title="이 요청의 트리만 새 창에서 크게 봅니다">⧉ 새 창에서 크게 보기</button>'}</h2>` +
+      `<h2 class="fhead"><span class="note">위에서 아래로 실행된 순서입니다. 줄을 누르면 소스 위치 · SQL 전체 · 넣은 값이 펼쳐집니다${me === x.id ? '' : `<br>맨 처음 요청(<b>${esc(x.agent || '')}</b> · ${esc(x.service)})부터 보여 줍니다`}</span>${win ? '' : '<button class="chip" type="button" data-win title="이 요청의 트리만 새 창에서 크게 봅니다">⧉ 새 창에서 크게 보기</button>'}</h2>` +
       '<div class="fstrip"></div>' +
       `<div class="quick fbar" role="group" aria-label="보기">${tab('', '전체')}${tab('io', 'SQL · 외부 호출만')}${tab('slow', '느린 것만 (10% 이상)')}<button class="chip" type="button" data-way aria-pressed="false" title="단계마다 가장 오래 걸린 쪽을 따라가며 그 길을 표시하고, 마지막 단계로 갑니다">최장 경로로 이동</button><span class="fright"><button class="chip" type="button" data-long aria-pressed="false" title="긴 이름과 SQL 을 자르지 않고 여러 줄로 보여 줍니다">여러 줄 보기</button><select class="fsel" data-time aria-label="시간 표시"><option value="bar">시간 막대</option><option value="num">시작 · 갭 · 경과</option><option value="off">시간 숨기기</option></select><button class="chip" type="button" data-all aria-pressed="false" hidden>모두 펼치기</button><button class="chip" type="button" data-sqlall aria-pressed="false">SQL 전체 펼치기</button></span></div>` +
       '<div class="fhint note" hidden></div>' +
@@ -340,7 +342,7 @@
       const b = e.target.closest('button');
       if (!b || !host.contains(b)) return;
       const on = b.getAttribute('aria-pressed') !== 'true';
-      if (b.dataset.win !== undefined) return window.openTree(x.id);
+      if (b.dataset.win !== undefined) return window.openTree(me);
       if (b.dataset.only !== undefined) return look(b.dataset.only);
       if (b.dataset.find) return find(b.dataset.find);
       if (b.dataset.way !== undefined) return longest(on);
@@ -371,29 +373,33 @@
     paint();
 
     // 전체에서 시간을 가장 많이 쓴 곳 하나와 실패가 시작된 곳
+    const worst = (all, total) => { const n = all.length > 1 ? [...all].sort((a, b) => b.self - a.self)[0] : null; return n && n.self >= Math.max(1, total * 0.2) ? n : null; };
     function overall() {
-      const all = [...reg.values()], slow = all.length > 1 ? [...all].sort((a, b) => b.self - a.self)[0] : null;
+      const all = [...reg.values()], slow = worst(all, span), own1 = seen.filter((v) => v.mine), keys = new Set(own1.map((v) => v.x.id));
       flow.querySelectorAll('.fslow').forEach((e) => e.remove());
-      const row = slow && slow.self >= Math.max(1, span * 0.2) ? flow.querySelector(`[data-id="${slow.id}"] .fnote`) : null;
+      const row = slow ? flow.querySelector(`[data-id="${slow.id}"] .fnote`) : null;
       if (row) row.insertAdjacentHTML('beforeend', `<span class="fslow c-warning"> ◀ 시간을 가장 많이 쓴 곳${slow.kids.length ? ` (자체 처리 ${ms(slow.self)})` : ''}</span>`);
-      const last = seen.filter((v) => v.x.error).sort((a, b) => b.hop - a.hop)[0];
+      const last = own1.filter((v) => v.x.error).sort((a, b) => b.hop - a.hop)[0];
       const bad = last ? all.filter((n) => n.s.err && n.key === last.x.id) : [];
-      return { slow: row ? slow : null, by: slow && slow.up, last, node: bad.filter((n) => !/^HTTP \d+$/.test(n.s.err)).pop() || null };
+      const top = me === x.id ? (row ? slow : null) : own1.length ? worst(all.filter((n) => keys.has(n.key)), own1[0].x.elapsed) : null;
+      return { slow: top, by: top && top.up, last, node: bad.filter((n) => !/^HTTP \d+$/.test(n.s.err)).pop() || null };
     }
     overall();
 
     // 불려 간 서비스의 흐름을 외부 호출 줄 아래에 이어 붙인다. trace: 같은 추적 번호의 요청들
     async function join(trace) {
       const jobs = [];
-      const attach = async (parent, base, left) => {
-        for (const r of trace.filter((v) => v.parent && v.parent.slice(0, 12) === parent.id)) {
-          if (jobs.length >= 15 || left <= 0) return;
+      const deep = 8 + way.size;
+      const attach = async (parent, base, left, mine) => {
+        // 보고 있는 요청으로 가는 길부터 붙인다 (붙이는 수에 한도가 있다)
+        for (const r of trace.filter((v) => v.parent && v.parent.slice(0, 12) === parent.id).sort((a, b) => way.has(b.id) - way.has(a.id))) {
+          if (jobs.length >= 15 + way.size || left <= 0) return;
           const i = parseInt(r.parent.slice(12), 16), slot = flow.querySelector(`[data-sub="${parent.id}-${i}"]`), st = parent.steps[i];
           if (!slot || !st) continue;
           jobs.push(r.id);
           const res = await fetch('/api/tx/' + encodeURIComponent(r.id)).catch(() => null);
           if (!res || !res.ok || !flow.isConnected) continue;
-          const y = await res.json(), ty = tree(y), id = `s${++seq}`, d = Number(slot.style.getPropertyValue('--d')), hop = 9 - left;
+          const y = await res.json(), ty = tree(y), id = `s${++seq}`, d = Number(slot.style.getPropertyValue('--d')), hop = deep + 1 - left, my = mine || y.id === me;
           y.agent = r.app;
           subs.set(`${parent.id}-${i}`, { id, t: ty });
           const call = [...reg.values()].find((n) => n.key === parent.id && n.i === i);
@@ -401,19 +407,19 @@
           // 두 서버의 시계가 조금 다를 수 있다: 받은 쪽의 시작이 호출 구간 밖이면 구간 가운데에 맞춘다
           let at = base + (y.start - parent.start);
           if (at < base + st.off - 1 || at + y.elapsed > base + st.off + st.el + 1) at = base + st.off + Math.max(0, (st.el - y.elapsed) / 2);
-          seen.push({ x: y, t: ty, hop, id, at });
-          heads.set(id, () => txDetail(y, r, at));
+          seen.push({ x: y, t: ty, hop, id, at, mine: my });
+          heads.set(id, () => txDetail(y, r, at, y.id !== me));
           const path = `${slot.dataset.path}/${id}`, left0 = Math.min(100, (at / span) * 100);
           slot.insertAdjacentHTML('afterend',
-            `<div class="fl root" data-id="${id}" data-path="${slot.dataset.path}" data-t="tx" data-el="${y.elapsed}" style="--d:${d}"><i class="gd"></i><div class="fn">${ty.top.length ? TW : '<span class="tw"></span>'}<button class="nmb" type="button" data-more aria-expanded="false" title="${esc(y.service)}"><span class="fhd"><span class="badge" style="background:${apiColor}">API</span><span class="mono nn">${esc(y.service)}</span></span><span class="src"><b>${esc(r.app)}</b> 에서 받음</span></button><span class="cts">${countsAll(ty)}</span></div><div class="tr"><i style="left:${left0}%;width:${Math.min(100 - left0, (y.elapsed / span) * 100)}%;background:${y.error ? C.crit : apiColor}"></i></div>${nums(at, Math.max(0, at - base - st.off))}<div class="ms${hot(y.elapsed)}">${fmtMs(y.elapsed)}</div>${y.error ? `<div class="fnote"><span class="st critical">✕ ${esc(cutTo(y.error, 300))}</span></div>` : ''}<div class="fmore" hidden></div></div>` +
+            `<div class="fl root" data-id="${id}" data-path="${slot.dataset.path}" data-t="tx" data-el="${y.elapsed}" style="--d:${d}"><i class="gd"></i><div class="fn">${ty.top.length ? TW : '<span class="tw"></span>'}<button class="nmb" type="button" data-more aria-expanded="false" title="${esc(y.service)}"><span class="fhd"><span class="badge" style="background:${apiColor}">API</span><span class="mono nn">${esc(y.service)}</span></span><span class="src"><b>${esc(r.app)}</b> 에서 받음</span></button>${y.id === me ? HERE : ''}<span class="cts">${countsAll(ty)}</span></div><div class="tr"><i style="left:${left0}%;width:${Math.min(100 - left0, (y.elapsed / span) * 100)}%;background:${y.error ? C.crit : apiColor}"></i></div>${nums(at, Math.max(0, at - base - st.off))}<div class="ms${hot(y.elapsed)}">${fmtMs(y.elapsed)}</div>${y.error ? `<div class="fnote"><span class="st critical">✕ ${esc(cutTo(y.error, 300))}</span></div>` : ''}<div class="fmore" hidden></div></div>` +
             rows(y, ty, { base: at, span, depth: d + 1, path, key: y.id, reg, hop }));
           flow.querySelectorAll('.flg').forEach((g) => { if (inside(g.dataset.path, [path])) groups.add(own(g)); });
           if (remember('wSqlAll') === '1') sqlAll(true);
           paint();
-          await attach(y, at, left - 1);
+          await attach(y, at, left - 1, my);
         }
       };
-      await attach(x, 0, 8);
+      await attach(x, 0, deep, me === x.id);
       // 다른 서비스 안에서 부른 것까지 다시 센다 (가장 안쪽 서비스부터)
       for (const v of [...seen].sort((a, b) => b.hop - a.hop)) {
         countUp(v.t, (n) => { const s = subs.get(`${n.key}-${n.i}`); return s && s.t; });
@@ -421,11 +427,44 @@
         for (const n of v.t.nodes) if (n.kids.length) flow.querySelector(`[data-id="${n.id}"] .cts`).innerHTML = counts(n);
       }
       tidy();
+      const mine = me !== x.id && seen.find((v) => v.x.id === me);
+      if (mine) reveal(flow.querySelector(`[data-id="${mine.id}"]`)); // 보고 있는 요청이 접힌 곳에 숨지 않게
       strip();
       paint();
-      return { ...overall(), joined: jobs.length };
+      return { ...overall(), joined: seen.filter((v) => v.mine).length - 1 };
     }
-    return { join, find, fns: () => byFn(seen), many: () => seen.length > 1 };
+    return { join, find, fns: () => byFn(seen.filter((v) => v.mine)), many: () => seen.filter((v) => v.mine).length > 1, has: (id) => seen.some((v) => v.x.id === id) };
+  }
+
+  // 이 요청을 부른 요청들. 맨 처음 요청이 앞에 온다
+  function above(id, rows) {
+    const byId = new Map(rows.map((r) => [r.id, r])), up = [], met = new Set([id]);
+    for (let r = byId.get(id); r && r.parent;) {
+      r = byId.get(String(r.parent).slice(0, 12));
+      if (!r || met.has(r.id)) break;
+      met.add(r.id);
+      up.unshift(r);
+    }
+    return up;
+  }
+
+  // 다른 서비스가 부른 요청이면, 그 흐름의 맨 처음 요청부터 나무를 그린다. 못 그리면(부른 쪽의 기록이 없거나 볼 권한이 없으면) null
+  async function fromTop(x, host, rows, alive) {
+    const up = above(x.id, rows), path = new Set([x.id, ...up.map((r) => r.id)]);
+    for (const r of up.slice(0, 3)) {
+      const res = await fetch('/api/tx/' + encodeURIComponent(r.id)).catch(() => null), top = res && res.ok ? await res.json() : null;
+      if (!alive() || !host.isConnected) return null;
+      if (!top || !Array.isArray(top.steps) || !top.steps.length) continue;
+      top.agent = top.agent || r.app;
+      const next = document.createElement('div'); // 다 이어 붙인 뒤에 바꿔 끼운다: 그동안은 먼저 그린 것이 보인다
+      next.hidden = true;
+      host.after(next);
+      const flow = render(top, next, { me: x.id, path }), done = await flow.join(rows);
+      if (alive() && host.isConnected && flow.has(x.id)) { next.id = host.id; next.hidden = false; host.remove(); return { flow, done }; }
+      next.remove();
+      if (!alive()) return null;
+    }
+    return null;
   }
 
   // 결론 문장. 상세 화면의 맨 위에 쓴다
@@ -448,5 +487,5 @@
     return h;
   }
 
-  window.flowView = { render, verdict, overallHtml, tree, byFn, detail, fileOf };
+  window.flowView = { render, fromTop, above, verdict, overallHtml, tree, byFn, detail, fileOf };
 })();
