@@ -1,6 +1,6 @@
 # 가상 서버 구성: 리눅스 서버 1대(vserver-1) + 데이터베이스 1대(db)
-#   docker compose up -d --build   띄우기
-#   docker compose down            내리기 (-v 를 붙이면 DB 데이터도 지움)
+#   docker compose -f docker-compose.vserver.yml up -d --build   띄우기
+#   docker compose -f docker-compose.vserver.yml down            내리기 (-v 를 붙이면 DB 데이터도 지움)
 services:
   db:
     image: postgres:16-alpine

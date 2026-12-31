@@ -10,7 +10,7 @@
 |---|---|
 | `test/` | 자동 테스트 |
 | `demo-app/` | 데모 쇼핑몰 (7701)과 결제. 수집 서버를 켠 뒤 `npm run demo` |
-| `vserver/`, `docker-compose.yml` | Docker 로 띄우는 연습용 가상 서버. `.env.example` 을 `.env` 로 복사해 키를 넣고 `docker compose up -d --build` |
+| `vserver/`, `docker-compose.vserver.yml` | Docker 로 띄우는 연습용 가상 서버. `.env.example` 을 `.env` 로 복사해 키를 넣고 `docker compose -f docker-compose.vserver.yml up -d --build` |
 | `agent/java/demo/`, `agent/java/DemoJava.java` | Java 에이전트를 시험하는 앱 |
 
 ## 돌리기
