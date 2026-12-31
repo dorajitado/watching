@@ -102,7 +102,10 @@ test('Java 에이전트: 실행 중인 메서드를 찾아내고, 연결을 기�
     assert.ok(hot, JSON.stringify(p.stacks.slice(0, 3)));
     assert.equal(hot[0][hot[0].indexOf('BurnDemo.hotLoopForProfile') - 1], 'BurnDemo.handleRequest');
     assert.ok(hot[1] > 1000, '거의 내내 그 메서드에 있었다: ' + hot[1]);
-    assert.ok(!p.stacks.some((s) => s[0].some((f) => /accept/i.test(f))), '연결을 기다리는 스레드는 경로에 넣지 않는다');
+    // 소켓의 accept 만 본다: 켜지는 중에 잡히면 클래스를 읽는 ClassReader.accept 가 섞인다.
+    // 막 들어가는 순간(아직 쉬기 전)이 표본 한둘에 잡힐 수는 있다. 기다리는 시간을 세었다면 수천 ms 가 된다
+    const waiting = p.stacks.filter((s) => s[0].some((f) => /Socket\w*\.\w*accept/i.test(f))).reduce((a, s) => a + s[1], 0);
+    assert.ok(waiting <= 200, `연결을 기다리는 스레드는 경로에 넣지 않는다: ${waiting}ms`);
     assert.ok(p.idleMs > 0, '기다린 시간은 쉬는 시간으로 센다');
     assert.ok(!p.stacks.some((s) => s[0].some((f) => f.startsWith('WatchingAgent'))), '에이전트 자신의 스레드는 세지 않는다');
     assert.equal(await c.ingest(p), 204);
