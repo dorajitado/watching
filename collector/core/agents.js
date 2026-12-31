@@ -28,7 +28,8 @@ module.exports = (S) => {
     for (const t of S.targets.values()) {
       if (!can(t.kind, t.name)) continue;
       if (t.kind === 'server') {
-        const s = S.servers.get(t.name), i = (s && s.info) || {}, m = /^(\w{7}) · (.*)$/.exec(i.agent || '');
+        // 고정 정보(info)는 가장 최근 지표에만 붙어 있다
+        const s = S.servers.get(t.name), i = ((s && s.samples.findLast((x) => x.info)) || {}).info || {}, m = /^(\w{7}) · (.*)$/.exec(i.agent || '');
         put(t, { set: 'server', v: m ? m[1] : '', host: i.host || t.host || '', rt: m ? m[2].replace(' · 자동 업데이트', '') : i.agent || '', auto: /자동 업데이트/.test(i.agent || ''), os: i.os || t.os || '' });
       } else if (t.kind === 'app') {
         if (t.os === 'otel') { out.push({ kind: 'app', name: t.name, last: t.last, live: now - t.last < 60000, state: 'other', set: 'otel', rt: 'OpenTelemetry', host: t.host || '' }); continue; }

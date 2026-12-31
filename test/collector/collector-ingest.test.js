@@ -238,3 +238,16 @@ test('거부한 데이터: 등록 화면이 "왜 안 나타나는지" 알려 줄
   assert.equal(p.attach, 1);
   assert.ok(Array.isArray(p.addrs));
 });
+
+test('에이전트 목록: 서버 에이전트가 30초에 한 번 보내는 버전을 기억해 최신 · 옛 버전을 가른다', async () => {
+  const file = require('node:fs').readFileSync(require('node:path').join(__dirname, '../../agent/server-agent.js'), 'utf8');
+  const v = require('node:crypto').createHash('sha1').update(file.replace(/\r\n/g, '\n')).digest('hex').slice(0, 7);
+  await c.ingest(sample('ver-new', { info: { host: 'ver-new', agent: `${v} · Node.js v22.1.0 · 자동 업데이트` } }));
+  await c.ingest(sample('ver-new', {})); // 버전이 없는 지표가 이어서 와도 잊지 않는다
+  await c.ingest(sample('ver-old', { info: { host: 'ver-old', agent: '0000000 · Node.js v20.0.0' } }));
+  await c.ingest(sample('ver-none', {}));
+  const of = Object.fromEntries((await c.get('/api/agents')).json.agents.filter((a) => a.kind === 'server').map((a) => [a.name, a]));
+  assert.deepEqual([of['ver-new'].state, of['ver-new'].v, of['ver-new'].rt, of['ver-new'].auto], ['latest', v, 'Node.js v22.1.0', true]);
+  assert.deepEqual([of['ver-old'].state, of['ver-old'].v, of['ver-old'].auto], ['old', '0000000', false]);
+  assert.equal(of['ver-none'].state, 'unknown', '버전을 보내지 않은 에이전트');
+});
