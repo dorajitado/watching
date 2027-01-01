@@ -110,6 +110,7 @@ async function start(opt = {}) {
   // 저장 파일을 직접 연다 (서버가 꺼져 있을 때 고치거나, 켜져 있을 때 읽는 용도)
   c.db = (readOnly = true) => new (require('node:sqlite').DatabaseSync)(path.join(dir, 'watching.db'), { readOnly });
 
+  c.pid = () => child.pid;
   c.stop = async ({ keep = false, flush = true } = {}) => {
     if (flush) await sleep(1300); // 1초마다 디스크에 쓰므로 한 번 쓸 시간을 준다
     await kill(child);

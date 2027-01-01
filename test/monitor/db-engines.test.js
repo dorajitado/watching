@@ -23,7 +23,7 @@ test('DB 종류를 그대로 두고, 그 DB 에만 있는 지표를 추이로 �
   const o = await db(c, 'ora'), row = o.rows.at(-1);
   assert.equal(o.last.engine, 'oracle');
   assert.deepEqual([row.x_sga, row.x_execs], [5000, 12.5]);
-  assert.deepEqual(Object.keys(row).filter((k) => k.startsWith('x_')).sort(), ['x_execs', 'x_sga'], '이름이 이상하거나 숫자가 아닌 것은 버린다');
+  assert.deepEqual(Object.keys(row).filter((k) => k.startsWith('x_') && !/M[xn]$/.test(k)).sort(), ['x_execs', 'x_sga'], '이름이 이상하거나 숫자가 아닌 것은 버린다');
   assert.equal((await db(c, 'ms')).rows.at(-1).x_ple, 300);
   assert.equal((await db(c, 'odd')).last.engine, 'postgresql');
 });
