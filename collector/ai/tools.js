@@ -128,9 +128,10 @@ async function run(name, a, ctx) {
   if (['add_guide', 'connections', 'how_to'].includes(name)) {
     const admin = me.role === 'admin', p = await get('/api/project'), project = { port: p.port, external: p.external, platform: p.platform, tls: p.tls };
     const x = name === 'add_guide' ? guide.add(text('what', 500), { list: S.mwmon.catalog(false).list, os: text('os', 20), place: text('place', 20), project, admin })
-      : name === 'how_to' ? guide.howTo(text('question', 500), (k) => (admin || !['audit', 'system', 'ai'].includes(k)) && !(S.scoped(me) && ['report', 'usage', 'audit', 'system', 'api'].includes(k)))
+      : name === 'how_to' ? guide.howTo(text('question', 500), (k) => (admin || !['audit', 'system', 'ai'].includes(k)) && !(S.scoped(me) && ['report', 'usage', 'audit', 'system', 'api'].includes(k)), admin)
       : guide.connections(S, me, (k, n) => S.can(me, k, n), project, at);
-    return give(x.say, x.ref, { 답하는_법: name === 'connections' ? '' : '"결론" · "근거" · "해결 방법" 제목을 쓰지 않습니다. 여는_곳을 먼저 말하고, 할 일을 번호 순서로 짧게 적습니다', ...x.data });
+    // 추가 방법과 사용법은 제품의 글뿐이라 가릴 것이 없다. 가리면 계정을 만드는 SQL 이 틀린 명령이 된다
+    return { ...give(x.say, x.ref, { 답하는_법: name === 'connections' ? '' : '"결론" · "근거" · "해결 방법" 제목을 쓰지 않습니다. 여는_곳을 먼저 말하고, 할 일을 번호 순서로 짧게 적습니다', ...x.data }), ours: name !== 'connections' };
   }
 
   if (name === 'overview') {
