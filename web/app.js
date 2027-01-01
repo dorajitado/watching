@@ -1340,7 +1340,8 @@ async function loadStats() {
   }
   if (showing('app-stats')) { if (window.renderStats) window.renderStats(d, name); return; } // 통계 화면은 stats-view.js 가 그린다
   const es = d.errors.reduce((a, e) => a + e.count, 0), all = d.seen ?? d.total, when = esc(periodText()) + (d.long ? ` 가운데 요청 기록이 남아 있는 ${fmtStamp(d.txFrom)}부터` : '');
-  $('errVerdict').innerHTML = d.errors.length
+  const goneTx = (ERRT.gone = d.txFrom >= d.to); // 고른 기간의 요청 기록이 모두 지워졌다: 실패가 없었던 것이 아니라 알 수 없는 것이다
+  $('errVerdict').innerHTML = goneTx ? `${esc(periodText())} 의 요청 기록은 보관 기간(${keepTx()})이 지나 지워졌습니다. 어떤 에러가 났는지 알 수 없습니다.` : d.errors.length
     ? `${when}${d.long ? '' : ' 동안'} 요청 ${all}건 중 <b>${es}건</b>이 실패했고, 에러 종류는 <b>${d.errors.length}가지</b>입니다. 가장 많은 것은 <b>${esc(d.errors[0].message)}</b> (${d.errors[0].count}건)입니다.`
     : `<span class="st ok">✓</span> ${when}${d.long ? '' : ' 동안'} 실패한 요청이 없습니다 (요청 ${all}건).`;
   const rk = (no, title, bar, sub, big, unit, body, mono = true) =>
@@ -1354,7 +1355,7 @@ async function loadStats() {
         const body = `<div data-espark="${esc(e.key)}"></div><div data-estack="${esc(e.key)}"></div><div class="facts">${fact('발생', e.count + '건') + fact('처음', fmtStamp(e.first)) + fact('마지막', fmtStamp(e.last)) + fact('난 곳', e.at ? esc(e.at) : '스택 없음')}</div><div class="note">가장 최근 메시지${e.variants > 1 ? ' (숫자·이름 같은 값만 다른 것은 같은 에러로 묶었습니다)' : ''}</div><pre class="sqlfull" style="margin:0">${esc(e.message)}</pre><div><button class="btn" type="button" data-errkey="${esc(e.key)}" data-errtitle="${esc(e.title)}">이 에러가 난 요청 보기 →</button></div>`;
         return rk(i + 1, esc(e.title), bar, sub, e.count + '건', `실패의 ${Math.round((e.count / Math.max(1, es)) * 100)}%`, body, false);
       }).join('')
-    : '<div class="empty">선택한 기간에 에러가 없습니다</div>';
+    : `<div class="empty">${goneTx ? '이 기간의 요청 기록이 남아 있지 않습니다' : '선택한 기간에 에러가 없습니다'}</div>`;
   ERRT.title = Object.fromEntries(d.errors.map((e) => [e.key, e.title]));
   loadErrTrend();
 }
@@ -1377,11 +1378,11 @@ async function loadErrTrend() {
     ? `<div class="hist ek">${slots.map((t) => { const c = at.get(t), n = total(t); return `<button type="button" class="${n ? '' : 'z'}" data-eslot="${t}" title="${esc(lab(t))} 부터 ${span} · 실패 ${n}건${c ? [...c].sort((a, b) => b[1] - a[1]).slice(0, 5).map(([k, v]) => `\n${v}건 ${esc(name(k))}`).join('') : ''}" style="height:${n ? Math.max(6, (n / max) * 100) : 2}%">${c ? top.map((k, i) => (c.get(k) ? `<i style="flex:${c.get(k)};background:${col(i)}"></i>` : '')).join('') + (rest.some((k) => c.get(k)) ? `<i style="flex:${rest.reduce((a, k) => a + (c.get(k) || 0), 0)};background:${col(4)}"></i>` : '') : ''}</button>`; }).join('')}</div>` +
       `<div class="legend" style="justify-content:space-between"><span>${lab(first)}</span><span>가장 많이 난 때: ${lab(peak)} (${span} 동안 ${total(peak)}건)</span><span>${RANGE && FIXED ? lab(d.to) : '지금'}</span></div>` +
       `<div class="legend">${top.map((k, i) => `<span><i class="sw" style="background:${col(i)}"></i>${esc(name(k).slice(0, 70))} · ${by.get(k)}건</span>`).join('')}${rest.length ? `<span><i class="sw" style="background:${col(4)}"></i>그 밖의 ${rest.length}가지</span>` : ''}</div>`
-    : '<div class="empty">선택한 기간에 실패한 요청이 없습니다</div>';
+    : `<div class="empty">${ERRT.gone ? '이 기간의 요청 기록이 남아 있지 않습니다' : '선택한 기간에 실패한 요청이 없습니다'}</div>`;
   const mx = Math.max(1, ...d.services.map((s) => s.n));
   $('errSvcs').innerHTML = d.services.length
     ? `<table class="txlist"><thead><tr><th>기능 (주소)</th><th style="width:26%">실패</th><th class="num">실패 비율</th><th class="num">종류</th><th class="fit">마지막</th></tr></thead><tbody>${d.services.map((s) => `<tr class="click" tabindex="0" data-esvc="${esc(s.service)}"><td class="mono">${esc(s.service)}</td><td><div class="trk" style="display:inline-block;width:60%;vertical-align:middle"><div class="stack" style="width:${Math.max(2, (s.n / mx) * 100)}%"><i style="flex:1;background:var(--crit)"></i></div></div> <b>${s.n}</b>건</td><td class="num">${((s.n / s.all) * 100).toFixed(1)}% <span class="note">/ ${s.all.toLocaleString('ko-KR')}건</span></td><td class="num">${s.kinds}가지</td><td class="fit note">${fmtStamp(s.last)}</td></tr>`).join('')}</tbody></table>`
-    : '<div class="empty">선택한 기간에 실패한 기능이 없습니다</div>';
+    : `<div class="empty">${ERRT.gone ? '이 기간의 요청 기록이 남아 있지 않습니다' : '선택한 기간에 실패한 기능이 없습니다'}</div>`;
   for (const el of document.querySelectorAll('[data-espark]')) {
     const m = new Map(d.cells.filter((c) => c[1] === el.dataset.espark).map((c) => [c[0], c[2]])), mm = Math.max(1, ...m.values());
     el.innerHTML = `<div class="note">언제 났나</div><div class="hist" style="height:36px;max-width:560px">${slots.map((t) => `<i class="${m.get(t) ? '' : 'z'}" style="height:${m.get(t) ? Math.max(10, (m.get(t) / mm) * 100) : 4}%" title="${esc(lab(t))} 부터 ${span} · ${m.get(t) || 0}건"></i>`).join('')}</div>`;

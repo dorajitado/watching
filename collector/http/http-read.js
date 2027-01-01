@@ -310,7 +310,7 @@ module.exports = function createReadRoutes(S) {
         if (from < Date.now() - storage.keepTxMs) {
           const long = S.stats.services(name, from, to), n = long.reduce((a, x) => a + x.count, 0);
           if (n > d.total) { d.services = long; d.total = n; d.long = d.byMin = true; }
-          d.txFrom = Math.max(from, Date.now() - storage.keepTxMs); // 에러 목록은 이때부터만 있다
+          const cut = Date.now() - storage.keepTxMs; d.txFrom = Math.max(from, Math.min(cut, storage.txCount(name, from, to).first ?? cut)); // 에러 목록은 이때부터만 있다 (지우는 것은 몇 분 늦을 수 있어, 남아 있는 첫 기록이 더 앞이면 그때부터)
         }
         // 실패는 요청 기록이 남아 있는 동안의 것만 셀 수 있다. 에러 화면의 분모도 같은 동안의 요청이어야 한다
         if (d.byMin || d.txFrom) d.seen = [...storage.serviceCounts(name, from, to).values()].reduce((a, n) => a + n, 0);
