@@ -117,6 +117,13 @@ module.exports = function createIngest(S) {
 
   // 최근 60초 호출 관계
   const topology = (name, app) => S.stats.liveMap(name, app.tx);
+  // 이 앱이 도는 서버 이름. 여러 서버에서 돌면 '' (localhost 가 어디인지 하나로 말할 수 없다)
+  const appHosts = new Map(); // 앱 → Map(서버 → 마지막으로 본 때)
+  function homeOf(name) {
+    const m = appHosts.get(name), cut = m ? Math.max(...m.values()) - 60000 : 0, now = m ? [...m].filter(([, t]) => t > cut) : [];
+    if (now.length) return now.length === 1 ? now[0][0] : '';
+    return (S.targets.get('app:' + name) || {}).host || '';
+  }
 
   // ---------- 게임 ----------
   function ingestGame(name, msg, now) {
@@ -262,6 +269,7 @@ module.exports = function createIngest(S) {
         if (Array.isArray(msg.logs) && msg.logs.length) logs.ingest('app', name, msg.logs);
         // 트레이서가 1초마다 보내는 묶음: 종료된 트랜잭션 + 진행 중 목록
         touch('app', name, { ...(msg.host ? { host: String(msg.host).slice(0, 80) } : {}), ...(msg.otel ? { os: 'otel' } : {}) });
+        if (msg.host) { const m = getOr(appHosts, name, () => new Map()), h = String(msg.host).slice(0, 80); m.delete(h); m.set(h, now); if (m.size > 60) m.delete(m.keys().next().value); }
         if (msg.rel != null) releases.seen(name, msg.rel);
         if (msg.rtInfo && typeof msg.rtInfo === 'object') {
           const i = strict(msg.rtInfo, true), m = getOr(rtInsts, name, () => new Map());
@@ -382,5 +390,5 @@ module.exports = function createIngest(S) {
     }
   }
 
-  Object.assign(S, { USAGE_KIND, autoDiagAt, checkServer, checkApp, addToBucket, topology, ingestGame, statTick, rtInfo, rtInsts, diagQueue, takeDiag, ingest });
+  Object.assign(S, { USAGE_KIND, autoDiagAt, checkServer, checkApp, addToBucket, topology, homeOf, ingestGame, statTick, rtInfo, rtInsts, diagQueue, takeDiag, ingest });
 };

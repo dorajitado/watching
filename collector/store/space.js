@@ -12,7 +12,7 @@ const ORDER = [
   ['tx', ['name'], 't_end', HOUR], ['logs', ['kind', 'name'], 't', 6 * HOUR], ['web_hits', ['kind', 'name'], 't', 6 * HOUR], ['rum', ['app'], 't', 6 * HOUR],
   ['proc_hist', ['name'], 't', 6 * HOUR], ['profiles', ['app'], 't', 6 * HOUR], ['db_slow', ['name'], 't', DAY], ['db_stmt_log', ['name'], 't', DAY], ['db_samples', ['name'], 't', DAY],
   ['server_samples', ['name'], 't', DAY], ['app_stats', ['name'], 't', DAY], ['app_rt', ['name'], 't', DAY], ['mw_samples', ['name'], 't', DAY], ['otel_metric', ['name', 'metric'], 't', DAY], ['net_samples', ['name'], 't', DAY], ['url_checks', ['name'], 't', DAY],
-  ...['sql_stats', 'svc_stats', 'api_stats', 'fn_stats', 'use_stats', 'caller_stats', 'ip_stats', 'dim_stats'].map((t) => [t, ['name'], 'minute', DAY]),
+  ...['sql_stats', 'sql_dbs', 'svc_stats', 'api_stats', 'fn_stats', 'use_stats', 'caller_stats', 'ip_stats', 'dim_stats'].map((t) => [t, ['name'], 'minute', DAY]),
 ];
 
 module.exports = function createSpace({ storage, setAlert, dir }) {
