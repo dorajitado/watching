@@ -216,7 +216,7 @@
           <tr><td>nodejs.org 에 연결할 수 없습니다</td><td>바깥 인터넷이 막힌 서버입니다. Node.js 20 이상을 직접 설치한 뒤 다시 실행하면 그것을 씁니다.</td></tr>
           <tr><td>연결 거부 · 시간 초과</td><td>수집 서버 PC 의 방화벽에서 ${P().port} 포트가 열려 있는지 확인하세요.</td></tr></tbody></table>`) +
         more('지우는 방법', `<p>같은 서버에서 실행하면 에이전트와 자동 시작 등록이 지워집니다.</p>${code('del')}`),
-      app: () => head('애플리케이션 연결', '코드는 고치지 않습니다. Java 11 이상(Spring · Tomcat · JSP) · Node.js 18 이상 · Python 3.8 이상(Flask · Django · FastAPI)') +
+      app: () => head('애플리케이션 연결', '코드는 고치지 않습니다. Java 11~23(Spring · Tomcat · JSP) · Node.js 18 이상 · Python 3.8 이상(Flask · Django · FastAPI)') +
         where(1, '애플리케이션이 어디에서 실행되나요?', true) +
         step(2, '지금 어떻게 실행하고 있나요?', `<div class="quick" style="margin-top:6px">${Object.entries(SAMPLES).map(([k, v]) => `<button class="chip" type="button" data-set="sample" data-v="${k}" aria-pressed="${k === S.sample}">${esc(v[0])}</button>`).join('')}</div>
           <div class="two">${field('평소 실행 명령', 'cmd', S.cmd, `class="inp mono" placeholder="${esc(sampleCmd())}"`, '그대로 붙여 넣으세요')}${field('화면에 나올 이름', 'name', S.name, `placeholder="${esc(appName())}" maxlength="60"`, '비워 두면 회색 글자를 씁니다')}</div>`) +
