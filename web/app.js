@@ -210,6 +210,8 @@ function syncClock(now) {
 }
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const fmtMs = (ms) => (ms >= 3600000 ? `${Math.floor(ms / 3600000)}시간${Math.floor((ms % 3600000) / 60000) ? ` ${Math.floor((ms % 3600000) / 60000)}분` : ''}` : ms >= 120000 ? `${Math.floor(ms / 60000)}분${Math.floor((ms % 60000) / 1000) ? ` ${Math.floor((ms % 60000) / 1000)}초` : ''}` : ms >= 1000 ? `${(ms / 1000).toFixed(2)}s` : ms > 0 && ms < 9.95 ? `${+ms.toFixed(1)}ms` : `${Math.round(ms)}ms`);
+// 1분 · 5분씩 모아 둔 값은 칸을 쪼갤 수 없어, 고른 기간보다 조금 넓게 센다. 그럴 때는 실제로 센 때를 적는다
+const spanNote = (s) => (s && s.wide ? `${s.step / 60000}분 단위로 모은 값이라 ${fmtSpan(s.from, s.to)} 의 것입니다` : '');
 const pad2 = (n) => String(n).padStart(2, '0');
 const fmtTime = (t) => {
   const d = new Date(t);
@@ -1431,12 +1433,12 @@ async function loadMap() {
   // 실시간일 때는 최근 1시간의 것도 받아 둔다: 지금 들어온 요청이 없어도 빈 화면 대신 보여 준다
   const same = still(() => cur.page), d = await fetch(`/api/app/${encodeURIComponent(cur.name)}/map?${RANGE || FIXED ? rangeQuery() : 'from=' + (Date.now() - 3600000)}`).then((r) => (r.ok ? r.json() : null)).catch(() => null);
   if (!same()) return;
-  PASTMAP.edges = d ? d.edges : 'fail'; renderTopology();
+  PASTMAP.edges = d ? d.edges : 'fail'; PASTMAP.span = d && d.span; renderTopology();
 }
 function renderTopology() {
   if (!showing('app-map')) return;
   const past = RANGE || FIXED, now = A().topology || [], hour = !past && !now.length && Array.isArray(PASTMAP.edges) && PASTMAP.edges.length > 0, edges = past || hour ? PASTMAP.edges : now, svg = $('topo');
-  $('topoN').textContent = `서버맵 · ${past ? periodText() : hour ? '최근 60초에는 요청이 없어 최근 1시간 것을 보여 줍니다' : '최근 60초'} · 상자 안은 호출 수와 평균 시간`;
+  $('topoN').textContent = `서버맵 · ${past ? spanNote(PASTMAP.edges && PASTMAP.span) || periodText() : hour ? '최근 60초에는 요청이 없어 최근 1시간 것을 보여 줍니다' : '최근 60초'} · 상자 안은 호출 수와 평균 시간`;
   const say = (t, t2 = '') => { svg.setAttribute('viewBox', '0 0 760 250'); svg.style.height = '250px'; svg.innerHTML = `<text x="380" y="120" text-anchor="middle" class="el">${t}</text><text x="380" y="142" text-anchor="middle" class="el">${t2}</text>`; };
   if (!edges) return say('불러오는 중…');
   if (edges === 'fail') return say('불러오지 못했습니다', '기간을 다시 눌러 보세요');
@@ -2120,7 +2122,7 @@ function cardData(t, h, asList) {
   } else if (t.kind === 'app') {
     const a = D.apps[t.name] || EMPTY.app;
     const m = appSummary(a);
-    nums = [['초당 처리 (5초)', `${m.tps.toFixed(1)}건`], ['평균 응답 (5초)', fmtMs(m.avg)], ['에러율 (1분)', `${m.errRate.toFixed(1)}%`]];
+    nums = [['초당 처리 (5초)', `${m.tps.toFixed(1)}건`], ['평균 응답 (5초)', m.tps ? fmtMs(m.avg) : '–'], ['에러율 (1분)', `${m.errRate.toFixed(1)}%`]];
     line = a.stats.filter((x) => x.t >= since && x.tps).map((x) => x.avg); what = '평균 응답시간';
     sub = t.host ? `실행 서버: ${serverOf(t) ? nameOf(serverOf(t)) : t.host}` : '';
   } else if (t.kind === 'web') {
@@ -2248,7 +2250,7 @@ function renderHome() {
         .map((t) => {
           const m = appSummary(D.apps[t.name] || EMPTY.app);
           const n = ev5.filter((e) => e.target && e.target.kind === 'app' && e.target.name === t.name).length;
-          return row(t, `<td class="fit">${hostCell(t)}</td><td class="num">${m.tps.toFixed(1)}</td><td class="num">${fmtMs(m.avg)}</td><td class="num">${m.errRate.toFixed(1)}%</td><td class="num">${m.apdex == null ? '–' : m.apdex.toFixed(2)}</td><td class="num">${m.active}</td><td class="num">${n}</td>`);
+          return row(t, `<td class="fit">${hostCell(t)}</td><td class="num">${m.tps.toFixed(1)}</td><td class="num">${m.tps ? fmtMs(m.avg) : '–'}</td><td class="num">${m.errRate.toFixed(1)}%</td><td class="num">${m.apdex == null ? '–' : m.apdex.toFixed(2)}</td><td class="num">${m.active}</td><td class="num">${n}</td>`);
         })
         .join('')}</tbody></table>`
     : '<div class="empty">연결된 애플리케이션 없음</div>';

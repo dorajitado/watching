@@ -632,22 +632,12 @@ const api = {
     const b = db.prepare('SELECT count(*) AS n FROM tx INDEXED BY tx_err WHERE name = ? AND t_end BETWEEN ? AND ? AND error IS NOT NULL').get(name, from, to);
     return { n: a.n || 0, f: b.n || 0, first: a.first };
   },
-  // 1분(5분)씩 더해 둔 표를 기간으로 읽을 때, 기간의 양 끝에 걸친 칸을 얼마나 셀지 (SQL 식). 통째로 더하면 기간 밖의 것까지 들어와 많아진다.
-  // 그 칸의 요청 가운데 기간 안에 끝난 것의 비율로 나누고, 요청 기록이 이미 지워졌으면 걸친 시간의 비율로 나눈다.
-  weight(name, from, to, step) {
-    const n = db.prepare('SELECT count(*) AS n FROM tx INDEXED BY tx_i WHERE name = ? AND t_end >= ? AND t_end < ?'), now = Date.now();
-    const a = Math.floor(from / step) * step, b = Math.floor(to / step) * step, parts = [];
-    for (const m of a === b ? [a] : [a, b]) {
-      const end = m + step, lo = Math.max(from, m), hi = Math.min(to + 1, end); // to 는 들어간다
-      if (lo <= m && (hi >= end || hi > now)) continue; // 통째로 들어 있다
-      const all = n.get(name, m, end).n;
-      const w = all ? n.get(name, lo, hi).n / all : Math.max(0, Math.min(1, (hi - lo) / (Math.max(lo + 1, Math.min(end, now)) - m)));
-      parts.push(`WHEN ${m} THEN ${w.toFixed(9)}`);
-    }
-    return parts.length ? `(CASE minute ${parts.join(' ')} ELSE 1.0 END)` : '1';
+  // 1분(5분)씩 더해 둔 표는 칸을 쪼갤 수 없다. 기간의 양 끝이 칸의 중간이면 그 칸까지 통째로 넣고, 실제로 센 때를 함께 돌려준다.
+  // 나누는 시간과 화면에 적는 기간도 이것을 써야 초당 건수가 부풀지 않는다. wide: 고른 기간과 눈에 띄게(2% 넘게) 다르다
+  span(from, to, step) {
+    const a = Math.floor(from / step) * step, b = Math.max(a + 1, Math.min(Math.ceil(to / step) * step, Math.max(to, Date.now())));
+    return { from: a, to: b, step, wide: from - a + (b - to) > Math.max(1000, (to - from) * 0.02) };
   },
-  // 나눠 센 건수를 정수로 맞춘다. 기간 안에 하나도 없던 줄은 뺀다
-  whole: (rows) => rows.filter((r) => r.count > 0).map((r) => { const count = Math.max(1, Math.round(r.count)); return { ...r, avg: r.total / r.count, count, errors: r.errors == null ? r.errors : Math.min(count, Math.round(r.errors)) }; }),
   // 기능별 요청 수. 에러 화면의 분모라서, 실패를 세는 것과 같은 범위(요청 기록이 남아 있는 동안)를 똑같이 센다
   serviceCounts(name, from, to) {
     const first = api.txCount(name, from, to).first, out = new Map();
@@ -683,12 +673,12 @@ const api = {
       s.dev = Math.sqrt(Math.max(0, s.sq / s.count - s.avg * s.avg));
       delete s.sq;
     }
-    const w = api.weight(name, from, to, 60000);
-    const sqls = api.whole(db
-      .prepare(`SELECT sql, max(target) AS target, sum(n * ${w}) AS count, sum(total * ${w}) AS total, max(mx) AS max, sum(err * ${w}) AS errors, sum(rows * ${w}) AS rows
+    const sp = api.span(from, to, 60000);
+    const sqls = db
+      .prepare(`SELECT sql, max(target) AS target, sum(n) AS count, sum(total) AS total, max(mx) AS max, sum(err) AS errors, sum(rows) AS rows
         FROM sql_stats WHERE name = ? AND minute BETWEEN ? AND ? GROUP BY sql ORDER BY total DESC LIMIT 50`)
-      .all(name, Math.floor(from / 60000) * 60000, to))
-      .map((q) => ({ ...q, rows: q.rows == null ? q.rows : Math.round(q.rows) }))
+      .all(name, sp.from, sp.to - 1)
+      .map((q) => ({ ...q, avg: q.total / q.count }))
       .sort((a, b) => (a.sql === OTHER_SQL) - (b.sql === OTHER_SQL)); // 여럿을 모은 줄은 맨 뒤에
     const errors = db
       .prepare(`SELECT COALESCE(err_key, error) AS key, max(error) AS message, COALESCE(max(err_title), max(error)) AS title, max(err_at) AS at, count(DISTINCT error) AS variants,

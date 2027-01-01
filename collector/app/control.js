@@ -97,15 +97,14 @@ module.exports = function createControl(S) {
     const alive = !!app && now - (app.active ? app.active.t : 0) < 30000;
     const peak = db.prepare('SELECT max(active) AS n, min(t) AS since FROM app_stats WHERE name = ?').get(name);
     const step = Math.max(MIN, Math.ceil((to - from) / 60 / MIN) * MIN);
-    const lo = Math.floor(from / step) * step, lo1 = Math.floor(from / MIN) * MIN, w = storage.weight(name, from, to, MIN); // 그래프는 칸을 통째로, 합계는 기간에 든 것만
+    const lo = Math.floor(from / step) * step, sp = storage.span(from, to, step);
     return {
       conf: c, preview: page({ ...c }, ''), defaults: { title: TITLE, msg: MSG }, insts: list, alive,
       support: list.length ? (list.every((x) => x.off) ? 'off' : 'yes') : alive ? 'old' : 'wait', // old: 에이전트를 새 버전으로 바꿔야 한다
       now: app && app.active ? app.active.list.length : 0,
       peak: Math.round(peak.n || 0), peakSince: peak.since || 0, suggest: Math.max(20, Math.ceil(((peak.n || 0) * 2) / 10) * 10),
-      step, blocked: db.prepare('SELECT CAST(minute / ? AS INTEGER) * ? AS t, sum(n) AS n FROM block_stats WHERE name = ? AND minute BETWEEN ? AND ? GROUP BY 1 ORDER BY 1').all(step, step, name, lo, to),
-      byService: db.prepare(`SELECT service, sum(n * ${w}) AS n FROM block_stats WHERE name = ? AND minute BETWEEN ? AND ? GROUP BY service ORDER BY n DESC LIMIT 20`).all(name, lo1, to).filter((r) => r.n > 0).map((r) => ({ ...r, n: Math.max(1, Math.round(r.n)) })),
-      sum: Math.round(db.prepare(`SELECT sum(n * ${w}) AS n FROM block_stats WHERE name = ? AND minute BETWEEN ? AND ?`).get(name, lo1, to).n || 0),
+      step, span: sp, blocked: db.prepare('SELECT CAST(minute / ? AS INTEGER) * ? AS t, sum(n) AS n FROM block_stats WHERE name = ? AND minute BETWEEN ? AND ? GROUP BY 1 ORDER BY 1').all(step, step, name, sp.from, sp.to - 1),
+      byService: db.prepare('SELECT service, sum(n) AS n FROM block_stats WHERE name = ? AND minute BETWEEN ? AND ? GROUP BY service ORDER BY n DESC LIMIT 20').all(name, sp.from, sp.to - 1),
     };
   }
   S.control = { get, set, drop, exchange, view, preview: (b) => page(clean(b), '') };

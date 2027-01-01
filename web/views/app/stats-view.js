@@ -104,7 +104,7 @@
   const usersBox = (r) => `<div class="stuse" data-use="${esc(r.k)}">${usersHtml(USERS.get(useKey(r.k)))}</div>`;
   const useKey = (k) => [st.app, st.tab, k, st.d.from, st.d.to].join('|');
   const usersHtml = (l) => !l ? '<div class="note">어느 기능이 부르는지 불러오는 중…</div>' : l === 'x' ? '<div class="note">어느 기능이 부르는지 불러오지 못했습니다</div>' : !l.length ? '<div class="note">어느 기능이 부르는지는 새 버전으로 바꾼 뒤에 들어온 요청부터 모입니다.</div>'
-    : `<div class="note">어느 기능이 부르나 (시간을 많이 쓴 순)</div><div style="overflow-x:auto"><table><thead><tr><th>기능</th><th class="fit r">횟수</th><th class="fit r">평균</th><th class="fit r">합친 시간</th><th class="fit r">실패</th></tr></thead><tbody>${l.map((s) => `<tr><td class="mono">${s.service === '(그 밖)' ? esc(s.service) : `<button class="lnk" type="button" data-st="find" data-svc="${esc(s.service)}" title="이 기능의 요청 찾아보기">${esc(s.service)}</button>`}</td><td class="fit r">${cnt(s.count)}</td><td class="fit r">${fmtMs(s.avg)}</td><td class="fit r">${fmtMs(s.total)}</td><td class="fit r">${s.errors ? `<span class="st critical">${cnt(s.errors)}</span>` : '0'}</td></tr>`).join('')}</tbody></table></div>`;
+    : `<div class="note">어느 기능이 부르나 (시간을 많이 쓴 순)${((s) => (s ? ` · ${s}` : ''))(spanNote(st.d.span && st.d.span.m5))}</div><div style="overflow-x:auto"><table><thead><tr><th>기능</th><th class="fit r">횟수</th><th class="fit r">평균</th><th class="fit r">합친 시간</th><th class="fit r">실패</th></tr></thead><tbody>${l.map((s) => `<tr><td class="mono">${s.service === '(그 밖)' ? esc(s.service) : `<button class="lnk" type="button" data-st="find" data-svc="${esc(s.service)}" title="이 기능의 요청 찾아보기">${esc(s.service)}</button>`}</td><td class="fit r">${cnt(s.count)}</td><td class="fit r">${fmtMs(s.avg)}</td><td class="fit r">${fmtMs(s.total)}</td><td class="fit r">${s.errors ? `<span class="st critical">${cnt(s.errors)}</span>` : '0'}</td></tr>`).join('')}</tbody></table></div>`;
   async function loadUsers(k) {
     const id = useKey(k), app = st.app;
     if (USERS.has(id)) return;
@@ -143,7 +143,7 @@
       prog: ['무엇으로 부르나', '브라우저 · 앱 · 도구 · 다른 서비스'], dom: ['어느 주소로 들어오나', '요청에 적힌 도메인'], ref: ['어느 화면이 부르나', '요청을 보낸 웹페이지'], inst: ['어느 서버가 처리했나', '같은 애플리케이션을 여러 대로 나눠 돌릴 때 견줍니다'],
     }[st.tab];
     const moreAt = 10;
-    const notes = [];
+    const notes = [], sp = spanNote(d.span && (['fn', 'ip', 'prog', 'dom', 'ref'].includes(st.tab) ? d.span.m5 : st.tab !== 'svc' || d.byMin ? d.span.m : null));
     if (d.long && st.tab === 'svc') notes.push('6시간보다 긴 기간은 1분마다 더해 둔 값으로 보여 줍니다.');
     if (st.tab === 'ip' && !old) {
       notes.push(d.ipMode === 'mask' ? '인터넷에서 온 IP는 개인을 알아볼 수 있는 정보라 끝자리를 가리고 저장합니다(*).' : d.ipMode === 'full' ? '접속 IP를 가리지 않고 저장하고 있습니다.' : '접속 IP를 모으지 않고 있습니다.');
@@ -151,7 +151,7 @@
     }
     el.innerHTML = `<div class="verdict">${old ? '' : verdict(d)}</div>
       <div class="stbar"><span class="seg" role="group" aria-label="통계 종류">${TABS.map(([id, n]) => `<button type="button" data-st="tab" data-id="${id}" aria-pressed="${id === st.tab}">${n}</button>`).join('')}</span>
-        <span class="note">${fmtStamp(d.from)} ~ ${fmtTime(d.to)} · 요청 ${cnt(d.total)}건</span><span style="flex:1"></span>
+        <span class="note">${fmtStamp(d.from)} ~ ${fmtTime(d.to)} · 요청 ${cnt(d.total)}건</span>${sp ? `<span class="note" id="stSpan">! 이 표는 ${sp}</span>` : ''}<span style="flex:1"></span>
         <input class="inp" type="search" id="stFind" placeholder="${dim.what} 찾기" aria-label="${dim.what} 찾기" value="${esc(st.q)}" style="width:150px"><select class="inp slim" id="stSort" aria-label="정렬">${Object.entries(SORT).map(([k, [n]]) => `<option value="${k}"${st.sort === k ? ' selected' : ''}>${n}</option>`).join('')}</select>
         <button class="chip" type="button" data-st="csv" ${list.length ? '' : 'disabled'} title="지금 보이는 순위를 표 파일로 받습니다">CSV 로 받기</button><button class="chip" type="button" data-st="reload">새로 고침</button></div>
       ${old ? '<div class="empty">수집 서버를 새 버전으로 다시 켜면 이 통계가 모이기 시작합니다.</div>' : !list.length ? `<div class="empty">${st.q ? `"${esc(st.q)}" 이 든 ${dim.what}이(가) 없습니다` : dim.empty}${st.tab === 'ip' && d.ipMode !== 'off' ? '. 에이전트를 새 버전으로 바꾸면 모입니다.' : ''}</div>` : `
