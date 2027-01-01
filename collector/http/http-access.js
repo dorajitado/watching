@@ -27,7 +27,7 @@ module.exports = function createAccess(S) {
     if (!scoped(me)) return true;
     const q = url.searchParams, p = url.pathname;
     // 이름에 / 가 든 대상이 있다. 조회 쪽이 이름으로 읽는 것과 똑같이 읽어야 다른 대상의 권한으로 통과하지 않는다
-    const pm = /^\/api\/(app|web|server)\/([^/]+)/.exec(p) || /^\/api\/(db)\/([^/]+)\/(?:snap|stmt)$/.exec(p) || /^\/api\/(db|net|mw|job)\/(.+)$/.exec(p);
+    const pm = /^\/api\/(app|web|server)\/([^/]+)/.exec(p) || /^\/api\/(db)\/([^/]+)\/(?:snap|stmt|conf)$/.exec(p) || /^\/api\/(db|net|mw|job)\/(.+)$/.exec(p);
     let tg = null;
     if (pm) tg = { kind: pm[1], name: dec(pm[2]) };
     else if (p === '/api/history') tg = { kind: ['server', 'url', 'web'].includes(q.get('kind')) ? q.get('kind') : 'app', name: q.get('name') || '' }; // 아래 처리와 같은 방식으로 종류를 정한다

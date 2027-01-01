@@ -107,5 +107,5 @@ module.exports = function createControl(S) {
       byService: db.prepare('SELECT service, sum(n) AS n FROM block_stats WHERE name = ? AND minute BETWEEN ? AND ? GROUP BY service ORDER BY n DESC LIMIT 20').all(name, sp.from, sp.to - 1),
     };
   }
-  S.control = { get, set, drop, exchange, view, preview: (b) => page(clean(b), '') };
+  S.control = { saved: (name) => { const c = own(name); return c ? { on: c.on, max: c.max, rules: c.rules } : null; }, get, set, drop, exchange, view, preview: (b) => page(clean(b), '') };
 };
