@@ -10,7 +10,7 @@ const esc = (s) => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replac
 const PROJECT = { port: 7700, key: 'KEY', external: false, addrs: [{ address: '10.1.2.3' }], attach: 1, platform: 'win32' };
 
 // 화면 없이 그린다: 넣은 HTML 의 data-code 칸을 찾아 채워진 명령을 읽는다
-function open(kind, project = PROJECT) {
+function open(kind, project = PROJECT, ...more) {
   const els = {}, on = {};
   const el = (id) => (els[id] = els[id] || {
     id, hidden: true, html: '', pres: [], dataset: {}, value: '',
@@ -25,8 +25,9 @@ function open(kind, project = PROJECT) {
     location: { hostname: '127.0.0.1', origin: 'http://127.0.0.1:7700' }, navigator: { userAgent: 'Windows' }, document: { querySelector: () => ({}) }, setInterval() {}, crypto: globalThis.crypto,
     fetch: () => new Promise(() => {}),
   };
-  vm.runInNewContext(read('views/admin/add-view.js'), ctx);
-  ctx.window.openAdd(kind);
+  vm.createContext(ctx);
+  for (const f of ['add-guide.js', 'add-view.js']) vm.runInContext(read('views/admin/' + f), ctx);
+  ctx.window.openAdd(kind, ...more);
   return {
     html: () => els.addGuide.html, warn: () => (els.addWarn ? els.addWarn.html : ''),
     pick(set, v) { const b = { dataset: { set, v } }; on['addGuide:click'][0]({ target: { closest: () => b } }); },
@@ -78,4 +79,11 @@ test('도커를 고른 서버 · 장비, 자체 서명 인증서, 리눅스에�
   assert.ok(!n.code('install').includes('npm install'));
   const l = open('server', { ...PROJECT, platform: 'linux' }); l.pick('place', 'docker');
   assert.match(l.warn(), /0\.0\.0\.0/);
+});
+
+test('AI 조사에서 열면 답이 안내한 곳과 운영체제가 골라져 있다', () => {
+  const guide = require('../../collector/ai/guide'), on = (v, set, x) => assert.match(v.html(), new RegExp(`data-set="${set}" data-v="${x}"[^>]*aria-pressed="true"`), `${set}=${x}`);
+  for (const [q, place, os] of [['MySQL 추가 방법', 'other', 'unix'], ['윈도우에 깔린 MySQL 추가', 'other', 'win'], ['같은 PC 의 윈도우 MySQL 추가', 'here', 'win'], ['도커로 띄운 MySQL 추가', 'docker', '']]) {
+    const a = guide.add(q, { list: [], project: { port: 7700, platform: 'win32' }, admin: true }).ref.add, v = open('db', undefined, '', 'mysql', a); on(v, 'place', place); if (os) on(v, 'os', os);
+  }
 });
