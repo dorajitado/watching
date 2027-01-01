@@ -1,6 +1,7 @@
 // 수집: 에이전트가 보낸 묶음 하나를 받아 대상별로 보관 · 저장하고, 기준을 넘었는지 본다.
 const crypto = require('node:crypto');
 const { hideEnv, badName, strict, num, cleanTx, cleanActive, slimSample, shapeServer, shapeProcs } = require('../core/clean');
+const { hide, hideDeep } = require('../core/secrets');
 const diskPct = require('../core/disk');
 
 module.exports = function createIngest(S) {
@@ -164,10 +165,10 @@ module.exports = function createIngest(S) {
     points.reverse();
     g.frames.push(...points);
 
-    const spikes = (msg.spikes || []).slice(0, 50);
-    const logs = (msg.logs || []).slice(0, 20);
-    const spans = (msg.spans || []).slice(0, 20);
-    const notes = (msg.events || []).slice(0, 50);
+    const spikes = hideDeep((msg.spikes || []).slice(0, 50));
+    const logs = hideDeep((msg.logs || []).slice(0, 20));
+    const spans = hideDeep((msg.spans || []).slice(0, 20));
+    const notes = hideDeep((msg.events || []).slice(0, 50));
     g.spikes.push(...spikes);
     g.logs.push(...logs);
     g.spans.push(...spans);
@@ -276,7 +277,7 @@ module.exports = function createIngest(S) {
         if (msg.host) { const m = getOr(appHosts, name, () => new Map()), h = String(msg.host).slice(0, 80); m.delete(h); m.set(h, now); if (m.size > 60) m.delete(m.keys().next().value); }
         if (msg.rel != null) releases.seen(name, msg.rel);
         if (msg.rtInfo && typeof msg.rtInfo === 'object') {
-          const i = strict(msg.rtInfo, true), m = getOr(rtInsts, name, () => new Map());
+          const i = hideDeep(strict(msg.rtInfo, true)), m = getOr(rtInsts, name, () => new Map());
           if (msg.agentV) i.agentV = String(msg.agentV).replace(/[<>"'&]/g, '').slice(0, 20);
           i.host = String(msg.host || '').replace(/[<>"'&]/g, '').slice(0, 80); i.seen = now;
           rtInfo.set(name, i); m.delete(instOf(msg)); m.set(instOf(msg), i);
@@ -353,13 +354,13 @@ module.exports = function createIngest(S) {
         break;
       }
       case 'db':
-        dbmon.ingest(name, msg);
+        dbmon.ingest(name, hideDeep(msg));
         break;
       case 'snmp':
         netmon.ingest(name, msg);
         break;
       case 'db-result':
-        dbmon.result(name, msg);
+        dbmon.result(name, hideDeep(msg));
         break;
       case 'log': {
         // 서버 에이전트가 읽어 보낸 로그 파일의 새 줄
@@ -384,7 +385,7 @@ module.exports = function createIngest(S) {
           break;
         }
         const d = storage.diagOne(String(msg.id || ''));
-        if (d && d.app === name && d.status === 'wait') storage.diagPut({ ...d, status: msg.ok ? 'done' : 'fail', data: msg.ok ? hideEnv(d.kind, msg.result) : { error: String(msg.error || '실패').slice(0, 500) } });
+        if (d && d.app === name && d.status === 'wait') storage.diagPut({ ...d, status: msg.ok ? 'done' : 'fail', data: msg.ok ? hideDeep(hideEnv(d.kind, msg.result), false) : { error: hide(String(msg.error || '실패').slice(0, 500)) } });
         break;
       }
       case 'game':

@@ -10,6 +10,7 @@
 //   - 요약(시각·서비스·응답시간·에러)은 전부 남긴다 → 검색과 통계가 정확하다
 //   - 구간 상세(SQL·외부 호출)는 에러, 느린 요청(300ms 이상), 그 밖에는 10건 중 1건만 남긴다
 //   - SQL별 통계는 분 단위로 따로 합산해 두므로 표본과 무관하게 정확하다
+const { hide, hideDeep } = require('../core/secrets');
 const fs = require('node:fs');
 const { errKey } = require('../app/errkey');
 const diskPct = require('../core/disk');
@@ -106,6 +107,7 @@ const fromJson = {
 const fullAt = new Map(); // 서버 → 전체를 적은 때
 // 상세(구간)를 남기지 않은 요청: 열에 있는 것만으로 되살린다
 const { withLeaves } = require('../app/trace.js');
+const oldTx = (x) => hideDeep(x, false); // 가리기 전에 저장한 요청
 const slimTx = (r) => ({ id: r.id, agent: r.name, service: r.service, start: r.t_end - r.elapsed, end: r.t_end, elapsed: r.elapsed, error: r.error, trace: r.trace || undefined, parent: r.parent || undefined, http: r.url ? { m: /^[A-Z]+ /.test(r.service || '') ? r.service.split(' ')[0] : 'GET', url: r.url, st: r.st || undefined } : undefined, sqlTime: r.sql_time, sqlCount: 0, apiTime: r.api_time, steps: [], sampledOut: true, inst: r.inst || undefined });
 function sampleJson(m) {
   const at = fullAt.get(m.agent) || 0;
@@ -453,17 +455,17 @@ const api = {
   loadRecent(since) {
     const rowTx = (r) =>
       r.json
-        ? JSON.parse(r.json)
+        ? oldTx(JSON.parse(r.json))
         : slimTx(r);
     const lastItems = (kind) =>
-      db.prepare('SELECT name, json FROM (SELECT name, t, json FROM game_items WHERE kind = ? ORDER BY t DESC LIMIT 300) ORDER BY t').all(kind).map((r) => ({ name: r.name, item: JSON.parse(r.json) }));
+      db.prepare('SELECT name, json FROM (SELECT name, t, json FROM game_items WHERE kind = ? ORDER BY t DESC LIMIT 300) ORDER BY t').all(kind).map((r) => ({ name: r.name, item: hideDeep(JSON.parse(r.json)) }));
     return {
       // 대상 목록은 데이터가 끊긴 것도 되살린다 (30일 안에 본 것). 꺼진 서버가 재시작 뒤 목록에서 조용히 사라지면 안 된다. 없애려면 화면에서 "이 대상 지우기"를 쓴다.
       targets: db.prepare('SELECT * FROM targets WHERE last >= ?').all(Math.min(since, Date.now() - 30 * 86400000)),
       events: db
         .prepare('SELECT * FROM (SELECT * FROM events ORDER BY id DESC LIMIT 300) ORDER BY id')
         .all()
-        .map((r) => ({ id: r.id, t: r.t, level: r.level, title: r.title, detail: r.detail, target: r.tkind ? { kind: r.tkind, name: r.tname } : undefined })),
+        .map((r) => ({ id: r.id, t: r.t, level: r.level, title: hide(r.title), detail: r.detail && hide(r.detail), target: r.tkind ? { kind: r.tkind, name: r.tname } : undefined })),
       samples: ((last) => db.prepare('SELECT name, t, cpu, mem, rx, tx, json FROM server_samples WHERE t >= ? ORDER BY t').all(since).map((r) => sampleRow(r, last)).filter(Boolean))(new Map()),
       stats: db.prepare('SELECT * FROM app_stats WHERE t >= ? ORDER BY t').all(since),
       tx: db.prepare('SELECT * FROM tx WHERE t_end >= ? ORDER BY t_end').all(since).map((r) => ({ name: r.name, x: rowTx(r) })),
@@ -531,7 +533,7 @@ const api = {
     const r = db.prepare('SELECT * FROM tx WHERE id = ?').get(id);
     if (!r) return null;
     return r.json
-      ? { ...JSON.parse(r.json), agent: r.name }
+      ? { ...oldTx(JSON.parse(r.json)), agent: r.name }
       : slimTx(r);
   },
 

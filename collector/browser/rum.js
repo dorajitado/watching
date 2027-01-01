@@ -3,6 +3,8 @@
 //
 // 브라우저에서 오는 데이터는 누구나 보낼 수 있는 공개 경로로 들어온다. 그래서
 //   - 브라우저 키(공개 키)가 맞아야 받고  - 크기·개수·이름 길이를 제한하고  - 받은 글자는 모두 잘라서 보관한다.
+const { hideDeep } = require('../core/secrets');
+
 const RETENTION_MS = 10 * 60 * 1000;
 const MAX_BODY = 300 * 1024;
 const MAX_PER_MIN = 3000; // 주소(IP) 하나가 1분에 보낼 수 있는 이벤트 수
@@ -91,7 +93,7 @@ module.exports = function createRum({ storage, key, touch, broadcast, setAlert, 
 
   function ingest(app, body, place) {
     const now = Date.now();
-    const list = Array.isArray(body.events) ? body.events.slice(0, 200) : [];
+    const list = Array.isArray(body.events) ? hideDeep(body.events.slice(0, 200)) : [];
     if (!list.length) return 0;
     const w = get(app);
     const { ver, ...env } = parseUa(body.ua);

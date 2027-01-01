@@ -1,4 +1,5 @@
 // 밖에서 온 값을 믿을 수 있는 모양으로 다듬는 함수들. 상태가 없어서 따로 떼어 시험할 수 있다.
+const { hide, hideSame, hideParams, hideRows } = require('./secrets');
 
 // 같은 PC 에서 직접 온 요청만 "이 PC" 로 본다. 같은 PC 의 프록시(nginx 등)를 거친 요청은 밖에서 온 것일 수 있으므로 키 · 로그인 검사를 건너뛰지 않는다.
 const viaProxy = (req) => !!(req.headers['x-forwarded-for'] || req.headers.forwarded || req.headers['x-real-ip'] || req.headers.via);
@@ -52,8 +53,8 @@ function argsSafe(list) {
 // 환경 변수 · 설정값의 비밀은 에이전트가 가려서 보내지만, 옛 에이전트나 빠뜨린 것이 있어도 남지 않게 저장할 때와 보여 줄 때 한 번 더 가린다
 const hideEnv = (kind, r) => {
   if (kind !== 'env' || !r || typeof r !== 'object') return r;
-  const hide = (l) => (Array.isArray(l) ? l : []).slice(0, 1500).filter(Array.isArray).map(([k, v]) => [String(k).slice(0, 200), envSafe(String(k), String(v == null ? '' : v).slice(0, 2000))]);
-  return { env: hide(r.env), props: hide(r.props), args: argsSafe((Array.isArray(r.args) ? r.args : []).slice(0, 200).map((a) => String(a).slice(0, 1000))), libs: (Array.isArray(r.libs) ? r.libs : []).slice(0, 3000).filter(Array.isArray).map((l) => [String(l[0]).slice(0, 200), String(l[1] == null ? '' : l[1]).slice(0, 60), Number(l[2]) || 0]) };
+  const pairs = (l) => (Array.isArray(l) ? l : []).slice(0, 1500).filter(Array.isArray).map(([k, v]) => [String(k).slice(0, 200), hide(envSafe(String(k), String(v == null ? '' : v).slice(0, 2000)))]);
+  return { env: pairs(r.env), props: pairs(r.props), args: argsSafe((Array.isArray(r.args) ? r.args : []).slice(0, 200).map((a) => String(a).slice(0, 1000))).map(hide), libs: (Array.isArray(r.libs) ? r.libs : []).slice(0, 3000).filter(Array.isArray).map((l) => [String(l[0]).slice(0, 200), String(l[1] == null ? '' : l[1]).slice(0, 60), Number(l[2]) || 0]) };
 };
 const oneLine = (v, max) => String(v == null ? '' : v).replace(/[\r\n]/g, '').trim().slice(0, max);
 
@@ -104,7 +105,7 @@ function cleanStack(v) {
 }
 // 처리 중인 요청 한 건
 function cleanActive(a) {
-  const o = { id: String(a.id == null ? '' : a.id).slice(0, 64), service: String(a.service == null ? '' : a.service).slice(0, 300), elapsed: Math.max(0, num(a.elapsed)), step: String(a.step == null ? '' : a.step).slice(0, 2100) };
+  const o = { id: String(a.id == null ? '' : a.id).slice(0, 64), service: String(a.service == null ? '' : a.service).slice(0, 300), elapsed: Math.max(0, num(a.elapsed)), step: hideSame(String(a.step == null ? '' : a.step).slice(0, 2100)) };
   for (const k of ['start', 'sqlCount', 'apiCount']) if (a[k] != null) o[k] = Math.max(0, num(a[k]));
   for (const [k, max] of [['on', 200], ['ip', 64], ['fwd', 500], ['trace', 32], ['th', 120]]) if (typeof a[k] === 'string' && a[k]) o[k] = a[k].slice(0, max);
   const stk = cleanStack(a.stk);
@@ -118,21 +119,25 @@ function cleanTx(x) {
   const end = num(x.end, Date.now());
   const elapsed = Math.min(86400000, Math.max(0, num(x.elapsed))); // 하루를 넘는 값은 잘못된 값으로 본다
   const steps = (Array.isArray(x.steps) ? x.steps : []).filter((st) => st && typeof st === 'object' && !Array.isArray(st)).slice(0, 500).map((st) => ({
-    ...st, t: String(st.t || 'method').slice(0, 20), name: String(st.name == null ? '' : st.name).slice(0, 20000), target: st.target == null ? undefined : String(st.target).slice(0, 200),
-    off: Math.max(0, num(st.off)), el: Math.max(0, num(st.el)), err: st.err == null || st.err === false ? null : String(st.err).slice(0, 2000),
+    ...st, t: String(st.t || 'method').slice(0, 20), name: hideSame(String(st.name == null ? '' : st.name).slice(0, 20000)), target: st.target == null ? undefined : hideSame(String(st.target).slice(0, 200)),
+    off: Math.max(0, num(st.off)), el: Math.max(0, num(st.el)), err: st.err == null || st.err === false ? null : hide(String(st.err).slice(0, 2000)),
   }));
   steps.forEach((st, i) => {
     numKeys(st);
+    const sql = typeof st.raw === 'string' ? st.raw : st.name;
+    for (const k of ['raw', 'stack']) if (typeof st[k] === 'string') st[k] = hide(st[k]);
+    if (st.preview) st.preview = hideRows(st.preview);
     if (st.p !== undefined && !(Number.isInteger(st.p) && st.p >= 0 && st.p < i)) delete st.p; // 이 구간을 부른 함수의 번호: 반드시 앞에 있다 (서로를 가리켜 화면이 끝없이 돌지 않게)
     if (st.kind !== undefined && !['redis', 'mongodb', 'rabbitmq', 'kafka'].includes(st.kind)) delete st.kind;
     if (st.src !== undefined) st.src = String(st.src).slice(0, 300);
     if (st.params !== undefined) st.params = Array.isArray(st.params) ? st.params.slice(0, 50).map((v) => (v == null || typeof v === 'number' || typeof v === 'boolean' ? v : String(typeof v === 'object' ? JSON.stringify(v) : v).slice(0, 400))) : undefined;
+    if (st.params) st.params = hideParams(sql, st.params).map((v) => (typeof v === 'string' ? hide(v) : v));
   });
   const stk = (Array.isArray(x.stk) ? x.stk : []).slice(0, 20).map(cleanStack).filter(Boolean);
   for (const k of ['ip', 'fwd', 'from', 'parent']) if (x[k] != null) x[k] = typeof x[k] === 'string' ? x[k].slice(0, k === 'fwd' ? 500 : 64) : undefined;
   const http = cleanHttp(x.http);
-  return { ...numKeys({ ...x }), http, stk: stk.length ? stk : undefined, th: typeof x.th === 'string' ? x.th.slice(0, 120) : undefined, inst: undefined, id, service: String(x.service == null ? '(이름 없음)' : x.service).slice(0, 300), start: num(x.start, end - elapsed), end, elapsed,
-    error: x.error == null || x.error === false ? null : String(x.error).slice(0, 2000), sqlTime: Math.max(0, num(x.sqlTime)), sqlCount: Math.max(0, num(x.sqlCount)), apiTime: Math.max(0, num(x.apiTime)), steps };
+  return { ...numKeys({ ...x }), http, stk: stk.length ? stk : undefined, th: typeof x.th === 'string' ? x.th.slice(0, 120) : undefined, inst: undefined, id, service: hideSame(String(x.service == null ? '(이름 없음)' : x.service).slice(0, 300)), start: num(x.start, end - elapsed), end, elapsed,
+    error: x.error == null || x.error === false ? null : hide(String(x.error).slice(0, 2000)), sqlTime: Math.max(0, num(x.sqlTime)), sqlCount: Math.max(0, num(x.sqlCount)), apiTime: Math.max(0, num(x.apiTime)), steps };
 }
 
 // 서버 지표 한 건을 화면이 기대하는 모양으로 채운다 (빠진 값이 있어도 화면이 멈추지 않게)
@@ -157,9 +162,9 @@ function shapeServer(msg) {
 // 프로세스 목록 한 건
 function shapeProcs(msg) {
   const o = (x) => x && typeof x === 'object' && !Array.isArray(x);
-  msg.list = (Array.isArray(msg.list) ? msg.list : []).filter(o).slice(0, 200).map((p) => { const q = { ...p, name: String(p.name == null ? '' : p.name).slice(0, 200), count: Math.max(0, num(p.count, 1)), cpu: Math.max(0, num(p.cpu)), mem: Math.max(0, num(p.mem)) }; for (const k of Object.keys(q)) if (q[k] === null) q[k] = 0; return q; });
+  msg.list = (Array.isArray(msg.list) ? msg.list : []).filter(o).slice(0, 200).map((p) => { const q = { ...p, ...(typeof p.cmd === 'string' ? { cmd: hideSame(p.cmd) } : {}), name: String(p.name == null ? '' : p.name).slice(0, 200), count: Math.max(0, num(p.count, 1)), cpu: Math.max(0, num(p.cpu)), mem: Math.max(0, num(p.mem)) }; for (const k of Object.keys(q)) if (q[k] === null) q[k] = 0; return q; });
   if (msg.names != null && !o(msg.names)) msg.names = undefined;
-  if (msg.cmds != null) msg.cmds = Array.isArray(msg.cmds) ? msg.cmds.filter((c) => typeof c === 'string').slice(0, 500) : undefined;
+  if (msg.cmds != null) msg.cmds = Array.isArray(msg.cmds) ? msg.cmds.filter((c) => typeof c === 'string').slice(0, 500).map(hideSame) : undefined;
   if (msg.ports != null && !Array.isArray(msg.ports)) msg.ports = undefined;
   // 맺어져 있는 연결: { dir: 'in' | 'out', ip, port, n }
   msg.conns = Array.isArray(msg.conns)

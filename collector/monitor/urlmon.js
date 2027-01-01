@@ -1,6 +1,7 @@
 // URL 모니터링: 수집 서버가 등록된 주소를 주기적으로 열어 본다.
 
 const { probe } = require('./url-probe');
+const { hide } = require('../core/secrets');
 
 module.exports = function createUrlmon(S) {
   const { storage, targets, urlChecks, getOr, touch, broadcast, alertState, firing, setAlert, ops } = S;
@@ -45,6 +46,7 @@ module.exports = function createUrlmon(S) {
     const tcp = /^tcp:/i.test(u.url);
     let c;
     try { c = await probe(u); } catch (e) { c = { t: Date.now(), ms: 0, status: 0, ok: false, error: e.message }; }
+    if (c.error) c.error = hide(c.error); // 주소에 적힌 비밀번호가 에러 문구에 나올 수 있다
     if (!S.urls.some((x) => x.name === u.name)) return; // 확인하는 사이에 삭제됨
     if (u.off) return; // 확인하는 사이에 멈춤
     touch('url', u.name, { url: u.url });

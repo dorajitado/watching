@@ -3,6 +3,7 @@ const { dec } = require('../core/clean');
 const { callerOf } = require('../app/caller');
 const { openStream } = require('./send');
 const live = require('../core/live');
+const { hideDeep } = require('../core/secrets');
 
 module.exports = function createReadRoutes(S) {
   const { PORT, project, HOST, lanIps, tlsFiles, SCHEME, tlsInfo, RETENTION_MS, storage, auth, targets, servers, apps, games, txById, urlChecks, events, clients, scoped, can, txPoint, publicRules, anomaly, otelMore, report, ops, logs, releases, dbmon, netmon, sourcemaps, funnelsOf, geo, TRUST_PROXY, rum, customState, topology, rtInfo, sendJson, PASS } = S;
@@ -41,8 +42,12 @@ module.exports = function createReadRoutes(S) {
   const int = (v, dflt, lo, hi) => { const n = Math.round(Number(v)); return v != null && v !== '' && Number.isFinite(n) ? Math.max(lo, Math.min(hi, n)) : dflt; };
   const when = (v) => { const n = Number(v); return Number.isFinite(n) && n > 0 && n < 1e14 ? n : 0; };
 
+  // 가리기 전에 저장한 기록(에러 · SQL · 알림 · 작업의 출력)이 있을 수 있어, 기록을 보여 주는 조회는 내보낼 때 한 번 더 가린다. 설정을 읽는 조회는 저장할 때 값이 바뀌지 않게 뺀다
+  const RECORDS = /^\/api\/(?:events|incidents|firing|history|url-checks|report|checkup|send-log|(?:trace|rum|diag|db-cmd|job)\/|db\/|app\/[^/]+\/(?:stats|trend|tx|services|errors|map|range|releases|runtime|profile|live)$|web\/[^/]+\/(?:summary|list|sessions|session|releases)$)/;
+
   // 처리했으면 그 결과를, 맡는 주소가 아니면 PASS 를 돌려준다 (그러면 화면 파일을 찾는다)
   function readRoutes(req, res, url, me) {
+    const sendJson = RECORDS.test(url.pathname) ? (r, code, body) => S.sendJson(r, code, hideDeep(body, false)) : S.sendJson;
     if (url.pathname === '/api/projects' && req.method === 'GET') return sendJson(res, 200, { projects: [{ id: 'default', name: project.name && project.name !== 'default' ? project.name : '기본 프로젝트' }, ...S.extraProjects.map((p) => ({ id: p.id, name: p.name, prefix: p.prefix, created: p.created }))].filter((p) => !scoped(me) || me.scope.includes('project:' + p.id)) });
     if (url.pathname === '/api/ai' || url.pathname.startsWith('/api/ai/')) return sendJson(res, ...S.ai.read(me, url.pathname));
     if (url.pathname === '/api/users' && req.method === 'GET') return me.role === 'admin' ? sendJson(res, 200, auth.list()) : sendJson(res, 403, { error: '관리자만 볼 수 있습니다' });

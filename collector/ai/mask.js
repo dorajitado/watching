@@ -4,6 +4,8 @@
 const net = require('node:net');
 const { maskAll, isSecret } = require('../../agent/node/reqinfo');
 
+const { hide } = require('../core/secrets');
+
 const MASK = '***';
 const ID = /^(?:[0-9a-f]{12}|[0-9a-f]{32})$/; // 요청 번호 · 추적 번호: 가리면 다시 찾을 수 없다
 const KEYS = /\b(?:sk|rk|pk)[-_][\w-]{16,}|\b(?:AKIA|ASIA)[0-9A-Z]{16}\b|\bgh[pousr]_\w{20,}|\bgithub_pat_\w{20,}|\bxox[a-z]-[\w-]{10,}|\bAIza[\w-]{30,}|\bw[kp]_[0-9a-f]{20,}/g;
@@ -16,7 +18,7 @@ const LAN = /^(?:10\.|127\.|0\.|169\.254\.|192\.168\.|172\.(?:1[6-9]|2\d|3[01])\
 function maskText(v) {
   const s = String(v);
   if (ID.test(s)) return s;
-  return maskAll(s.replace(PEM, MASK).replace(KEYS, MASK)
+  return maskAll(hide(s).replace(PEM, MASK).replace(KEYS, MASK)
     .replace(/\b(Bearer|Basic|Digest)\s+[\w.~+/=-]{6,}/gi, `$1 ${MASK}`)
     .replace(/([a-z][a-z0-9+.-]*:\/\/)([^/\s?#@"']*)@/gi, (all, head, who) => (/^(?:[\w.-]+|<[가-힣]+>):<[가-힣]+>$/.test(who) ? all : `${head}${MASK}@`))
     .replace(PAIR, (all, k, eq, val) => ((isSecret(k) || KO_SECRET.test(k)) && !BLANK.test(val) ? `${k}${eq}${MASK}` : all)))
