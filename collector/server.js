@@ -183,7 +183,7 @@ process.on('exit', () => { for (const f of storage.onExit) f(); storage.flush();
 for (const sig of ['SIGINT', 'SIGTERM']) process.on(sig, () => process.exit(0));
 
 setInterval(() => {
-  for (const [name, app] of apps) broadcast('topology', { agent: name, edges: topology(name, app) });
+  for (const [name, app] of apps) broadcast('topology', { agent: name, home: S.homeOf(name), edges: topology(name, app) });
 }, 3000);
 
 // ---------- HTTP ----------
