@@ -59,7 +59,7 @@ test('처음 기준값 표가 실제 기본값과 같다', () => {
   for (const [a, b, r] of [['서버', 'CPU', R.server.cpu], ['서버', '메모리', R.server.mem], ['서버', '디스크', R.server.disk], ['서버', 'GPU 메모리', R.server.gpuMem], ['서버', 'GPU 온도', R.server.gpuTemp],
     ['애플리케이션', '에러율', R.app.errRate], ['애플리케이션', '평균 응답', R.app.slow], ['애플리케이션', '처리 중', R.app.active],
     ['데이터베이스', '접속 수', R.db.conn], ['데이터베이스', '락', R.db.lock], ['데이터베이스', '저장 공간', R.db.space], ['데이터베이스', '복제', R.db.repl],
-    ['브라우저', '화면 에러', R.web.jsErr], ['브라우저', '페이지', R.web.load], ['브라우저', '서버 호출', R.web.ajaxFail], ['URL', '잇달아', R.url.fail], ['서버, 애플리케이션', '데이터', R.silent]]) {
+    ['브라우저', '화면 에러', R.web.jsErr], ['브라우저', '페이지', R.web.load], ['브라우저', '서버 호출', R.web.ajaxFail], ['URL', '잇달아', R.url.fail], ['에이전트가 보내는 대상', '데이터', R.silent]]) {
     const c = row(a, b);
     assert.strictEqual(num(c[3]), r.value, `${a} ${b} 기준값`);
     assert.strictEqual(secs(c[4]), r.for || 0, `${a} ${b} 지속 시간`);
@@ -84,11 +84,20 @@ test('글을 HTML 로 바꾼 것에 바꾸다 만 표시가 없고, 꺾쇠는 �
   for (const id of G.IDS) {
     const h = G.html(docs[id]).replace(/<pre>[\s\S]*?<\/pre>/g, '').replace(/<code>[\s\S]*?<\/code>/g, '');
     assert.doesNotMatch(h, /\*\*|「|\{[a-z.]+\}|\]\(#|!\[/, id);
-    assert.strictEqual((h.match(/<ol>|<ul>/g) || []).length, (h.match(/<\/ol>|<\/ul>/g) || []).length, id);
+    assert.strictEqual((h.match(/<ol[ >]|<ul>/g) || []).length, (h.match(/<\/ol>|<\/ul>/g) || []).length, id);
   }
   assert.strictEqual(G.html('a <b onclick="x">'), '<p>a &lt;b onclick=&quot;x&quot;&gt;</p>');
   assert.match(G.html('1. 하나\n   ```\n   명령 <키>\n   ```\n2. 둘'), /^<ol><li>하나<div class="gcode">.*<pre>명령 &lt;키&gt;<\/pre><\/div><\/li><li>둘<\/li><\/ol>$/);
   assert.match(G.html('| a | b |\n|---|---|\n| 1 \\| 2 | `x` |'), /<td>1 \| 2<\/td><td><code>x<\/code><\/td>/);
+});
+
+test('표나 사진으로 끊긴 순서는 이어진 번호로 나온다', () => {
+  assert.match(G.html('1. 하나\n\n| a |\n|---|\n| b |\n\n2. 둘'), /<ol start="2"><li>둘/);
+});
+
+test('찾기와 AI 가 읽는 글에 표의 세로줄과 명령 칸의 기호가 남지 않는다', () => {
+  for (const id of G.IDS) for (const s of G.sections(docs[id], id)) { assert.doesNotMatch(s.text, /^\||```/m, `${id}: ${s.title}`); }
+  assert.strictEqual(G.plain('| 칸 | 뜻 |\n|---|---|\n| `a` | 하나 |'), '칸 · 뜻\na · 하나');
 });
 
 test('비밀 값이 글에 들어 있지 않다', () => {
