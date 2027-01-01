@@ -14,6 +14,7 @@ function numbers(text) {
 // seen: 조회 결과와 질문의 글들. 그 안에 없는 수를 적힌 모양 그대로 돌려준다
 function strange(answer, seen) {
   const have = new Set();
+  seen = seen.map((s) => String(s).replace(/\b(?=[0-9a-f]*[a-f])[0-9a-f]{12,}\b/g, ' ')); // 요청 번호(무작위 글자) 속의 수는 값이 아니다
   for (const s of seen) for (const m of String(s).matchAll(/\d+(?:,\d{3})*(?:\.\d+)?/g)) have.add(Number(m[0].replace(/,/g, '')));
   for (const s of seen) for (const [n] of numbers(s)) have.add(n);
   const list = [...have].filter((n) => n > 0), near = (n, by) => list.some((h) => by.some((k) => Math.abs(h * k - n) <= n * 0.01 || Math.abs(h / k - n) <= n * 0.01));

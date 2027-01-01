@@ -3,7 +3,7 @@ const { tidy } = require('./order');
 // 모델은 조회에 안 나왔다는 것만으로 "사라진 것은 아닙니다" 하고 단정하기 쉽다. 이때는 모른다는 말을 답의 처음에 직접 붙이고, 단정한 말은 모른다는 말로 바꾼다.
 const DATA = '(?:데이터|자료|테이블|레코드|행|컬럼|회원|고객|주문|상품|게시글|글|파일|정보|내역|이력|row)들?', VALUE = '(?:데이터|금액|잔액|합계|재고|주문|정산|매출|수량|포인트|값|숫자)', P = '(?:[이가은는도을를]|에서)?\\s?(?:(?:다|모두|전부|자꾸|갑자기|일부|일부가|조금|많이|싹|통째로|실제로|계속)\\s?)*';
 const GONE = '(?:없어[졌진]|사라[졌진]|지워[졌진]|날아[갔간]|날라[갔간]|날렸|날려|삭제\\s?(?:됐|되었|된|당)|유실|소실|증발|손실)';
-const OURS = /(?:모니터링|지표|그래프|대시보드|watching|와칭|알림|로그|요청|기록|서버|에이전트|호스트|버전)\s?(?:의\s?)?(?:데이터|자료|이력|내역|정보|값|파일|숫자)|패킷/i; // Watching 이 모은 기록 이야기
+const OURS = /(?:모니터링|지표|그래프|대시보드|watching|와칭|알림|로그|요청|기록|서버|에이전트|호스트|버전|네트워크|캐시)\s?(?:의\s?)?(?:데이터|자료|이력|내역|정보|값|파일|숫자)|패킷/i; // Watching 이 모은 기록 이야기
 const DB = 'Watching은 DB에 저장된 내용을 보지 않으므로', REST = ' 아래는 Watching이 볼 수 있는 상태만 조사한 것입니다.', REST_EN = ' What follows covers only what Watching can see.';
 const LOST = '(?:사라진|없어진|지워진|날아간|(?:삭제|유실|손실|소실)(?:된|[이가]? (?:발생한|일어난|생긴|있었던)|))', LOSE = '(?:사라지|없어지|지워지|날아가|(?:삭제|유실|손실|소실)되)', SUBJ = '(?:(?:데이터|자료|테이블|레코드|행|정보|회원|주문)(?: 자체)?[가이은는의도]?\\s?)?(?:실제로\\s|완전히\\s|영구적으로\\s|모두\\s|전부\\s)*';
 const TOPICS = [
@@ -19,11 +19,14 @@ const TOPICS = [
     lead: '(?:서버|시스템|데이터|정보|개인정보|외부)?[가이은는의]?\\s?', body: ['(?:해킹|침입|침투|유출|공격)[을를이가]?\\s?(?:당한|된|받은|발생한|있었던|한)? ?(?:것|건|게|적)[은이도]?\\s?~', '(?:해킹|침입|침투|유출|공격)(?:당하|되|받)지[는도]?\\s?~', '(?:해킹|침입|침투|유출|공격)(?:(?:\\s?(?:의|당한|된))?\\s?(?:흔적|정황|징후|증거|시도))?[은는이가도]?\\s(?:보이지\\s|발견되지\\s|나타나지\\s|확인되지\\s|발생하지\\s|찾을 수\\s|전혀\\s)*~', '(?:서버|시스템|보안)[은는이가]?\\s(?:현재\\s)?안전~'], know: '침입이나 유출이 있었는지는',
     ko: `Watching은 보안 프로그램이 아니어서, 침입이나 정보 유출이 있었는지는 알 수 없습니다. 서버의 로그인 기록과 DB 감사 로그를 확인하고 보안 담당자에게 알리세요.${REST}`,
     en: `Watching is not a security product, so it cannot tell whether there was an intrusion or a leak. Check login records and database audit logs.${REST_EN}` },
-  { on: /(?:누가|누구|어떤\s?사람|범인).{0,24}(?:지웠|지운|삭제|drop|truncate|바꿨|바꾼|고쳤|수정|껐|끈|건드|만졌|내렸|재시작|배포|초기화)|(?:지운|삭제한|바꾼|배포한|재시작한|끈)\s?(?:사람|범인)|\bwho\s.{0,12}(?:deleted|changed|removed|stopped|deployed|restarted|dropped)/i, not: /대상|알림|기준|설정|사용자|계정|프로젝트|점검|확인|쿼리|세션|화면|watching/i,
+  { on: /(?:누가|누구|어떤\s?사람|범인).{0,24}(?:지웠|지운|삭제|drop|truncate|바꿨|바꾼|고쳤|수정|껐|끈|건드|만졌|내렸|재시작|배포|초기화)|(?:지운|삭제한|바꾼|배포한|재시작한|끈)\s?(?:사람|범인)|\bwho\s.{0,12}(?:deleted|changed|removed|stopped|deployed|restarted|dropped)/i, not: /대상|알림|기준|설정|사용자|계정|프로젝트|점검|확인|쿼리|세션|화면|로그|요청|watching/i,
     know: '누가 했는지는',
     ko: `Watching은 서버의 배포와 재시작, DB의 데이터 변경을 누가 했는지는 알 수 없습니다. 배포 도구의 기록, 서버 접속 기록, DB 감사 로그를 확인하세요. Watching의 설정을 바꾼 사람은 관리 > 감사 기록에서 볼 수 있습니다.${REST}`,
     en: `Watching does not record who deployed, restarted a server or changed data. Check your deployment history, server logins and database audit logs. Changes made inside Watching are in its own audit log.${REST_EN}` },
 ];
+// "로그 파일이 지워진 것이 아니라", "DDoS 공격이 아니라"처럼 다른 것을 말한 마디는 두려고, 앞에 무엇이 있는지 본다
+const START = /(?:^|[.!?:,])[\s\-*\d)]*(?:(?:따라서|즉|다만|현재|아직|또한|그러나|하지만)\s)*$/;
+for (const t of TOPICS) Object.assign(t, t.know === '데이터가 지워졌는지는' ? { free: START, subj: /^\s*(?:데이터|자료|테이블|레코드|행|정보|회원|주문)/ } : t.know === '값이 맞는지는' ? { free: START, subj: new RegExp(`^\\s*${VALUE}`) } : { free: /(?:^|[가-힣.!?:,\-*])\s*$/, subj: /^\s*(?:서버|시스템|데이터|정보|개인정보|외부)[가이은는의]?\s/ });
 const unseen = (q) => { const s = String(q).normalize('NFC'); return TOPICS.find((t) => t.on.test(s) && !(t.not && t.not.test(s))) || null; };
 
 // 단정하는 말끝. 그 밖의 말이 이어지면("아니라고 할 수 없습니다", "없는지 확인하세요") 단정이 아니므로 건드리지 않는다
@@ -37,17 +40,17 @@ const RULES = new Map(TOPICS.filter((t) => t.body).map((t) => [t, ENDS.map(([e, 
 const LEAN = [/(?<![가-힣])(?:해킹|침입|침투|유출|공격)(?:의|이라기|이)?\s?(?:흔적|정황|징후|증거|문제)?보다는?(?=\s)/g, '침입이나 유출이 있었는지는 알 수 없지만,'];
 // 붙이는 안내와 거의 같은 문장인지: 두 글자씩 끊어 겹치는 정도를 본다
 const pairs = (s) => { const t = s.toLowerCase().replace(/[^가-힣a-z0-9]/g, ''); return new Set(Array.from({ length: Math.max(0, t.length - 1) }, (_, i) => t.slice(i, i + 2))); };
-const same = (a, b) => { const y = pairs(b); return pairs(a).size >= 6 && a.split(/,\s*/).every((c) => { const x = pairs(c); let n = 0; for (const k of x) if (y.has(k)) n++; return n >= x.size * 0.7; }); };
+const same = (a, b) => { const y = pairs(b); return pairs(a).size >= 6 && a.split(/,\s*/).every((c) => { const x = pairs(c); let n = 0; for (const k of x) if (y.has(k)) n++; return n >= x.size * 0.8; }); };
 // 답의 처음에 모른다는 말을 붙이고, 단정한 말을 바꾼다. 빼는 것은 모델이 되풀이한 같은 안내뿐이다. 첫 줄이 제목이면 그 아래에 붙인다
 function admit(text, t, q) {
   let code = false; const note = /[가-힣]/.test(q) ? t.ko : t.en, lines = note.split(/(?<=\.)\s+/);
-  const again = (s) => !/\[R\d+\]|\d/.test(s) && (s.replace(/[\s.]/g, '') === `${t.know}알 수 없습니다`.replace(/[\s.]/g, '') || lines.some((n) => same(s, n)) || (/^(?:현재 )?(?:Watching|와칭)/i.test(s) && /알 수 (?:는 )?없습니다\.?$/.test(s)));
+  const again = (s) => !/\[R\d+\]|\d/.test(s) && /지워|삭제|유실|보안|침입|유출|해킹|누가|조회해|백업|감사|값이|조사한 것/.test(s) && (s.replace(/[\s.]/g, '') === `${t.know}알 수 없습니다`.replace(/[\s.]/g, '') || lines.some((n) => same(s, n)) || (/^(?:현재 )?(?:Watching|와칭)/i.test(s) && /알 수 (?:는 )?없습니다\.?$/.test(s)));
   const all = String(text).split('\n'), body = all.flatMap((l) => {
     if (/^\s*(?:```|~~~)/.test(l)) { code = !code; return [l]; }
     if (code || /^\s*(?:#|$)/.test(l)) return [l];
-    let s = l; if (RULES.has(t)) for (const [re, to] of RULES.get(t)) s = s.replace(re, (m) => (/^\s/.exec(m) || [''])[0] + `${t.know} ${to}`);
+    let s = l; if (RULES.has(t)) for (const [re, to] of RULES.get(t)) s = s.replace(re, (m, ...r) => (t.free.test(s.slice(0, r.find((x) => typeof x === 'number'))) || t.subj.test(m) ? (/^\s/.exec(m) || [''])[0] + `${t.know} ${to}` : m));
     if (t.know.startsWith('침입')) s = s.replace(...LEAN);
-    const m = /^(\s*(?:[-*>]\s+|\d+[.)]\s+)?)([\s\S]*)$/.exec(s), parts = m[2].split(/(?<=[.!?])\s+(?!\[R)/), kept = parts.filter((p) => !again(p));
+    const m = /^(\s*(?:[-*>]\s+|\d+[.)]\s+)?)([\s\S]*)$/.exec(s), parts = m[2].split(/(?<=[.!?])\s+(?!\[R)/), kept = /^\s*\d/.test(m[1]) ? parts : parts.filter((p) => !again(p));
     return kept.length === parts.length ? [s] : kept.length ? [m[1] + kept.join(' ')] : [];
   });
   const out = body, left = out.some((l) => l.trim());

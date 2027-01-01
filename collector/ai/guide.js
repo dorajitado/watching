@@ -270,7 +270,7 @@ const TOOL = { overview: '전체 현황', alerts: '알림 기록', metrics: '지
 // 모델이 조회 도구의 이름을 화면 이름처럼 쓰면 사람이 아는 말로 바꾼다. 고객의 테이블이나 명령 이름일 수도 있으므로
 // "화면 · 메뉴 · 도구"가 뒤따르거나, 도구에만 있는 이름(밑줄)에 조사가 붙고 조회한 내용에는 없던 때만 바꾼다
 const TOOLED = new RegExp(`(?<![\\w./-]|[A-Za-z]\\s)(\`|"|'|\\*\\*|)(${Object.keys(TOOL).join('|')})\\1(?![\\w./-])(\\s?(?:화면|메뉴|탭|도구|조회|결과)|\\s?(?:에서|으로|로|를|는|가|의)(?![가-힣]))?`, 'g');
-const untool = (s, seen) => s.replace(TOOLED, (m, q, n, next) => (!next || new RegExp(`(?<!"조회":")\\b${n}\\b`).test(seen) && n.includes('_') ? m : /화면|메뉴|탭|도구|조회|결과/.test(next) ? (n === 'connections' && /조회|결과|도구/.test(next) ? '연결 상태' : TOOL[n]) + next : n.includes('_') ? TOOL[n] + next.trim() : m));
+const untool = (s, seen) => s.replace(TOOLED, (m, q, n, next) => (!next || (q === '`' && !/화면|메뉴|탭|도구|조회|결과/.test(next)) || new RegExp(`(?<!"조회":")\\b${n}\\b`).test(seen) && n.includes('_') ? m : /화면|메뉴|탭|도구|조회|결과/.test(next) ? (n === 'connections' && /조회|결과|도구/.test(next) ? '연결 상태' : TOOL[n]) + next : n.includes('_') ? TOOL[n] + next.trim() : m));
 function neat(text, seen) {
   const keys = [...new Set([...seen.matchAll(/"([가-힣]+(?:_[가-힣]+)+)":/g)].map((m) => m[1]))].sort((a, b) => b.length - a.length);
   const fix = (s) => untool(s, seen).replace(/^(\s*)\*\*\s*(#{1,4}\s[^*\n]+?)\s*\*\*\s*$/, '$1$2').split(/(`[^`]*`)/).map((x, i) => (i % 2 ? x : keys.reduce((y, k) => y.replace(new RegExp(`(?<![가-힣_])${k}(?!_)`, 'g'), k.replace(/_/g, ' ')), x)
@@ -280,7 +280,7 @@ function neat(text, seen) {
   return text.split('\n').map((l) => { const f = /^\s*(```|~~~)/.exec(l); if (f && (!code || code === f[1])) { code = code ? '' : f[1]; return l; } return code || /^(?: {4}|\t)(?!\s*(?:[-*+]|\d+[.)])\s+\S*[가-힣*`])/.test(l) ? l : fix(l); }).join('\n');
 }
 // 안내에 이어서 하는 말(고맙다는 인사, 안내한 명령이나 칸을 묻는 것). 장애가 아니므로 자료를 미리 모으지 않는다
-const chatty = (q) => { const s = same(q).trim(); return !TROUBLE.test(s) && (/^(?:(?:고마[워웠]|고맙|감사(?:합|해|드)|알겠|thank)[^\n]{0,24}|(?:네|넵|예|응|오케이|ok|감사)[\s.,!~]*)$/i.test(s) || /npm|[뭘뭐]\s?(?:을\s?)?넣|무엇을 넣|칸에|비밀번호[는은] (?:뭐|뭘|무엇|어떤)|명령[을이어]?\s?(?:을\s)?(?:실행|입력|쳤)/.test(s)); };
+const chatty = (q) => { const s = same(q).trim(); return !TROUBLE.test(s) && (/^(?:(?:(?:네|넵|예|응|오케이|ok)[\s,.!]+)?(?:고마[워웠]|고맙|감사(?:합|해|드)|알겠|thank)[^\n]{0,24}|(?:네|넵|예|응|오케이|ok|감사)[\s.,!~]*)$/i.test(s) || /npm|[뭘뭐]\s?(?:을\s?)?넣|무엇을 넣|칸에|비밀번호[는은] (?:뭐|뭘|무엇|어떤)|명령[을이어]?\s?(?:을\s)?(?:실행|입력|쳤)/.test(s)); };
 const unmix = (text) => text.replace(/^```([^\n`]*)\n([\s\S]*?)\n?```$/gm, (all, lang, body) => {
   const out = []; let run = [], moved = false;
   const flush = () => { if (run.some((l) => l.trim())) out.push(`\`\`\`${lang}`, ...run, '```'); run = []; };
@@ -377,4 +377,4 @@ function connections(S, me, can, project, at) {
   } };
 }
 
-module.exports = { chatty, pick, neat, ownTemplate, fences, unmix, add, howTo, intent, connections, slim, KEY, osOf, placeOf, PLACES, forms };
+module.exports = { MW_WORDS, chatty, pick, neat, ownTemplate, fences, unmix, add, howTo, intent, connections, slim, KEY, osOf, placeOf, PLACES, forms };
