@@ -3,6 +3,7 @@ const { dec } = require('../core/clean');
 const { callerOf } = require('../app/caller');
 const { openStream } = require('./send');
 const live = require('../core/live');
+const { hide, hideDeep } = require('../core/secrets');
 
 module.exports = function createReadRoutes(S) {
   const { PORT, project, HOST, lanIps, tlsFiles, SCHEME, tlsInfo, RETENTION_MS, storage, auth, targets, servers, apps, games, txById, urlChecks, events, clients, scoped, can, txPoint, publicRules, anomaly, otelMore, report, ops, logs, releases, dbmon, netmon, sourcemaps, funnelsOf, geo, TRUST_PROXY, rum, customState, topology, rtInfo, sendJson, PASS } = S;
@@ -21,7 +22,8 @@ module.exports = function createReadRoutes(S) {
   function snapshot(me, open) {
     const now = Date.now(), cut = live.pick(servers, apps, open, now);
     const out = { now, full: cut.all, open: open || '', mute: S.muteState(), meta: S.meta.view(me), targets: [...targets.values()], events, servers: {}, apps: {}, games: {}, urls: {}, webs: rum.snapshot(), dbs: dbmon.snapshot(), nets: netmon.snapshot(), mws: S.mwmon.snapshot(), jobs: S.jobmon.snapshot() };
-    for (const u of S.urls) out.urls[u.name] = { url: u.url, interval: u.interval, slowMs: u.slow || 0, expect: u.expect || '', off: !!u.off, checks: urlChecks.get(u.name) || [] };
+    for (const u of S.urls) out.urls[u.name] = { url: me.role === 'admin' ? u.url : hide(u.url), interval: u.interval, slowMs: u.slow || 0, expect: u.expect || '', off: !!u.off, checks: urlChecks.get(u.name) || [] };
+    if (me.role !== 'admin') for (const n of Object.keys(out.mws)) if (out.mws[n].url) out.mws[n] = { ...out.mws[n], url: hide(out.mws[n].url) };
     for (const [n, s] of servers) if (can(me, 'server', n)) out.servers[n] = { ...s, samples: cut.samplesOf(n, s) };
     for (const [n, a] of apps) if (can(me, 'app', n)) out.apps[n] = { tx: cut.txOf(n, a).map(txPoint), stats: a.stats, active: a.active, topology: S.seeEdges(me, topology(n, a)), home: S.homeOf(n) };
     for (const [n, g] of games) out.games[n] = { series: g.series, frames: g.frames, spikes: g.spikes, logs: g.logs, spans: g.spans, notes: g.notes };
@@ -41,8 +43,12 @@ module.exports = function createReadRoutes(S) {
   const int = (v, dflt, lo, hi) => { const n = Math.round(Number(v)); return v != null && v !== '' && Number.isFinite(n) ? Math.max(lo, Math.min(hi, n)) : dflt; };
   const when = (v) => { const n = Number(v); return Number.isFinite(n) && n > 0 && n < 1e14 ? n : 0; };
 
+  // 가리기 전에 저장한 기록(에러 · SQL · 알림 · 작업의 출력)이 있을 수 있어, 기록을 보여 주는 조회는 내보낼 때 한 번 더 가린다. 설정을 읽는 조회는 저장할 때 값이 바뀌지 않게 뺀다
+  const RECORDS = /^\/api\/(?:events|incidents|firing|history|url-checks|report|checkup|send-log|(?:trace|rum|diag|db-cmd|job)\/|db\/|app\/[^/]+\/(?:stats|trend|tx|services|errors|map|range|releases|runtime|profile|live)$|web\/[^/]+\/(?:summary|list|sessions|session|paths|releases)$)/;
+
   // 처리했으면 그 결과를, 맡는 주소가 아니면 PASS 를 돌려준다 (그러면 화면 파일을 찾는다)
   function readRoutes(req, res, url, me) {
+    const sendJson = RECORDS.test(url.pathname) ? (r, code, body) => S.sendJson(r, code, hideDeep(body, false)) : S.sendJson;
     if (url.pathname === '/api/projects' && req.method === 'GET') return sendJson(res, 200, { projects: [{ id: 'default', name: project.name && project.name !== 'default' ? project.name : '기본 프로젝트' }, ...S.extraProjects.map((p) => ({ id: p.id, name: p.name, prefix: p.prefix, created: p.created }))].filter((p) => !scoped(me) || me.scope.includes('project:' + p.id)) });
     if (url.pathname === '/api/ai' || url.pathname.startsWith('/api/ai/')) return sendJson(res, ...S.ai.read(me, url.pathname));
     if (url.pathname === '/api/users' && req.method === 'GET') return me.role === 'admin' ? sendJson(res, 200, auth.list()) : sendJson(res, 403, { error: '관리자만 볼 수 있습니다' });
@@ -120,6 +126,7 @@ module.exports = function createReadRoutes(S) {
     if (url.pathname.startsWith('/api/mw/') && req.method === 'GET') {
       const to = Number(url.searchParams.get('to')) || Date.now();
       const v = S.mwmon.view(dec(url.pathname.slice(8)), Number(url.searchParams.get('from')) || to - 1800000, to);
+      if (v && v.url && me.role !== 'admin') v.url = hide(v.url);
       if (v) v.logs = v.logs.filter((l) => can(me, l.kind, l.name));
       return v ? sendJson(res, 200, v) : sendJson(res, 404, { error: '없는 대상입니다' });
     }
@@ -191,7 +198,7 @@ module.exports = function createReadRoutes(S) {
       pr.mail = blank(pr.mail);
       pr.notify = { ...pr.notify, routes: [] };
       pr.overrides = Object.fromEntries(Object.entries(pr.overrides || {}).filter(([k]) => { const i = k.indexOf(':'); return can(me, k.slice(0, i), k.slice(i + 1)); }));
-      return sendJson(res, 200, { rules: pr, urls: S.urls.filter((u) => can(me, 'url', u.name)), watches: S.watches.filter((w) => can(me, 'server', w.server || w.agent || w.target || '')), webhookLast: null, mailLast: null });
+      return sendJson(res, 200, { rules: pr, urls: S.urls.filter((u) => can(me, 'url', u.name)).map((u) => ({ ...u, url: hide(u.url) })), watches: S.watches.filter((w) => can(me, 'server', w.server || w.agent || w.target || '')), webhookLast: null, mailLast: null });
     }
 
     // "대상 추가" 안내에 쓰는 값

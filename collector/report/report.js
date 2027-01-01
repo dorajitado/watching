@@ -1,5 +1,6 @@
 // 보고서(기간 요약)와 사용자 지정 대시보드 저장.
 // 보고서: 고른 기간 동안 대상마다 얼마나 일했고 문제가 있었는지 한 장으로 정리한다. 화면에서 보거나, 매일 · 매주 메일로 받는다.
+const { hideDeep } = require('../core/secrets');
 const createKinds = require('./report-kinds');
 const { KINDS, shiftOf } = createKinds;
 const { upText } = require('../core/pct');
@@ -8,7 +9,7 @@ module.exports = function createReport({ storage, targets, servers, limit }) {
   const db = storage.db;
   const kinds = db ? createKinds({ storage, targets, servers, limit }) : null;
   const one = (sql, ...a) => db.prepare(sql).get(...a) || {};
-  const all = (sql, ...a) => db.prepare(sql).all(...a);
+  const all = (sql, ...a) => hideDeep(db.prepare(sql).all(...a), false); // 가리기 전에 저장한 에러 · SQL · 알림이 있을 수 있다
   const has = (t) => !!one("SELECT name FROM sqlite_master WHERE type = 'table' AND name = ?", t).name;
 
   // to 는 들어가지 않는다 (어제 = 어제 0시부터 오늘 0시 앞까지)

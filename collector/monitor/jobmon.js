@@ -8,6 +8,7 @@ const crypto = require('node:crypto');
 const { badName, oneLine } = require('../core/clean');
 
 const MIN = Number(process.env.WATCHING_JOB_MIN_MS) || 60000; // 테스트에서 1분을 줄여 쓴다
+const { hide } = require('../core/secrets');
 const DAY = 86400000;
 const EARLY = 5 * 60000; // 예정보다 이만큼 먼저 온 신호는 이번 것으로 본다
 const KEEP_MS = 90 * DAY;
@@ -24,7 +25,7 @@ module.exports = function createJobmon(S) {
 
   let jobs = (storage.getSetting('jobs') || []).filter((j) => j && j.name && j.token);
   const save = () => storage.setSetting('jobs', jobs);
-  const shape = (r) => ({ t: r.t, ms: r.ms, ok: !!r.ok, code: r.code, note: r.note || '' });
+  const shape = (r) => ({ t: r.t, ms: r.ms, ok: !!r.ok, code: r.code, note: hide(r.note || '') });
   const last = new Map(); // 이름 → 마지막으로 끝난 것
   for (const j of jobs) { const r = recent.get(j.name, 0, 9e15, 1); if (r) last.set(j.name, shape(r)); }
   const newToken = () => crypto.randomBytes(16).toString('hex');
@@ -99,7 +100,7 @@ module.exports = function createJobmon(S) {
     let body = '', big = 0;
     req.setEncoding('utf8');
     req.on('data', (c) => { body = (body + c).slice(-2000); if ((big += c.length) > 5e6) req.destroy(); }); // 끝부분만 남긴다: 실패한 까닭은 보통 마지막 줄에 있다
-    req.on('end', () => { signal(j, what, body.replace(/[\u0000-\u0008\u000b-\u001f]/g, ' ').trim()); S.sendJson(res, 200, { ok: true }); });
+    req.on('end', () => { signal(j, what, hide(body.replace(/[\u0000-\u0008\u000b-\u001f]/g, ' ').trim())); S.sendJson(res, 200, { ok: true }); });
   }
 
   // ---------- 등록 · 고치기 ----------

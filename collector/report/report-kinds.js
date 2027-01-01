@@ -1,6 +1,7 @@
 // 종류별 보고서: 서버 · 애플리케이션 · 데이터베이스 · 브라우저 · URL · 네트워크 장비 · 미들웨어 · 알림.
 // 종류마다 볼 것이 다르지만 모양은 하나다: 결론 한 줄 → 숫자 타일 → 표 · 막대 · 날짜별 칸. 화면과 메일과 CSV 가 같은 결과를 쓴다.
 // 칸(cell)은 글자이거나 { v: 글자, lv: 'warning' | 'critical', d: 앞 기간보다 몇 %, up: 늘면 나쁜 값, note: 덧붙임, mono, go: [종류, 이름] }.
+const { hideDeep } = require('../core/secrets');
 const KINDS = { all: '종합', server: '서버', app: '애플리케이션', db: '데이터베이스', web: '브라우저', url: 'URL', net: '네트워크 장비', mw: '미들웨어', alert: '알림' };
 const HOUR = 3600000, DAY = 86400000;
 const diskPct = require('../core/disk');
@@ -32,7 +33,7 @@ const { upText } = require('../core/pct');
 module.exports = function createKinds({ storage, targets, servers, limit }) {
   const db = storage.db;
   const has = (t) => !!db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?").get(t);
-  const all = (sql, ...a) => db.prepare(sql).all(...a);
+  const all = (sql, ...a) => hideDeep(db.prepare(sql).all(...a), false); // 가리기 전에 저장한 에러 · SQL · 알림이 있을 수 있다
   const one = (sql, ...a) => db.prepare(sql).get(...a) || {};
   const lim = (kind, name, key, def) => { const r = limit ? limit(kind, name, key) : null; return r && Number(r.value) > 0 ? Number(r.value) : def; };
   const diff = (now, was) => (was > 0 && now != null && Number.isFinite(now / was) ? Math.round((now / was - 1) * 100) : undefined);

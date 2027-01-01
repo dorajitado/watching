@@ -15,6 +15,7 @@ const crypto = require('node:crypto');
 const { CLOUD, LOCAL, AiError, create } = require('./providers');
 const { DEFS, KINDS, Miss, run, fit } = require('./tools');
 const { scrub, maskText } = require('./mask');
+const { hide } = require('../core/secrets');
 const { strange, perSecond } = require('./numbers');
 const { mixed, mend } = require('./language');
 const { intent, fences, unmix, neat, chatty, pick, slim, MW_WORDS } = require('./guide');
@@ -188,7 +189,7 @@ module.exports = function createAi(S) {
     const tz = int(b.tz, 540, [-840, 840]), f = Number(o.from), t = Number(o.to);
     const win = f > 1e12 && t > f && t <= now + 60000 ? { from: Math.max(f, t - 7 * DAY), to: Math.min(t, now) } : { from: now - 1800000, to: now };
     const about = ok || o.title ? { ...(ok ? { kind: o.kind, name: String(o.name), page: line(o.page, 20) } : {}), ...(o.title ? { title: line(o.title, 300) } : {}), ...(/^[0-9a-f]{12}$/.test(o.tx) ? { tx: o.tx } : {}) } : null;
-    const turn = { q: text, about, t: now, state: 'run', steps: [], refs: {}, use: { in: 0, out: 0 } };
+    const turn = { q: hide(text), about, t: now, state: 'run', steps: [], refs: {}, use: { in: 0, out: 0 } };
     chat.turns.push(turn);
     const job = { chat, turn, me: me.name, sig: `${me.role}|${sigOf(me)}`, ip, tz, win, abort: new AbortController(), why: '' };
     jobs.set(chat.id, job);
@@ -340,12 +341,12 @@ module.exports = function createAi(S) {
   }
 
   // ---------- 주소 ----------
-  const view = (me, c) => ({ id: c.id, title: c.title, updated: c.updated, turns: c.turns.map(({ detail, ...t }) => ({ ...t, ...(me.role === 'admin' && detail ? { detail } : {}), ...(t.state === 'run' ? { ago: Date.now() - t.t } : {}) })) });
+  const view = (me, c) => ({ id: c.id, title: hide(c.title), updated: c.updated, turns: c.turns.map(({ detail, ...t }) => ({ ...t, q: hide(t.q), ...(t.answer ? { answer: hide(t.answer) } : {}), ...(me.role === 'admin' && detail ? { detail } : {}), ...(t.state === 'run' ? { ago: Date.now() - t.t } : {}) })) });
   // GET /api/ai · /api/ai/chats · /api/ai/chats/<번호>
   function read(me, path) {
     if (me.api) return [403, { error: 'API 키로는 AI 조사를 쓸 수 없습니다' }];
     if (path === '/api/ai') return [200, state(me)];
-    if (path === '/api/ai/chats') return [200, { list: Q.mine.all(me.name, MAX_CHATS).filter((r) => open(me, { ...r, user: me.name })).slice(0, 50).map(({ sig, ...r }) => ({ ...r, run: jobs.has(r.id) || undefined })) }];
+    if (path === '/api/ai/chats') return [200, { list: Q.mine.all(me.name, MAX_CHATS).filter((r) => open(me, { ...r, user: me.name })).slice(0, 50).map(({ sig, ...r }) => ({ ...r, title: hide(r.title), run: jobs.has(r.id) || undefined })) }];
     const c = path.startsWith('/api/ai/chats/') && load(me, path.slice(14));
     return c ? [200, view(me, c)] : [404, { error: '없는 대화입니다' }];
   }
