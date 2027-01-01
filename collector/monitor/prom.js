@@ -50,7 +50,43 @@ function parseApache(text) {
   for (const line of text.split('\n')) { const p = /^([A-Za-z][\w ]*):\s*(\S+)\s*$/.exec(line); if (p) { if (p[1] === 'Scoreboard') o.Slots = p[2].length; else o[p[1]] = Number(p[2]); } }
   return 'BusyWorkers' in o ? flat(o) : flat({});
 }
-const READ = { prometheus: parseProm, 'nginx-status': parseNginx, 'apache-status': parseApache };
+// Solr 8 은 Prometheus 형식을 직접 내지 않아, 관리 API 의 JSON(/solr/admin/metrics?wt=json)을 같은 모양으로 바꾼다. 코어마다 라벨 core 를 붙인다
+function parseSolr(text) {
+  const m = new Map(), type = new Map();
+  let all;
+  try { all = JSON.parse(text).metrics; } catch { return { m, type }; }
+  if (!all || typeof all !== 'object') return { m, type };
+  const put = (name, v, l = {}) => {
+    if (typeof v !== 'number' || !Number.isFinite(v)) return;
+    const s = { k: Object.entries(l).map(([k, x]) => `${k}="${x}"`).join(','), l: Object.assign(Object.create(null), l), v };
+    if (m.has(name)) m.get(name).push(s); else m.set(name, [s]);
+  };
+  const jvm = all['solr.jvm'] || {}, node = all['solr.node'] || {};
+  put('solr_heap_used', jvm['memory.heap.used']); put('solr_heap_max', jvm['memory.heap.max']);
+  put('solr_threads', jvm['threads.count']);
+  if (jvm['os.processCpuLoad'] >= 0) put('solr_cpu', jvm['os.processCpuLoad'] * 100);
+  for (const [k, v] of Object.entries(jvm)) { const g = /^gc\.(.+)\.time$/.exec(k); if (g) put('solr_gc_ms_total', v, { gc: g[1] }); }
+  put('solr_disk_free', node['CONTAINER.fs.usableSpace']); put('solr_disk_size', node['CONTAINER.fs.totalSpace']);
+  for (const [group, d] of Object.entries(all)) {
+    if (!group.startsWith('solr.core.')) continue;
+    const l = { core: group.slice(10) };
+    put('solr_core_docs', d['SEARCHER.searcher.numDocs'], l); put('solr_core_bytes', d['INDEX.sizeInBytes'], l);
+    for (const [kind, word] of [['QUERY', 'queries'], ['UPDATE', 'updates']]) {
+      let n = null, bad = null, slow = null;
+      for (const [k, v] of Object.entries(d)) {
+        const h = k.startsWith(`${kind}./`) && !k.startsWith(`${kind}./admin`) && /\.(requests|errors|requestTimes)$/.exec(k);
+        if (!h || /\.(distrib|local)\./.test(k)) continue;
+        if (h[1] === 'requests') n = (n || 0) + v;
+        else if (h[1] === 'errors') bad = (bad || 0) + v.count;
+        else if (v.count > 0) slow = Math.max(slow || 0, v.p95_ms);
+      }
+      put(`solr_core_${word}_total`, n, l); put(`solr_core_${word}_errors_total`, bad, l);
+      if (kind === 'QUERY') put('solr_core_query_p95_ms', slow, l);
+    }
+  }
+  return { m, type };
+}
+const READ = { prometheus: parseProm, 'nginx-status': parseNginx, 'apache-status': parseApache, 'solr-json': parseSolr };
 
 // ---------- 계산 ----------
 // 라벨 조건: "값" 같다 · "!값" 다르다 · "!" 비어 있지 않다 · "값*" 로 시작한다 · ["a", "b"] 그중 하나

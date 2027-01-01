@@ -1,0 +1,69 @@
+{
+  "name": "Solr",
+  "cat": "data",
+  "how": "easy",
+  "desc": "힙 · 검색 건수와 속도 · 코어별 문서 수 · 디스크",
+  "read": "solr-json",
+  "port": 8983,
+  "path": "/solr/admin/metrics?wt=json&group=jvm,node,core&prefix=memory.heap,gc.,threads.count,os.processCpuLoad,CONTAINER.fs,QUERY./,UPDATE./,INDEX.sizeInBytes,SEARCHER.searcher.numDocs",
+  "limit": "Solr 8 의 관리 API 를 읽습니다. 이 주소는 로그인 설정이 없으면 누구나 열 수 있으니 8983 포트는 방화벽으로 막아 두세요. 색인 항목에는 이전 버전 · 폴더 · 바로가기도 들어가 화면의 파일 수와 다를 수 있습니다. 95% 응답 시간은 Solr 가 최근 몇 분을 가중해 계산한 값입니다.",
+  "values": {
+    "heapUsed": { "metric": "solr_heap_used", "div": 1048576 },
+    "heapMax": { "metric": "solr_heap_max", "div": 1048576 },
+    "heapPct": { "pct": ["heapUsed", "heapMax"] },
+    "cpu": { "metric": "solr_cpu" },
+    "threads": { "metric": "solr_threads" },
+    "gc": { "metric": "solr_gc_ms_total", "calc": "rate" },
+    "qps": { "metric": "solr_core_queries_total", "calc": "rate" },
+    "ups": { "metric": "solr_core_updates_total", "calc": "rate" },
+    "qerr": { "metric": "solr_core_queries_errors_total", "calc": "recent" },
+    "uerr": { "metric": "solr_core_updates_errors_total", "calc": "recent" },
+    "p95": { "metric": "solr_core_query_p95_ms", "agg": "max" },
+    "docs": { "metric": "solr_core_docs" },
+    "free": { "metric": "solr_disk_free", "div": 1073741824 },
+    "size": { "metric": "solr_disk_size", "div": 1073741824 },
+    "freePct": { "pct": ["free", "size"] }
+  },
+  "need": ["heapUsed"],
+  "kpis": [
+    { "value": "qps", "title": "초당 검색", "unit": "건" },
+    { "value": "p95", "title": "검색 응답 (95%)", "unit": "ms" },
+    { "value": "qerr", "title": "검색 에러 (최근 5분)", "unit": "건" },
+    { "value": "uerr", "title": "색인 에러 (최근 5분)", "unit": "건" },
+    { "value": "docs", "title": "색인 항목 수", "unit": "개" },
+    { "value": "heapUsed", "of": "heapMax", "title": "힙 메모리", "unit": "MB" },
+    { "value": "free", "of": "size", "title": "남은 디스크", "unit": "GB" },
+    { "value": "threads", "title": "스레드", "unit": "개" }
+  ],
+  "charts": [
+    { "value": "qps", "title": "초당 검색", "unit": "건/초" },
+    { "value": "p95", "title": "검색 응답 (95%)", "unit": "ms" },
+    { "value": "ups", "title": "초당 색인", "unit": "건/초" },
+    { "value": "heapPct", "title": "힙 메모리", "unit": "%" },
+    { "value": "cpu", "title": "CPU", "unit": "%" },
+    { "value": "gc", "title": "GC 에 쓴 시간", "unit": "ms/초" },
+    { "value": "docs", "title": "색인 항목 수", "unit": "개" },
+    { "value": "freePct", "title": "남은 디스크", "unit": "%" }
+  ],
+  "table": {
+    "title": "코어 목록",
+    "name": "코어",
+    "by": ["core"],
+    "sort": "docs",
+    "cols": [
+      { "id": "docs", "title": "색인 항목", "unit": "개", "metric": "solr_core_docs" },
+      { "id": "size", "title": "크기", "unit": "MB", "metric": "solr_core_bytes", "div": 1048576 },
+      { "id": "qps", "title": "초당 검색", "unit": "건", "metric": "solr_core_queries_total", "calc": "rate" },
+      { "id": "p95", "title": "95% 응답", "unit": "ms", "metric": "solr_core_query_p95_ms" },
+      { "id": "qerr", "title": "검색 에러(5분)", "unit": "건", "metric": "solr_core_queries_errors_total", "calc": "recent", "zero": true }
+    ],
+    "states": [{ "if": [["qerr", ">", 0]], "text": "검색 에러", "level": "warning" }],
+    "ok": "정상"
+  },
+  "alerts": [
+    { "id": "heap", "title": "힙 메모리가 가득 참", "value": "heapPct", "op": ">", "limit": 90, "for": 300, "level": "serious", "unit": "%" },
+    { "id": "disk", "title": "디스크 부족", "value": "freePct", "op": "<", "limit": 15, "for": 0, "level": "serious", "unit": "%" },
+    { "id": "qerr", "title": "검색 에러", "value": "qerr", "op": ">", "limit": 10, "for": 0, "level": "warning" },
+    { "id": "uerr", "title": "색인 에러", "value": "uerr", "op": ">", "limit": 0, "for": 0, "level": "warning" }
+  ]
+}
