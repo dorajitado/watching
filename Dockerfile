@@ -7,6 +7,9 @@ WORKDIR /app
 COPY collector collector
 COPY agent agent
 COPY web web
+# AI 조사가 사용법 질문에 답할 때 읽는다
+COPY README.md ./
+COPY docs/guide.html docs/
 ENV NODE_ENV=production NODE_NO_WARNINGS=1 WATCHING_DOCKER=1 WATCHING_HOST=0.0.0.0 WATCHING_DATA=/data WATCHING_PROJECT_FILE=/data/project.json
 USER node
 VOLUME /data

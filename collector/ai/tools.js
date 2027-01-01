@@ -2,6 +2,7 @@
 // 화면이 쓰는 조회 주소를 그대로 부른다(ask). 그래서 질문한 사람이 볼 수 없는 대상은 여기서도 나오지 않는다.
 // 이미 모아 둔 데이터만 읽고, 운영 서버나 DB 에는 접속하지 않는다.
 const { sqlShape } = require('./mask');
+const guide = require('./guide');
 
 const KINDS = { app: '애플리케이션', server: '서버', db: '데이터베이스', web: '웹사이트(방문자 브라우저)', url: 'URL 확인', mw: '미들웨어', net: '네트워크 장비', job: '정기 작업', game: '게임' };
 const LEVEL = { warning: '주의', serious: '경고', critical: '심각', good: '해소', info: '알림' };
@@ -25,6 +26,9 @@ const DEFS = [
   tool('server_processes', '서버에서 CPU 와 메모리를 많이 쓴 프로그램.', { name: str('서버 이름'), at: str('이 시각의 것. 비우면 지금') }, ['name']),
   tool('releases', '애플리케이션의 배포 기록과, 마지막 배포 앞뒤의 속도 · 에러 비교, 배포 무렵에만 남은 로그.', { ...APP }, ['name']),
   tool('runtime', '애플리케이션 프로세스의 상태: 메모리, GC, 이벤트 루프 지연, 스레드, DB 커넥션 풀이 가득 찼는지.', { ...APP, ...RANGE }, ['name']),
+  tool('add_guide', 'Watching 에 지켜볼 것을 추가하는 방법: 순서, 명령, 필요한 권한, 안 될 때 확인할 것. "추가" · "설치" · "연결" · "붙이는" 방법을 물으면 쓴다. 종류를 몰라도 쓸 수 있다.', { what: str('추가하려는 것. 예: MySQL, nginx, Java, 서버. 질문에 적힌 말 그대로'), os: str('실행하는 PC', { enum: ['linux', 'windows'] }), place: str('어디에서 도는지. same 은 수집 서버와 같은 PC', { enum: ['same', 'other', 'docker'] }) }, ['what']),
+  tool('connections', '대상마다 데이터가 들어오고 있는지, 마지막으로 받은 때, 안 들어오는 까닭. 수집 서버가 거부한 데이터. "추가했는데 데이터가 안 온다", "목록에 안 나온다"고 하면 add_guide 와 함께 쓴다.'),
+  tool('how_to', 'Watching 의 사용법을 설명서와 화면 설명에서 찾는다: 알림 기준 · 메일 · Slack, 로그 연결, 에이전트 업데이트, 사용자, 보관 기간, 어느 화면에서 하는지.', { question: str('찾을 말. 예: 알림 기준 바꾸기') }, ['question']),
   tool('web_summary', '웹사이트 방문자가 겪은 속도, 느린 페이지, 화면 에러, 서버 호출.', { name: str('웹사이트 이름'), ...RANGE }, ['name']),
 ];
 
@@ -49,17 +53,18 @@ function fit(data, max) {
 }
 
 const UNIT = {
-  app: { tps: '초당 요청', avg: '평균 응답(ms)', err: '에러 수', errRate: '에러율(%)', active: '처리 중인 요청' },
+  app: { tps: '초당 요청(건/초)', avg: '평균 응답(ms)', err: '에러 수(칸마다 센 수)', errRate: '에러율(%)', active: '처리 중인 요청' },
   server: { cpu: 'CPU(%)', mem: '메모리(%)', disk: '가장 찬 디스크(%)', ioUtil: '디스크 사용률(%)', iow: '디스크 대기(%)', wa: 'CPU 의 입출력 대기(%)', st: '가상 머신에 빼앗긴 CPU(%)', swap: '스왑(%)', rx: '받은 양(바이트/초)', tx: '보낸 양(바이트/초)', gpu: 'GPU(%)', gpuMem: 'GPU 메모리(%)' },
-  db: { conn: '접속 수', maxConn: '접속 한도', tps: '초당 트랜잭션', qps: '초당 쿼리', hit: '캐시 적중률(%)', active: '실행 중 세션', waiting: '락 대기 세션', idleTx: '트랜잭션을 연 채 쉬는 세션', deadlocks: '교착', slowN: '느린 쿼리 수', lag: '복제 지연(초)', down: '응답 없음', rowsRead: '읽은 줄/초', rowsWrite: '쓴 줄/초' },
+  db: { conn: '접속 수', maxConn: '접속 한도', tps: '초당 트랜잭션', qps: '초당 쿼리', hit: '캐시 적중률(%)', active: '실행 중 세션', waiting: '락 대기 세션', idleTx: '트랜잭션을 연 채 쉬는 세션', deadlocks: '교착(칸마다 센 수)', slowN: '느린 쿼리(칸마다 센 수)', lag: '복제 지연(초)', down: '응답 없음', rowsRead: '읽은 줄/초', rowsWrite: '쓴 줄/초' },
   web: { pv: '분당 페이지 뷰', load: '화면 뜨는 시간(ms)', err: '분당 화면 에러', ajaxAvg: '서버 호출 평균(ms)' },
   url: { ms: '응답시간(ms)', mx: '가장 긴 응답(ms)', up: '성공률(%)' },
-  net: { inBps: '받은 양(bps)', outBps: '보낸 양(bps)', up: '켜진 포트', down: '응답 없음', errs: '포트 에러' },
+  net: { inBps: '받은 양(bps)', outBps: '보낸 양(bps)', up: '켜진 포트', down: '응답 없음', errs: '포트 에러(칸마다 센 수)' },
 };
 // 그 DB 에만 있는 지표 (Oracle · SQL Server). 화면의 이름은 web/views/db/db-engines.js 에 있다. 여기에 없는 것은 받은 이름 그대로 준다
 const DB_MORE = { execs: '초당 SQL 실행', hardParse: '초당 하드 파싱', redo: '리두 발생량(바이트/초)', readBytes: '디스크 읽기(바이트/초)', sga: 'SGA 메모리(바이트)', pga: 'PGA 메모리(바이트)', ple: '페이지가 메모리에 머무는 시간(초)', compiles: '초당 컴파일', reads: '초당 페이지 읽기', writes: '초당 페이지 쓰기', log: '로그 쓰기(바이트/초)', mem: '쓰는 메모리(바이트)', grants: '메모리를 기다리는 쿼리' };
 const dbUnits = (rows) => ({ ...UNIT.db, ...Object.fromEntries(Object.keys(rows[0] || {}).filter((k) => k.startsWith('x_')).map((k) => [k, DB_MORE[k.slice(2)] || k.slice(2)])) });
 // 시간순 값을 요약하고 24칸으로 줄인다. 잠깐 튄 값이 사라지지 않게 가장 큰 값과 시각은 줄이기 전의 것으로 적는다
+const COUNT = /칸마다 센 수/; // 평균을 내면 뜻이 없는 것: 합계로 준다
 function series(rows, names, at) {
   const keys = Object.keys(names).filter((k) => rows.some((r) => Number.isFinite(Number(r[k])) && r[k] != null));
   if (!keys.length) return { 안내: '이 기간에 기록이 없습니다' };
@@ -67,14 +72,17 @@ function series(rows, names, at) {
   for (const k of keys) {
     const v = rows.filter((r) => r[k] != null).map((r) => [Number(r[k]), r.t]);
     const top = v.reduce((a, b) => (b[0] > a[0] ? b : a));
+    if (COUNT.test(names[k])) { 요약[names[k]] = { 합계: r2(v.reduce((a, b) => a + b[0], 0)), 가장_많은_칸: r2(top[0]), 그_시각: at(top[1]) }; continue; }
     요약[names[k]] = { 최소: r2(Math.min(...v.map((x) => x[0]))), 평균: r2(v.reduce((a, b) => a + b[0], 0) / v.length), 최대: r2(top[0]), 최대_시각: at(top[1]), 마지막: r2(v[v.length - 1][0]) };
   }
   const main = keys.filter((k) => rows.some((r) => Number(r[k]))).slice(0, 8), n = Math.max(1, Math.ceil(rows.length / 24)), 줄 = [];
   for (let i = 0; i < rows.length; i += n) {
     const part = rows.slice(i, i + n);
-    줄.push([at(part[0].t), ...main.map((k) => { const v = part.filter((r) => r[k] != null).map((r) => Number(r[k])); return v.length ? r2(v.reduce((a, b) => a + b, 0) / v.length) : null; })]);
+    줄.push([at(part[0].t), ...main.map((k) => { const v = part.filter((r) => r[k] != null).map((r) => Number(r[k])); return v.length ? r2(v.reduce((a, b) => a + b, 0) / (COUNT.test(names[k]) ? 1 : v.length)) : null; })]);
   }
-  return { 요약, 추이: { 열: ['시각', ...main.map((k) => names[k])], 줄 } };
+  const has = rows.filter((r) => keys.some((k) => r[k] != null)), sec = keys.some((k) => /초당|\/초/.test(names[k]));
+  const cell = rows.reduce((m, r, i) => (i && r.t > rows[i - 1].t ? Math.min(m, r.t - rows[i - 1].t) : m), HOUR), end = has[has.length - 1].t + (rows.length > 1 ? cell : 0); // 줄의 시각은 칸이 시작한 때다
+  return { 자료가_있는_때: `${at(has[0].t)} ~ ${at(Math.max(has[has.length - 1].t, Math.min(end, Date.now())))} (이 밖의 시간은 기록이 없어 알 수 없습니다)`, ...(sec ? { 단위: '"초당"과 "/초"는 1초에 몇인지입니다. 시간당이나 분당이 아닙니다' } : {}), 요약, 추이: { 열: ['시각', ...main.map((k) => names[k])], 줄 } };
 }
 
 class Miss extends Error {} // 모델이 고쳐서 다시 부를 수 있는 잘못
@@ -120,6 +128,17 @@ async function run(name, a, ctx) {
   const see = (kind, n, page, what, more) => ({ kind, name: n, page, from: Math.round(from), to: Math.round(to), label: `${label(kind, n)} ${what}`, ...more });
   const give = (say, ref, data) => ({ say, ref, data: drop({ 안내: note, ...data }) });
 
+  // ---------- 사용법 ----------
+  if (['add_guide', 'connections', 'how_to'].includes(name)) {
+    const admin = me.role === 'admin', p = await get('/api/project'), project = { port: p.port, external: p.external, platform: p.platform, tls: p.tls };
+    const list = S.mwmon.catalog(false).list.map((t) => (t.own ? guide.ownTemplate(t) : t));
+    const x = name === 'add_guide' ? guide.add(text('what', 500), { list, os: text('os', 20), place: text('place', 20), project, admin })
+      : name === 'how_to' ? guide.howTo(text('question', 500), (k) => (admin || !['audit', 'system', 'ai'].includes(k)) && !(S.scoped(me) && ['report', 'usage', 'audit', 'system', 'api'].includes(k)), admin)
+      : guide.connections(S, me, (k, n) => S.can(me, k, n), project, at);
+    // 추가 방법과 사용법은 제품의 글뿐이라 가릴 것이 없다. 가리면 계정을 만드는 SQL 이 틀린 명령이 된다
+    return { ...give(x.say, x.ref, { 답하는_법: name === 'connections' ? '' : '"결론" · "근거" · "해결 방법" 제목을 쓰지 않습니다. 여는_곳을 먼저 말하고, 할 일을 번호 순서로 짧게 적습니다', ...x.data }), ours: name !== 'connections' };
+  }
+
   if (name === 'overview') {
     const { firing } = await get('/api/firing');
     const list = [...S.targets.values()].filter((t) => S.can(me, t.kind, t.name)), seen = {};
@@ -148,7 +167,7 @@ async function run(name, a, ctx) {
     const n = target(kind, text('name'));
     const ref = see(kind, n, 'dash', '추이'), say = `${n} 지표`;
     if (kind === 'db') { const { rows } = await get(`/api/db/${enc(n)}?${span}`); return give(say, ref, { 기간, ...series(rows, dbUnits(rows), at) }); }
-    if (kind === 'net') { const v = await get(`/api/net/${enc(n)}?${span}`); return give(say, ref, { 기간, ...series(v.rows, UNIT.net, at), 장비: series(v.health, { cpu: 'CPU(%)', mem: '메모리(%)', temp: '온도' }, at).요약 }); }
+    if (kind === 'net') { const v = await get(`/api/net/${enc(n)}?${span}`); return give(say, ref, { 기간, ...series(v.rows, UNIT.net, at), 장비: series(v.health, { cpu: 'CPU(%)', mem: '메모리(%)', temp: '온도(°C)' }, at).요약 }); }
     if (kind === 'job') { const v = await get(`/api/job/${enc(n)}?${span}`); return give(say, ref, { 기간, 상태: v.state, 실행_기록: v.history.slice(0, 40).map((h) => drop({ 시각: at(h.t), 걸린_ms: h.ms, 결과: h.ok ? '성공' : '실패', 종료_코드: h.code, 메모: clip(h.note, 200) })) }); }
     if (kind === 'mw') {
       const v = await get(`/api/mw/${enc(n)}?${span}`), names = Object.fromEntries(v.values.map((x) => [x.id, x.title + (x.unit ? `(${x.unit})` : '')]));
@@ -159,10 +178,12 @@ async function run(name, a, ctx) {
 
   if (name === 'app_stats' || name === 'app_errors') {
     const n = target('app', text('name')), d = await get(`/api/app/${enc(n)}/stats?${span}`);
-    if (name === 'app_errors') return give(`${n} 에러`, see('app', n, 'err', '에러'), { 기간, 전체_요청: d.total, 에러: d.errors.length ? d.errors.slice(0, 20).map((e) => drop({ 내용: clip(e.message, 400), 횟수: e.count, 처음: at(e.first), 마지막: at(e.last), 기능: e.service, 예: e.id })) : '없음', 기능별: d.services.filter((s) => s.errors).slice(0, 12).map((s) => ({ 기능: s.service, 요청: s.count, 에러: s.errors })) });
+    // 요청 기록은 통계보다 먼저 지워진다. 지워진 때를 "에러가 없었다"고 말하지 않도록 화면과 같이 밝힌다
+    const gone = d.txFrom >= d.to && d.total > 0, 기록이_남은_때 = gone ? '이 기간의 요청 기록은 보관 기간이 지나 지워졌습니다' : d.long ? `${at(d.txFrom)}부터. 그 앞의 에러 내용 · SQL · 외부 호출은 지워져 여기에 없습니다` : '';
+    if (name === 'app_errors') return give(`${n} 에러`, see('app', n, 'err', '에러'), { 기간, 기록이_남은_때, 전체_요청: gone ? d.total : d.seen ?? d.total, ...(gone ? {} : { 기능별: (await get(`/api/app/${enc(n)}/errors?${span}`)).services.slice(0, 12).map((s) => ({ 기능: s.service, 요청: s.all, 에러: s.n })) }), 에러: gone ? '알 수 없음 (기록이 지워짐)' : d.errors.length ? d.errors.slice(0, 20).map((e) => drop({ 내용: clip(e.message, 400), 횟수: e.count, 처음: at(e.first), 마지막: at(e.last), 기능: e.service, 예: e.id })) : '없음' });
     const by = (x) => (x.count || 0) * (x.avg || 0), sort = (l) => [...(l || [])].sort((x, y) => by(y) - by(x));
     return give(`${n} 통계`, see('app', n, 'stats', '통계'), {
-      기간, 전체_요청: d.total,
+      기간, 기록이_남은_때, 전체_요청: d.total,
       기능: sort(d.services).slice(0, 15).map((s) => drop({ 기능: s.service, 횟수: s.count, 평균_ms: r2(s.avg), p95_ms: r2(s.p95), 최대_ms: r2(s.max), 에러: s.errors, 그중_SQL_평균_ms: r2(s.sqlAvg), 그중_외부호출_평균_ms: r2(s.apiAvg) })),
       SQL: sort(d.sqls).slice(0, 12).map((s) => drop({ SQL: clip(sqlShape(s.sql), 400), 곳: s.target, 횟수: s.count, 평균_ms: r2(s.avg), 최대_ms: r2(s.max), 에러: s.errors })),
       외부_호출: sort(d.apis).slice(0, 8).map((s) => drop({ 호출: clip(s.name || s.api || s.url, 200), 곳: s.target, 횟수: s.count, 평균_ms: r2(s.avg), 최대_ms: r2(s.max), 에러: s.errors })),
@@ -203,7 +224,7 @@ async function run(name, a, ctx) {
     const m = (d.last && d.last.m) || {}, blind = !!d.last && !d.last.down && !d.last.sessions.length && d.last.limits.includes('process');
     const full = ((d.stats && d.stats.spaces) || []).filter((x) => x.max > 0 && x.used / x.max >= 0.8).sort((x, y) => y.used / y.max - x.used / x.max);
     return give(`${n} 데이터베이스`, see('db', n, 'sessions', '세션 · 락', { at: s.t || undefined }), {
-      기간, 제품: d.info && `${d.info.engine} ${d.info.version}`, 지금: drop({ 접속: m.conn, 접속_한도: m.maxConn, 초당_쿼리: r2(m.qps), 캐시_적중률: r2(m.hit) }), 기간_요약: series(d.rows, dbUnits(d.rows), at).요약,
+      기간, 제품: d.info && `${d.info.engine} ${d.info.version}`, 지금: drop({ 접속: m.conn, 접속_한도: m.maxConn, 초당_쿼리: r2(m.qps), 캐시_적중률: r2(m.hit) }), ...(({ 자료가_있는_때, 단위, 요약 }) => ({ 자료가_있는_때, 단위, 기간_요약: 요약 }))(series(d.rows, dbUnits(d.rows), at)),
       권한_부족: blind ? '모니터링 계정의 권한이 모자라 다른 세션과 락을 볼 수 없습니다. 세션과 락이 0 으로 보여도 없다는 뜻이 아닙니다' : '',
       거의_찬_저장_공간: full.slice(0, 8).map((x) => ({ 이름: x.name, 종류: { data: '데이터', log: '로그', temp: '임시', undo: 'UNDO' }[x.kind], 사용률: r2((x.used / x.max) * 100) })),
       느린_쿼리: d.slow.slice(0, 8).map((q) => drop({ SQL: clip(sqlShape(q.shape || q.sample), 500), 횟수: q.n, 평균_ms: r2(q.avg), 최대_ms: r2(q.max), 락을_기다린_횟수: q.locked })),

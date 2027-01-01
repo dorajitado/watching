@@ -34,7 +34,7 @@
     drawBase();
     if (!CAT) { if (!asked) { asked = true; loadCatalog(); } $('addCat').innerHTML = '<div class="empty">제품 목록을 불러오는 중…</div>'; return; }
     const q = $('addQ').value.trim().toLowerCase();
-    const hit = CAT.list.filter((t) => (cat === 'all' || t.cat === cat) && (!q || `${t.name} ${t.desc} ${(CATS.find((c) => c[0] === t.cat) || ['', ''])[1]}`.toLowerCase().includes(q)));
+    const hit = CAT.list.filter((t) => (cat === 'all' || t.cat === cat) && (!q || `${t.name} ${t.desc} ${AddGuide.MW_WORDS[t.id] || ''} ${(CATS.find((c) => c[0] === t.cat) || ['', ''])[1]}`.toLowerCase().includes(q)));
     const html = CATS.slice(1).map(([c, n]) => {
       const l = hit.filter((t) => t.cat === c).sort((a, b) => a.name.localeCompare(b.name, 'en'));
       return l.length ? `<h3 class="sect">${n}</h3><div class="kinds cat">${l.map((t) => `<button type="button" data-tpl="${esc(t.id)}"><b>${esc(t.name)}</b><span>${esc(t.desc)}</span>${how(t.how)}</button>`).join('')}</div>` : '';
@@ -46,14 +46,16 @@
   $('addQ').addEventListener('input', () => { if ($('addQ').value && cat !== 'all') setCat('all'); else renderCatalog(); });
   function setCat(c) { cat = c; for (const b of $('addCats').children) b.setAttribute('aria-pressed', b.dataset.cat === c); renderCatalog(); }
   $('addCats').addEventListener('click', (e) => { const b = e.target.closest('[data-cat]'); if (b) setCat(b.dataset.cat); });
-  $('addCat').addEventListener('click', (e) => {
-    const b = e.target.closest('[data-tpl]');
-    const t = b && CAT.list.find((x) => x.id === b.dataset.tpl);
+  $('addCat').addEventListener('click', (e) => { const b = e.target.closest('[data-tpl]'); if (b) openTpl(b.dataset.tpl); });
+  // 제품 하나의 추가 화면을 연다 (목록에서 누르거나, AI 의 답에 붙은 단추로)
+  window.openTpl = async (id) => {
+    if (!CAT) await loadCatalog();
+    const t = CAT && showing('add') && CAT.list.find((x) => x.id === id);
     if (!t) return;
     setup = { t, res: null, picks: null };
     showSetup();
     document.querySelector('.body').scrollTop = 0;
-  });
+  };
 
   // ====================================================================
   // 준비 → 주소 → 확인 → 추가
@@ -78,10 +80,10 @@
       return;
     }
     let n = 0;
-    const addr = `http://<서버 주소>${t.port ? ':' + t.port : ''}${t.path || ''}`;
+    const addr = AddGuide.mwAddr(t);
     box.innerHTML = `<div class="row c2 set"><form class="panel guide" id="mwForm" autocomplete="off"><h2>${esc(t.name)}${t.pick ? '' : ' 추가'} ${how(t.how)}</h2>
       ${t.prep ? `<div class="stp"><b>${++n}. 준비</b><div>${esc(t.prep.text)}</div><pre>${esc(filled(t.prep.code))}</pre></div>` : ''}
-      <div class="stp"><b>${++n}. 주소 입력</b><label>이름<input class="inp" id="mwName" maxlength="40" value="${esc(freeName(t.pick ? 'app' : t.id))}"></label><label>주소<input class="inp mono" id="mwUrl" maxlength="500" placeholder="${esc(addr)}" spellcheck="false"></label><span class="note">수집 서버에서 접속할 수 있는 주소여야 합니다. ${t.port ? `포트는 보통 ${t.port}입니다. ` : ''}뒤의 <span class="mono">${esc(t.path || '/metrics')}</span> 는 빼도 됩니다.</span></div>
+      <div class="stp"><b>${++n}. 주소 입력</b><label>이름<input class="inp" id="mwName" maxlength="40" value="${esc(freeName(t.pick ? 'app' : t.id))}"></label><label>주소<input class="inp mono" id="mwUrl" maxlength="500" placeholder="${esc(addr)}" spellcheck="false"></label><span class="note">${esc(AddGuide.mwNote(t))}</span></div>
       <div class="stp"><b>${++n}. 확인</b><div class="quick"><button class="btn primary" type="submit" id="mwCheck">연결 확인</button><span id="mwRes" role="status"><span class="note">추가하기 전에 값이 읽히는지 먼저 봅니다</span></span></div><div id="mwPrev"></div></div>
       ${t.limit ? `<div class="lim">${esc(t.limit)}</div>` : ''}
       <div class="quick" style="margin-top:14px"><button class="btn primary" type="button" id="mwAdd" disabled>추가</button><button class="btn" type="button" data-back>취소</button><span id="mwAddMsg" role="status"></span></div></form>

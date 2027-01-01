@@ -307,7 +307,7 @@ module.exports = function createMwmon(S) {
   // ---------- 화면에 줄 것 ----------
   const sparkMax = (sec) => Math.max(5, Math.ceil(300 / sec)); // 카드의 작은 선은 최근 5분
   const conf = (e) => { const tpl = tplOf(e); return { tpl: e.tpl, product: tpl ? tpl.name : e.tpl, url: e.url, interval: e.interval, kpis: (tpl && tpl.kpis) || [], line: tpl && tpl.charts && tpl.charts[0] ? { value: tpl.charts[0].value, title: tpl.charts[0].title } : null }; };
-  const rawOf = (t, admin) => ({ id: t.id, name: t.name, cat: t.cat || 'etc', how: t.how || 'easy', desc: t.desc || '', port: t.port, path: t.path, prep: t.prep, logs: t.logs, limit: t.limit, guide: t.guide, pick: !!t.pick, kpis: t.kpis || [], charts: t.charts || [], table: t.table ? { title: t.table.title } : null, alerts: t.read ? alertsOf({}, t.pick ? { ...t, values: {}, charts: [], alerts: [] } : t).map((a) => ({ id: a.id, title: a.title, level: a.level, for: a.for, about: aboutOf(a) })) : [] });
+  const rawOf = (t, admin) => ({ id: t.id, ...(t.own ? { own: true } : {}), name: t.name, cat: t.cat || 'etc', how: t.how || 'easy', desc: t.desc || '', port: t.port, path: t.path, prep: t.prep, logs: t.logs, limit: t.limit, guide: t.guide, pick: !!t.pick, kpis: t.kpis || [], charts: t.charts || [], table: t.table ? { title: t.table.title } : null, alerts: t.read ? alertsOf({}, t.pick ? { ...t, values: {}, charts: [], alerts: [] } : t).map((a) => ({ id: a.id, title: a.title, level: a.level, for: a.for, about: aboutOf(a) })) : [] });
   function aboutOf(a) {
     const wait = a.for ? ` · ${a.for}초 이상 이어질 때` : '';
     if (a.about || a.text) return (a.about || a.text) + wait;
@@ -323,6 +323,11 @@ module.exports = function createMwmon(S) {
       put, test, poll,
       catalog: (admin) => ({ list: templates.all().map((t) => rawOf(t)), errors: admin ? templates.errors() : [] }),
       snapshot: () => Object.fromEntries(S.mws.map((e) => { const L = live.get(e.name); return [e.name, { ...conf(e), last: (L && L.last) || null, spark: L ? L.spark : [], firing: firingOf(e.name, alertsOf(e, tplOf(e))) }]; })),
+      // 켜진 알림이 실제로는 언제부터였는지 셈할 때 쓴다: 알림마다 켜지기까지 기다리는 시간(초)과, 지켜보기 시작한 때
+      waits(name) {
+        const e = S.mws.find((x) => x.name === name);
+        return e ? { every: e.interval, first: db.prepare('SELECT MIN(t) AS t FROM mw_samples WHERE name = ?').get(name).t, alerts: Object.fromEntries(alertsOf(e, tplOf(e)).map((a) => [keyOf(name, a.id), a.for || 0])) } : null;
+      },
       view(name, from, to) {
         const e = S.mws.find((x) => x.name === name);
         if (!e) return null;

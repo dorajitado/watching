@@ -3,6 +3,9 @@
 !collector
 !agent
 !web
+!README.md
+!docs
+docs/*.pdf
 collector/project.json
 collector/data
 **/*.pem
