@@ -266,20 +266,21 @@ const TELL = /(?:화면에서|단추).{0,12}복사|관리자에게만 보입니�
 const TAG = /^\s*(?:[-*•]\s+)?((?:[가-힣]|Linux|Windows|macOS|Java|Node\.js|Python|Tomcat)[^:"'`=]{0,30}):(?:\s+(\S.*))?$/i;
 // 모델이 자료의 이름(여는_곳)이나 화면이 그리지 않는 꾸밈(*기울임*, [주소](주소))을 그대로 적기도 한다.
 // 별표는 SQL(ON *.*) · 경로(*.log) · 크론에도 쓰이므로, 앞이 빈칸이고 안이 우리말 글일 때만 꾸밈으로 본다
-const TOOL = { overview: '전체 현황', alerts: '알림 기록', metrics: '지표', app_stats: '애플리케이션 통계', app_errors: '애플리케이션 에러', find_requests: '요청 찾기', request_detail: '요청 상세', logs: '로그', database: '데이터베이스', server_processes: '서버 프로세스', releases: '배포 기록', runtime: '프로세스 상태', add_guide: '대상 추가 안내', connections: '관리 > 에이전트', how_to: '사용법 안내', web_summary: '웹사이트 요약' };
-// 모델이 조회 도구의 이름을 화면 이름처럼 쓰면 사람이 아는 말로 바꾼다. 흔한 영어 낱말은 "화면 · 메뉴 · 도구"가 뒤따를 때만 바꾼다
-const TOOLED = new RegExp(`(?<![\\w./-])([\`"']?)(${Object.keys(TOOL).join('|')})\\1(?![\\w./-])(\\s?(?:화면|메뉴|탭|도구))?`, 'g');
-const untool = (s) => s.replace(TOOLED, (m, q, n, next) => (next || n.includes('_') ? TOOL[n] + (next || '') : m));
+const TOOL = { overview: '전체 현황', alerts: '알림 기록', metrics: '지표', app_stats: '애플리케이션 통계', app_errors: '애플리케이션 에러', find_requests: '요청 찾기', request_detail: '요청 상세', logs: '로그', database: '데이터베이스', server_processes: '서버 프로세스', releases: '배포 기록', runtime: '프로세스 상태', add_guide: '대상 추가 안내', connections: '관리 > 에이전트', how_to: '사용법 안내', web_summary: '웹사이트 요약 정보' };
+// 모델이 조회 도구의 이름을 화면 이름처럼 쓰면 사람이 아는 말로 바꾼다. 고객의 테이블이나 명령 이름일 수도 있으므로
+// "화면 · 메뉴 · 도구"가 뒤따르거나, 도구에만 있는 이름(밑줄)에 조사가 붙고 조회한 내용에는 없던 때만 바꾼다
+const TOOLED = new RegExp(`(?<![\\w./-]|[A-Za-z]\\s)(\`|"|'|\\*\\*|)(${Object.keys(TOOL).join('|')})\\1(?![\\w./-])(\\s?(?:화면|메뉴|탭|도구|조회|결과)|\\s?(?:에서|으로|로|를|는|가|의)(?![가-힣]))?`, 'g');
+const untool = (s, seen) => s.replace(TOOLED, (m, q, n, next) => (!next || new RegExp(`(?<!"조회":")\\b${n}\\b`).test(seen) && n.includes('_') ? m : /화면|메뉴|탭|도구|조회|결과/.test(next) ? (n === 'connections' && /조회|결과|도구/.test(next) ? '연결 상태' : TOOL[n]) + next : n.includes('_') ? TOOL[n] + next.trim() : m));
 function neat(text, seen) {
   const keys = [...new Set([...seen.matchAll(/"([가-힣]+(?:_[가-힣]+)+)":/g)].map((m) => m[1]))].sort((a, b) => b.length - a.length);
-  const fix = (s) => untool(s).split(/(`[^`]*`)/).map((x, i) => (i % 2 ? x : keys.reduce((y, k) => y.replace(new RegExp(`(?<![가-힣_])${k}(?!_)`, 'g'), k.replace(/_/g, ' ')), x)
+  const fix = (s) => untool(s, seen).replace(/^(\s*)\*\*\s*(#{1,4}\s[^*\n]+?)\s*\*\*\s*$/, '$1$2').split(/(`[^`]*`)/).map((x, i) => (i % 2 ? x : keys.reduce((y, k) => y.replace(new RegExp(`(?<![가-힣_])${k}(?!_)`, 'g'), k.replace(/_/g, ' ')), x)
     .replace(/\[([^\[\]]+)\]\((https?:\/\/[^\s()]+)\)/g, (_, t, u) => (t === u ? u : `${t} (${u})`))
     .replace(/(^|\s)\*(?=[가-힣])([^*\n]*[가-힣.!?)])\*(?=$|[\s.,:!?)]|[가-힣])/g, '$1$2'))).join('');
   let code = '';
-  return text.split('\n').map((l) => { const f = /^\s*(```|~~~)/.exec(l); if (f && (!code || code === f[1])) { code = code ? '' : f[1]; return l; } return code || /^(?: {4}|\t)/.test(l) ? l : fix(l); }).join('\n');
+  return text.split('\n').map((l) => { const f = /^\s*(```|~~~)/.exec(l); if (f && (!code || code === f[1])) { code = code ? '' : f[1]; return l; } return code || /^(?: {4}|\t)(?!\s*(?:[-*+]|\d+[.)])\s+\S*[가-힣*`])/.test(l) ? l : fix(l); }).join('\n');
 }
 // 안내에 이어서 하는 말(고맙다는 인사, 안내한 명령이나 칸을 묻는 것). 장애가 아니므로 자료를 미리 모으지 않는다
-const chatty = (q) => /^(?:고마|고맙|감사|네|넵|예|응|알겠|오케이|ok|thank)/i.test(q.trim()) || /npm|명령|설치|실행했|비밀번호[는은]|뭘 넣|무엇을 넣|칸에/.test(q) && !TROUBLE.test(same(q));
+const chatty = (q) => { const s = same(q).trim(); return !TROUBLE.test(s) && (/^(?:(?:고마[워웠]|고맙|감사(?:합|해|드)|알겠|thank)[^\n]{0,24}|(?:네|넵|예|응|오케이|ok|감사)[\s.,!~]*)$/i.test(s) || /npm|[뭘뭐]\s?(?:을\s?)?넣|무엇을 넣|칸에|비밀번호[는은] (?:뭐|뭘|무엇|어떤)|명령[을이어]?\s?(?:을\s)?(?:실행|입력|쳤)/.test(s)); };
 const unmix = (text) => text.replace(/^```([^\n`]*)\n([\s\S]*?)\n?```$/gm, (all, lang, body) => {
   const out = []; let run = [], moved = false;
   const flush = () => { if (run.some((l) => l.trim())) out.push(`\`\`\`${lang}`, ...run, '```'); run = []; };
