@@ -4,7 +4,7 @@
 // 화면(DOM)을 직접 만지지 않는다. 서버에서도 읽히기 때문이다.
 ((root, make) => { if (typeof module === 'object' && module.exports) module.exports = make(); else root.AddGuide = make(); })(typeof self === 'undefined' ? this : self, () => {
   const KINDS = [
-    ['server', '서버', 'CPU · 메모리 · 디스크 · 프로세스', '명령 한 줄', '리눅스 윈도우 linux windows ubuntu centos 우분투 pc 호스트 gpu server machine host'],
+    ['server', '서버', 'CPU · 메모리 · 디스크 · 프로세스', '명령 한 줄', '리눅스 윈도우 linux windows ubuntu centos 우분투 pc 호스트 gpu 맥북 server machine host'],
     ['app', '애플리케이션', '요청별 응답시간 · SQL · 에러', '명령 두 줄 · 코드 수정 없음', 'java 자바 spring boot 스프링 jsp tomcat 톰캣 was node nodejs 노드 express nest python 파이썬 flask django fastapi gunicorn apm jar 앱 어플 어플리케이션 웹앱 api 서비스'],
     ['db', '데이터베이스', '접속 수 · 락 · 느린 쿼리', 'DB 에 설치할 것 없음', 'postgresql postgres mysql mariadb oracle 오라클 mssql ms-sql sqlserver sql server 디비 db sql'],
     ['url', 'URL · 포트', '사이트가 열리는지 · 포트가 열려 있는지', '주소만 입력', 'tcp port 포트 열림 메일 smtp ftp ssh 웹사이트 홈페이지 http https 사이트 인증서 핑'],

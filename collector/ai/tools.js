@@ -1,7 +1,7 @@
 // 에이전트가 쓸 수 있는 조회. 모두 읽기만 한다. 설정이나 서버를 바꾸는 것은 여기에 두지 않는다.
 // 화면이 쓰는 조회 주소를 그대로 부른다(ask). 그래서 질문한 사람이 볼 수 없는 대상은 여기서도 나오지 않는다.
 // 이미 모아 둔 데이터만 읽고, 운영 서버나 DB 에는 접속하지 않는다.
-const { scrub, sqlShape } = require('./mask');
+const { sqlShape } = require('./mask');
 const guide = require('./guide');
 
 const KINDS = { app: '애플리케이션', server: '서버', db: '데이터베이스', web: '웹사이트(방문자 브라우저)', url: 'URL 확인', mw: '미들웨어', net: '네트워크 장비', job: '정기 작업', game: '게임' };
@@ -127,7 +127,7 @@ async function run(name, a, ctx) {
   // ---------- 사용법 ----------
   if (['add_guide', 'connections', 'how_to'].includes(name)) {
     const admin = me.role === 'admin', p = await get('/api/project'), project = { port: p.port, external: p.external, platform: p.platform, tls: p.tls };
-    const list = S.mwmon.catalog(false).list.map((t) => (t.own ? scrub(t) : t)); // 직접 만든 템플릿은 고객이 쓴 글이라 비밀번호가 들어 있을 수 있다
+    const list = S.mwmon.catalog(false).list.map((t) => (t.own ? guide.ownTemplate(t) : t));
     const x = name === 'add_guide' ? guide.add(text('what', 500), { list, os: text('os', 20), place: text('place', 20), project, admin })
       : name === 'how_to' ? guide.howTo(text('question', 500), (k) => (admin || !['audit', 'system', 'ai'].includes(k)) && !(S.scoped(me) && ['report', 'usage', 'audit', 'system', 'api'].includes(k)), admin)
       : guide.connections(S, me, (k, n) => S.can(me, k, n), project, at);
