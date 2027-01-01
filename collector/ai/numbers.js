@@ -21,14 +21,17 @@ function strange(answer, seen) {
   const plain = String(answer).replace(/```[\s\S]*?(?:```|$)/g, ' ').replace(/`[^`]*`/g, ' ');
   return [...new Set(numbers(plain).filter(([n, , by]) => n >= 1000 && !near(n, by)).map(([, s]) => s))].slice(0, 5);
 }
-// 1초에 몇인지인 값을 "시간당 200건"처럼 적은 것을 바로잡는다. 그 수가 초당 지표에 그대로 있고 분당 지표에는 없을 때만이다
+// 1초에 몇인지인 값을 "시간당 평균 200건의 명령"처럼 적은 것을 바로잡는다. 지표의 이름과 수가 모두 그 초당 지표와 같을 때만이다.
+// "매시간 12분에 도는 배치", "분당 40건으로 제한", "시간당 교착 12건"은 다른 이야기이므로 건드리지 않는다
 function perSecond(text, seen) {
-  const sec = new Set(), min = new Set();
-  for (const s of seen) for (const [, label, body] of String(s).matchAll(/"([^"]{1,80})":\{("최소":[^{}]*)\}/g)) {
-    const to = /초당|\/초/.test(label) ? sec : /분당|시간당/.test(label) ? min : null;
-    if (to) for (const m of body.replace(/:"[^"]*"/g, ':0').matchAll(/:(\d+(?:\.\d+)?)/g)) if (Number(m[1]) > 0) to.add(Number(m[1]));
-  }
-  const near = (set, n) => [...set].some((h) => Math.abs(h - n) <= Math.max(h * 0.01, 0.005));
-  return sec.size ? String(text).replace(/(시간당|분당|매시간|매분)((?:\s?(?:평균|최대|최소|약|대략|현재))*\s?)(\d[\d,]*(?:\.\d+)?)/g, (m, u, mid, n) => { const v = Number(n.replace(/,/g, '')); return near(sec, v) && !near(min, v) ? `초당${mid}${n}` : m; }) : text;
+  const sec = []; // [지표 이름, 값들]
+  for (const s of seen) for (const [, label, body] of String(s).matchAll(/"초당 ([가-힣]{2,10})(?:\([^"]*\))?":\{("최소":[^{}]*)\}/g)) sec.push([label, [...body.replace(/:"[^"]*"/g, ':0').matchAll(/:(\d+(?:\.\d+)?)/g)].map((m) => Number(m[1])).filter((n) => n > 0)]);
+  if (!sec.length) return text;
+  let code = false;
+  return String(text).split('\n').map((l) => {
+    if (/^\s*(?:```|~~~)/.test(l)) code = !code;
+    if (code || /제한|하세요|합시다|설정/.test(l)) return l;
+    return l.replace(/(시간당|분당)(\s(?:평균|최대|최소|약)\s?(?:약\s?)?)(\d[\d,]*(?:\.\d+)?)(\s?[건개]의 )([가-힣]{2,10})/g, (m, u, mid, n, unit, noun) => { const v = Number(n.replace(/,/g, '')); return sec.some(([name, l2]) => noun.startsWith(name) && l2.some((h) => Math.abs(h - v) <= Math.max(h * 0.01, 0.005))) ? `초당${mid}${n}${unit}${noun}` : m; });
+  }).join('\n');
 }
 module.exports = { strange, perSecond };

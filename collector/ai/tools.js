@@ -81,7 +81,8 @@ function series(rows, names, at) {
     줄.push([at(part[0].t), ...main.map((k) => { const v = part.filter((r) => r[k] != null).map((r) => Number(r[k])); return v.length ? r2(v.reduce((a, b) => a + b, 0) / (COUNT.test(names[k]) ? 1 : v.length)) : null; })]);
   }
   const has = rows.filter((r) => keys.some((k) => r[k] != null)), sec = keys.some((k) => /초당|\/초/.test(names[k]));
-  return { 자료가_있는_때: `${at(has[0].t)} ~ ${at(has[has.length - 1].t)} (이 밖의 시간은 기록이 없어 알 수 없습니다)`, ...(sec ? { 단위: '"초당"과 "/초"는 1초에 몇인지입니다. 시간당이나 분당이 아닙니다' } : {}), 요약, 추이: { 열: ['시각', ...main.map((k) => names[k])], 줄 } };
+  const cell = rows.reduce((m, r, i) => (i && r.t > rows[i - 1].t ? Math.min(m, r.t - rows[i - 1].t) : m), HOUR), end = has[has.length - 1].t + (rows.length > 1 ? cell : 0); // 줄의 시각은 칸이 시작한 때다
+  return { 자료가_있는_때: `${at(has[0].t)} ~ ${at(Math.max(has[has.length - 1].t, Math.min(end, Date.now())))} (이 밖의 시간은 기록이 없어 알 수 없습니다)`, ...(sec ? { 단위: '"초당"과 "/초"는 1초에 몇인지입니다. 시간당이나 분당이 아닙니다' } : {}), 요약, 추이: { 열: ['시각', ...main.map((k) => names[k])], 줄 } };
 }
 
 class Miss extends Error {} // 모델이 고쳐서 다시 부를 수 있는 잘못
