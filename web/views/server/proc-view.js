@@ -136,7 +136,7 @@
     const q = find.trim().toLowerCase(), list = data.rows.filter((r) => matches(r, q)), c = cols();
     const top = group ? order(groups(list)) : order(list), max = { cpu: 100, mem: data.memTotal || Math.max(1, ...top.map((r) => r.mem)) }; // 막대의 끝은 서버 전체. 목록에서 가장 큰 값을 끝으로 하면 1% 도 꽉 차 보인다
     $('pvSay').innerHTML = verdict(data.rows);
-    $('pvNote').textContent = data.past ? `그 1분의 평균 · 많이 쓴 ${data.rows.length}개만 남아 있습니다${data.n ? ` (그때 ${data.n}개 실행 중)` : ''}` : `${q ? `${list.length}개 찾음 · ` : ''}전체 ${data.rows.length}개 · ${fmtTime(data.t)} 기준, 10초마다 새로 읽음`;
+    $('pvNote').textContent = data.past ? `그 1분의 평균 · 많이 쓴 ${data.rows.length}개만 남아 있습니다${data.n ? ` (그때 ${data.n}개 실행 중)` : ''}` : `${q ? `${list.length}개 찾음 · ` : ''}전체 ${data.rows.length + (data.lack || 0)}개${data.lack ? ` 중 ${data.lack}개는 아직 이름을 받지 못해 빠져 있습니다 (1분 안에 나옵니다)` : ''} · ${fmtTime(data.t)} 기준, 10초마다 새로 읽음`;
     const head = group
       ? `<tr>${th('name', '프로그램')}${th('n', '개수', 'num')}${th('cpu', 'CPU', 'w22')}${th('mem', '메모리', 'w22')}${c.gpu ? th('gpu', 'GPU', 'num') : ''}${th('io', '읽기 · 쓰기', 'num')}${c.thr ? th('thr', '스레드', 'num') : ''}</tr>`
       : `<tr>${th('name', '프로그램')}${th('pid', 'PID', 'num', '프로세스 번호')}${th('user', '사용자')}${th('cpu', 'CPU', 'w16', '서버 전체(모든 코어)를 100%로 본 사용률')}${th('mem', '메모리', 'w16')}${c.gpu ? th('gpu', 'GPU', 'num') : ''}${th('io', '읽기 · 쓰기', 'num', '1초에 읽고 쓴 양')}${c.thr ? th('thr', '스레드', 'num') : ''}${th('start', '실행 시간', 'num', '언제부터 떠 있었는지')}</tr>`;

@@ -224,13 +224,15 @@
     const l = V.last, b = D.mws[V.name] || EMPTY.mw;
     if (V.missing) { set('mwNote', `<div class="lim">이 대상이 쓰는 템플릿 파일(<span class="mono">templates/${esc(V.file)}</span>)이 없어졌습니다. 파일을 되돌려 놓으면 다시 읽습니다.</div>`); return; }
     const hot = new Map(V.alerts.filter((a) => a.value && V.firing.some((f) => f.id === a.id)).map((a) => [a.value, a.level]));
-    set('mwKpis', l && l.ok ? kpiTiles(b.kpis.map((k) => { const lv = hot.get(k.value); const [v, u] = k.words || k.fmt ? [mwText(k, l.values), ''] : [mwText(k, l.values, true), l.values[k.value] == null ? '' : k.unit || '']; return [k.title, v, u, k.note || '', lv ? (lv === 'critical' ? 'critical' : 'warning') : undefined]; })) : '');
+    const old = (RANGE || FIXED) && spanTiles(V.points, b.kpis.filter((k) => !k.words && k.fmt !== 'dur').map((k) => [k.title, (r) => (r.v ? r.v[k.value] : null), k.unit || '', (v) => mwNum(v)])); // 기간을 고르면 지금 값이 아니라 그 기간의 값
+    set('mwKpis', old ? old : l && l.ok ? kpiTiles(b.kpis.map((k) => { const lv = hot.get(k.value); const [v, u] = k.words || k.fmt ? [mwText(k, l.values), ''] : [mwText(k, l.values, true), l.values[k.value] == null ? '' : k.unit || '']; return [k.title, v, u, k.note || '', lv ? (lv === 'critical' ? 'critical' : 'warning') : undefined]; })) : '');
     set('mwNote', l && l.ok && l.partial && V.table ? `<div class="lim">${esc(V.table.title)}을(를) 읽지 못했습니다. ${esc(V.product)} 버전이 낮으면 제공하지 않을 수 있습니다. 그동안 이 목록으로 판단하는 알림은 쉽니다.</div>` : '');
+    $('mwBlind').hidden = !(l && l.ok && V.noCodes && !(V.logs || []).length);
     const T = V.table;
     $('mwTable').hidden = !T || !(l && l.ok);
     if (!T || !(l && l.ok)) return;
     const st = (r) => (r.st ? `<span class="st ${esc(r.lv)}">${(LV[r.lv] || LV.warning)[0]} ${esc(r.st)}</span>` : `<span class="st ok">✓ ${esc(T.ok)}</span>`);
-    set('mwTable', `<h2>${esc(T.title)} <span class="note">${l.total.toLocaleString('ko-KR')}개${l.total > l.rows.length ? ` 중 앞의 ${l.rows.length}개` : ''}</span></h2>${l.rows.length ? `<div class="scroll"><table><thead><tr><th>${esc(T.name)}</th>${T.states ? '<th class="fit">상태</th>' : ''}${T.cols.map((c) => `<th class="num">${esc(c.title)}</th>`).join('')}</tr></thead><tbody>${l.rows.map((r) => `<tr><td title="${esc(r.name)}"><b>${esc(r.name)}</b></td>${T.states ? `<td class="fit">${st(r)}</td>` : ''}${T.cols.map((c) => `<td class="num">${r.v[c.id] == null ? '–' : `${mwNum(r.v[c.id])}${esc(c.unit)}`}</td>`).join('')}</tr>`).join('')}</tbody></table></div>` : `<div class="empty">지금은 ${esc(T.title)}에 아무것도 없습니다</div>`}`);
+    set('mwTable', `<h2>${esc(T.title)} <span class="note">${RANGE || FIXED ? '지금 상태 · ' : ''}${l.total.toLocaleString('ko-KR')}개${l.total > l.rows.length ? ` 중 앞의 ${l.rows.length}개` : ''}</span></h2>${l.rows.length ? `<div class="scroll"><table><thead><tr><th>${esc(T.name)}</th>${T.states ? '<th class="fit">상태</th>' : ''}${T.cols.map((c) => `<th class="num">${esc(c.title)}</th>`).join('')}</tr></thead><tbody>${l.rows.map((r) => `<tr><td title="${esc(r.name)}"><b>${esc(r.name)}</b></td>${T.states ? `<td class="fit">${st(r)}</td>` : ''}${T.cols.map((c) => `<td class="num">${r.v[c.id] == null ? '–' : `${mwNum(r.v[c.id])}${esc(c.unit)}`}</td>`).join('')}</tr>`).join('')}</tbody></table></div>` : `<div class="empty">지금은 ${esc(T.title)}에 아무것도 없습니다</div>`}`);
   }
 
   // ---------- 알림 기준 ----------

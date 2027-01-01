@@ -45,7 +45,7 @@
       ['상태', st[0], '', plan(j), st[1]],
       ['마지막으로 끝난 때', l ? when(l.t) : '–', '', l ? (l.ok ? '성공' : `실패${l.code == null ? '' : ` · 종료 코드 ${l.code}`}`) : '아직 신호가 온 적이 없습니다'],
       ['걸린 시간', l && l.ms != null ? fmtMs(l.ms) : '–', '', mid != null ? `보통 ${fmtMs(mid)}` : '시작 신호도 보내면 잽니다'],
-      ['다음 예정', j.next ? when(j.next) : '–', '', `${j.grace ? `${span(j.grace)} 더 기다린 뒤` : '바로'} 알립니다`],
+      ['다음 예정', j.next ? when(j.next) : '–', '', j.state === 'late' ? '때가 지났는데 신호가 오지 않아 알렸습니다' : `${j.grace ? `${span(j.grace)} 더 기다린 뒤` : '바로'} 알립니다`],
     ]);
     $('jRuns').innerHTML = runs.length ? bars(runs) + `<div class="note" style="margin-top:8px">최근 ${runs.length}번 중 ${good.length}번 성공 · 막대가 높을수록 오래 걸린 것입니다</div>` : '<div class="empty">아직 돌아온 신호가 없습니다</div>';
     const list = H.name === cur.name ? H.list : [];

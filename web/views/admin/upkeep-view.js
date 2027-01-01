@@ -254,10 +254,10 @@
     const html = !firing.length ? '' :
       '<div class="panel" style="margin-bottom:10px"><h2>지금 켜져 있는 문제 <span class="note">' + firing.length + '건' + (open ? ' · 아직 아무도 확인하지 않은 것 <b>' + open + '건</b>' : ' · 모두 확인됨') + '</span></h2>' +
       '<div class="note" style="margin-bottom:8px">"확인"을 누르면 내가 보고 있다는 표시가 남고, 풀릴 때까지 같은 알림을 다시 보내지 않습니다. 풀리면 목록에서 사라집니다.</div>' +
-      '<div style="overflow-x:auto"><table><thead><tr><th class="fit">등급</th><th style="width:22%">대상</th><th style="width:44%">내용</th><th class="fit">이어진 시간</th><th>누가 보고 있나</th><th></th></tr></thead><tbody>' +
+      '<div class="mstack" style="overflow-x:auto"><table><thead><tr><th class="fit">등급</th><th style="width:22%">대상</th><th style="width:44%">내용</th><th class="fit">이어진 시간</th><th>누가 보고 있나</th><th></th></tr></thead><tbody>' +
       firing.map((f, i) => '<tr><td class="fit"><span class="st ' + f.level + '">' + (LV[f.level] || LV.warning).join(' ') + '</span></td>' +
         '<td>' + (f.target ? '<button class="chip" data-go="' + f.target.kind + '/' + esc(f.target.name) + '">' + (KIND[f.target.kind] || '') + ' · ' + esc(f.target.name) + '</button>' : '<span class="note">수집 서버</span>') + '</td>' +
-        '<td title="' + esc(f.title + ' · ' + (f.detail || '')) + '">' + esc(f.title) + ' <span class="note">' + esc(f.detail || '') + '</span></td><td class="fit">' + fmtAgo(f.since) + '째</td>' +
+        '<td class="full" title="' + esc(f.title + ' · ' + (f.detail || '')) + '">' + esc(f.title) + ' <span class="note">' + esc(f.detail || '') + '</span></td><td class="fit">' + fmtAgo(f.since) + '째</td>' +
         '<td>' + (f.ack ? '<b>' + esc(f.ack.owner) + '</b>' + (f.ack.by !== f.ack.owner ? ' <span class="note">(' + esc(f.ack.by) + ' 님이 지정)</span>' : '') + ' <span class="note">' + fmtAgo(f.ack.at) + ' 전' + (f.ack.note ? ' · ' + esc(f.ack.note) : '') + '</span>' : '<span class="note">아직 없음</span>') + '</td>' +
         '<td class="fit" style="text-align:right">' + (f.target ? '<button class="btn" type="button" data-cause="' + i + '" title="이 문제의 원인을 볼 수 있는 화면을 엽니다">원인 보기</button> ' : '') + (f.ack ? '<button class="chip" data-ack="edit" data-i="' + i + '">바꾸기</button> <button class="chip" data-ack="off" data-i="' + i + '" title="확인 표시를 지웁니다. 다시 알림이 갑니다">확인 취소</button>' : '<button class="btn primary" data-ack="on" data-i="' + i + '"' + (mine ? '' : ' disabled') + '>확인</button>') + '</td></tr>').join('') +
       '</tbody></table></div><div class="note" id="ackMsg" style="margin-top:6px"></div></div>';

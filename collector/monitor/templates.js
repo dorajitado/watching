@@ -53,6 +53,7 @@ function check(t) {
     else if (a.gone) bad = bad || (t.table ? '' : `alerts 의 ${a.id}: gone 은 table 이 있을 때만 쓸 수 있습니다`);
     else if (!ids.includes(a.value) || !(a.op === 'drop' || (CMP[a.op] && Number.isFinite(a.limit)))) bad = bad || `alerts 의 ${a.id}: value · op · limit 를 확인하세요`;
   }
+  if (t.unnamed && !['metric', 'id', 'text', 'none'].every((k) => typeof t.unnamed[k] === 'string')) bad = bad || 'unnamed 에는 metric · id · text · none 이 있어야 합니다';
   for (const id of t.need || []) if (!ids.includes(id)) bad = bad || `need: values 에 없는 값입니다 (${id})`;
   return bad;
 }

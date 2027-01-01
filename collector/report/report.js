@@ -2,6 +2,7 @@
 // 보고서: 고른 기간 동안 대상마다 얼마나 일했고 문제가 있었는지 한 장으로 정리한다. 화면에서 보거나, 매일 · 매주 메일로 받는다.
 const createKinds = require('./report-kinds');
 const { KINDS, shiftOf } = createKinds;
+const { upText } = require('../core/pct');
 
 module.exports = function createReport({ storage, targets, servers, limit }) {
   const db = storage.db;
@@ -33,6 +34,29 @@ module.exports = function createReport({ storage, targets, servers, limit }) {
     out.services = all('SELECT name AS app, service, SUM(n) AS n, SUM(total) AS total, MAX(mx) AS mx, SUM(err) AS err FROM svc_stats WHERE minute BETWEEN ? AND ? GROUP BY name, service ORDER BY total DESC LIMIT 10', from, to).map((r) => ({ ...r, avg: r.n ? r.total / r.n : 0, errRate: r.n ? (r.err / r.n) * 100 : 0 }));
     const old = new Map(all('SELECT name AS app, service, SUM(n) AS n, SUM(total) AS total FROM svc_stats WHERE minute BETWEEN ? AND ? GROUP BY name, service', pf, pt - 1).map((r) => [r.app + '\0' + r.service, r.n ? r.total / r.n : null]));
     for (const s of out.services) s.prevAvg = old.get(s.app + '\0' + s.service) || null;
+    // 나머지 종류는 종류별 보고서와 같은 표를 그대로 싣는다 (두 보고서의 숫자가 다르지 않게)
+    out.more = [];
+    for (const kind of ['web', 'mw', 'net']) {
+      const r = kinds.build(kind, '', from, to, unit), t = r.sections.find((x) => x.type === 'table');
+      if (r.empty || !t) continue;
+      out.more.push({ kind, label: KINDS[kind], n: t.rows.length, heads: t.heads, rows: t.rows });
+      out.verdict.worst.push(...r.worst);
+    }
+    const jobs = has('job_runs') ? all('SELECT name, COUNT(*) AS n, SUM(ok = 0) AS fail, AVG(ms) AS ms, MAX(t) AS last FROM job_runs WHERE t >= ? AND t < ? GROUP BY name ORDER BY name', from, to) : [];
+    if (jobs.length) out.more.push({ kind: 'job', label: '정기 작업', n: jobs.length, heads: [['이름', 0], ['끝난 횟수', 1], ['실패', 1], ['평균 걸린 시간', 1], ['마지막', 1]], rows: jobs.map((j) => [{ v: j.name, go: ['job', j.name] }, `${j.n}번`, { v: `${j.fail || 0}번`, lv: j.fail ? 'warning' : undefined }, ms(j.ms), stamp(j.last)]) });
+    for (const j of jobs) if (j.fail) out.verdict.worst.push(`${j.name} 정기 작업이 ${j.fail}번 실패`);
+    const games = all("SELECT name, COUNT(*) AS n, AVG(json_extract(json, '$.fps')) AS fps, MIN(json_extract(json, '$.fps')) AS low FROM game_series WHERE t >= ? AND t < ? GROUP BY name ORDER BY name", from, to);
+    if (games.length) out.more.push({ kind: 'game', label: '게임', n: games.length, heads: [['이름', 0], ['평균 FPS', 1], ['가장 낮은 FPS', 1]], rows: games.map((g) => [{ v: g.name, go: ['game', g.name] }, Number(g.fps || 0).toFixed(0), Number(g.low || 0).toFixed(0)]) });
+    // 등록돼 있는데 이 기간의 기록이 하나도 없는 것: 말없이 빠지면 "문제 없음"으로 읽힌다
+    const seen = new Set([...[['server', out.servers], ['app', out.apps], ['db', out.dbs], ['url', out.urls]].flatMap(([k, l]) => l.map((x) => `${k}:${x.name}`)), ...out.more.flatMap((m) => m.rows.map((r) => `${m.kind}:${r[0].v}`))]);
+    out.silent = [...targets.values()].filter((t) => (t.first || 0) < to && !seen.has(`${t.kind}:${t.name}`)).map((t) => ({ kind: t.kind, name: t.name })).sort((a, b) => a.kind.localeCompare(b.kind) || a.name.localeCompare(b.name));
+    // 늘 값이 와야 하는 것만 문제로 친다 (방문이 없는 사이트, 그 기간에 차례가 없던 작업, 켜지 않은 게임은 문제가 아니다)
+    const offUrls = new Set((storage.getSetting('urls') || []).filter((u) => u.off).map((u) => u.name)); // 일부러 멈춰 둔 주소
+    const gone = out.silent.filter((t) => ['server', 'app', 'db', 'url', 'net', 'mw'].includes(t.kind) && (targets.get(`${t.kind}:${t.name}`) || {}).os !== 'otel' && !(t.kind === 'url' && offUrls.has(t.name)) && !(out.keptFrom && t.kind !== 'server' && t.kind !== 'app'));
+    if (gone.length) out.verdict.worst.push(`기록이 하나도 없는 대상 ${gone.length}개 (${gone.slice(0, 3).map((t) => t.name).join(', ')}${gone.length > 3 ? ' …' : ''})`);
+    out.verdict.ok = out.verdict.ok && !out.verdict.worst.length;
+    const all4 = out.verdict.worst;
+    out.verdict.worst = all4.length > 6 ? [...all4.slice(0, 6), `이 밖에 ${all4.length - 6}건`] : all4;
     out.webErrs = has('rum_errs') ? all("SELECT app, name, COUNT(*) AS n, COUNT(DISTINCT sid) AS sids FROM rum WHERE type = 'error' AND t BETWEEN ? AND ? GROUP BY app, name ORDER BY n DESC LIMIT 5", from, to) : [];
     return out;
   }
@@ -50,16 +74,16 @@ module.exports = function createReport({ storage, targets, servers, limit }) {
         const r = storage.appTotals(t.name, from, to);
         if (r.secs) out.apps.push({ name: t.name, cover: part(r.mins, t.first), n: r.reqs, avg: r.avg, err: r.err, errRate: r.reqs ? (r.err / r.reqs) * 100 : 0, peak: r.peak });
       } else if (t.kind === 'db' && has('db_samples')) {
-        const r = one('SELECT AVG(conn) AS conn, MAX(conn) AS connMax, MAX(max_conn) AS lim, AVG(tps) AS tps, MAX(waiting) AS waitMax, SUM(down) AS down, COUNT(*) AS n FROM db_samples WHERE name = ? AND t BETWEEN ? AND ?', t.name, from, to);
+        const r = one('SELECT AVG(conn) AS conn, MAX(conn) AS connMax, MAX(max_conn) AS lim, AVG(tps) AS tps, AVG(qps) AS qps, MAX(waiting) AS waitMax, SUM(down) AS down, COUNT(*) AS n FROM db_samples WHERE name = ? AND t BETWEEN ? AND ?', t.name, from, to);
         const s = one('SELECT COUNT(*) AS n, MAX(ms) AS mx FROM db_slow WHERE name = ? AND t BETWEEN ? AND ?', t.name, from, to);
-        if (r.n) out.dbs.push({ name: t.name, cover: cover('db_samples', t.name, t.first), conn: Number(r.conn) || 0, connMax: Number(r.connMax) || 0, lim: Number(r.lim) || 0, tps: Number(r.tps) || 0, waitMax: r.waitMax || 0, downPct: ((r.down || 0) / r.n) * 100, slow: s.n || 0, slowMax: s.mx || 0 });
+        if (r.n) out.dbs.push({ name: t.name, cover: cover('db_samples', t.name, t.first), conn: Number(r.conn) || 0, connMax: Number(r.connMax) || 0, lim: Number(r.lim) || 0, tps: Number(r.tps) || 0, waitMax: r.waitMax, qps: r.qps, query: r.qps != null, never: r.down >= r.n, downPct: ((r.down || 0) / r.n) * 100, slow: s.n || 0, slowMax: s.mx || 0 });
       } else if (t.kind === 'url') {
         const r = one('SELECT AVG(ok) * 100 AS up, AVG(CASE WHEN ok THEN ms END) AS ms, MAX(CASE WHEN ok THEN ms END) AS mx, COUNT(*) AS n, SUM(ok = 0) AS fail FROM url_checks WHERE name = ? AND t BETWEEN ? AND ?', t.name, from, to);
         if (r.n) out.urls.push({ name: t.name, up: r.up, ms: r.ms, mx: r.mx, n: r.n, fail: r.fail || 0 });
       }
     }
     // 저장된 값이 비었거나 숫자가 아니어도 보고서가 깨지지 않게 숫자로 맞춘다
-    for (const list of [out.servers, out.apps, out.dbs, out.urls]) for (const o of list) for (const k of Object.keys(o)) if (k !== 'name' && !(o[k] == null && (k === 'ms' || k === 'mx'))) o[k] = Number(o[k]) || 0; // 응답시간이 없는 것(모두 실패)은 0ms 가 아니다
+    for (const list of [out.servers, out.apps, out.dbs, out.urls]) for (const o of list) for (const k of Object.keys(o)) if (k !== 'name' && !(o[k] == null && ['ms', 'mx', 'waitMax'].includes(k))) o[k] = Number(o[k]) || 0; // 응답시간이 없는 것(모두 실패)은 0ms 가 아니다
     // 시간을 가장 많이 쓴 SQL (애플리케이션이 본 것)
     out.slow = all("SELECT name AS app, sql, group_concat(DISTINCT nullif(target, '')) AS target, SUM(n) AS n, SUM(total) AS total, MAX(mx) AS mx FROM sql_stats WHERE minute BETWEEN ? AND ? GROUP BY name, sql ORDER BY total DESC LIMIT 5", from, to).map((r) => ({ ...r, sql: String(r.sql).slice(0, 300), target: [...new Set(String(r.target || '').split(','))].filter(Boolean).sort().join(', '), avg: r.n ? r.total / r.n : 0 }));
     const ev = all('SELECT t, level, title, detail, tkind, tname FROM events WHERE t BETWEEN ? AND ? ORDER BY t DESC', from, to);
@@ -72,16 +96,18 @@ module.exports = function createReport({ storage, targets, servers, limit }) {
     // 한 줄 결론
     const worst = [];
     for (const a of out.apps) if (a.errRate >= 5) worst.push(`${a.name} 에러율 ${a.errRate.toFixed(1)}%`);
-    for (const s of out.servers) if (s.cover < 95) worst.push(`${s.name} 서버가 기간의 ${(100 - s.cover).toFixed(0)}% 동안 데이터를 보내지 않음`);
-    for (const u of out.urls) if (u.up < 99) worst.push(`${u.name} 접속 성공률 ${u.up.toFixed(1)}%`);
+    for (const s of out.servers) if (s.cover < 95) worst.push(`${s.name} 서버가 기간의 ${pctOf(100 - s.cover)} 동안 데이터를 보내지 않음`);
+    for (const u of out.urls) if (u.up < 99) worst.push(`${u.name} 접속 성공률 ${upText(u.up)}`);
     for (const d of out.dbs) if (d.downPct > 0) worst.push(`${d.name} DB 접속 불가 발생`);
-    out.verdict = { ok: !worst.length && !(by.critical || by.serious), worst: worst.slice(0, 4) };
+    out.verdict = { ok: !worst.length && !(by.critical || by.serious), worst };
     return out;
   }
 
   // ---------- 메일 본문 ----------
   const esc = (s) => String(s == null ? '' : s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
   const stamp = (t) => { const d = new Date(t); return `${d.getMonth() + 1}/${d.getDate()} ${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`; };
+  const pctOf = (v) => (v > 0 && v < 1 ? '1% 미만' : v > 99 && v < 100 ? '99% 이상' : v.toFixed(0) + '%'); // 0.06% 를 0%, 99.94% 를 100% 라고 하지 않는다
+  const keptText = (r) => (r.keptFrom ? `기능 · SQL · DB · URL 기록은 ${stamp(r.keptFrom)} 부터 남아 있어 그 뒤의 것만 셌습니다.` : '');
   const ms = (v) => (v == null ? '–' : v >= 1000 ? (v / 1000).toFixed(2) + '초' : Math.round(v) + 'ms');
   // 앞 기간보다 얼마나 달라졌는지 (5% 안쪽은 같은 것으로 본다)
   const diff = (now, was) => { if (!was || !now) return ''; const p = Math.round((now / was - 1) * 100); return Math.abs(p) < 5 ? '' : ` <span style="color:#667;font-size:12px">${p > 0 ? '▲' : '▼'}${Math.abs(p)}%</span>`; };
@@ -94,20 +120,25 @@ module.exports = function createReport({ storage, targets, servers, limit }) {
     const html = `<div style="font-family:system-ui,'Malgun Gothic',sans-serif;max-width:720px;margin:0 auto;color:#223">
 <div style="border-top:4px solid ${r.verdict.ok ? '#2e9d5b' : '#d98a00'};padding:16px 0 6px"><div style="font-size:12px;color:#667">Watching · ${esc(title)} · ${stamp(r.from)} ~ ${stampEnd(r.to)}</div>
 <div style="font-size:20px;font-weight:700;margin-top:4px">${head}</div>
-<div style="font-size:13px;color:#445;margin-top:6px">알림 ${r.alerts.total}건${r.verdict.worst.length ? ' · ' + r.verdict.worst.map(esc).join(' · ') : ''}</div></div>
+<div style="font-size:13px;color:#445;margin-top:6px">알림 ${r.alerts.total}건${r.verdict.worst.length ? ' · ' + r.verdict.worst.map(esc).join(' · ') : ''}${keptText(r) ? `<br>${keptText(r)}` : ''}</div></div>
 ${sec('애플리케이션', table(['이름', '요청 수', '평균 응답', '에러율', '가장 바쁠 때'], r.apps.map((a) => [esc(a.name), Math.round(a.n).toLocaleString() + diff(a.n, a.prev && a.prev.n), ms(a.avg) + diff(a.avg, a.prev && a.prev.avg), a.errRate.toFixed(2) + '%', `1초에 ${Math.round(a.peak)}건`])))}
-${sec('서버', table(['이름', '데이터가 온 시간', 'CPU 평균 / 최고', '메모리 평균 / 최고'], r.servers.map((s) => [esc(s.name), s.cover.toFixed(0) + '%', `${s.cpu.toFixed(0)}% / ${s.cpuMax.toFixed(0)}%`, `${s.mem.toFixed(0)}% / ${s.memMax.toFixed(0)}%`])))}
-${sec('데이터베이스', table(['이름', '접속 수 평균 / 최고', '초당 트랜잭션', '느린 쿼리', '락 대기 최고'], r.dbs.map((d) => [esc(d.name), `${d.conn.toFixed(0)} / ${d.connMax}${d.lim ? ' (한도 ' + d.lim + ')' : ''}`, (d.tps || 0).toFixed(1), `${d.slow}번${d.slow ? ' · 최장 ' + ms(d.slowMax) : ''}`, d.waitMax + '개'])))}
+${sec('서버', table(['이름', '데이터가 온 시간', 'CPU 평균 / 최고', '메모리 평균 / 최고'], r.servers.map((s) => [esc(s.name), pctOf(s.cover), `${s.cpu.toFixed(0)}% / ${s.cpuMax.toFixed(0)}%`, `${s.mem.toFixed(0)}% / ${s.memMax.toFixed(0)}%`])))}
+${sec('데이터베이스', table(['이름', '접속 수 평균 / 최고', '초당 처리', '느린 쿼리', '락 대기 최고'], r.dbs.map((d) => [esc(d.name), d.never ? '접속되지 않음' : `${d.conn.toFixed(0)} / ${d.connMax}${d.lim ? ' (한도 ' + d.lim + ')' : ''}`, d.never ? '–' : d.query ? `쿼리 ${d.qps.toFixed(1)}건` : `트랜잭션 ${(d.tps || 0).toFixed(1)}건`, `${d.slow}번${d.slow ? ' · 최장 ' + ms(d.slowMax) : ''}`, d.never ? '–' : d.waitMax == null ? '볼 권한 없음' : d.waitMax + '개'])))}
 ${sec('시간을 많이 쓴 기능', table(['애플리케이션', '기능', '요청 수', '평균', '앞 기간 평균'], r.services.slice(0, 5).map((s) => [esc(s.app), esc(s.service), Math.round(s.n).toLocaleString(), ms(s.avg), s.prevAvg ? ms(s.prevAvg) : '–'])))}
-${sec('URL', table(['이름', '접속 성공률', '평균 응답', '실패'], r.urls.map((u) => [esc(u.name), u.up.toFixed(2) + '%', ms(u.ms), u.fail + '번'])))}
+${sec('URL', table(['이름', '접속 성공률', '평균 응답', '실패'], r.urls.map((u) => [esc(u.name), upText(u.up), ms(u.ms), u.fail + '번'])))}
+${r.more.map((m) => sec(m.label, table(m.heads.map((h) => h[0]), m.rows.map((x) => x.map((c) => esc(c && typeof c === 'object' ? c.v : c)))))).join('\n')}
+${r.silent.length ? sec('이 기간에 기록이 없는 대상', `<div style="font-size:13px;margin:6px 0 18px">${r.silent.map((t) => esc(t.name)).join(', ')}</div>`) : ''}
 ${sec('시간을 가장 많이 쓴 SQL', table(['애플리케이션', 'SQL', '실행', '평균'], r.slow.map((s) => [esc(s.app), `<code style="font-size:12px">${esc(s.sql.slice(0, 120))}</code>`, Math.round(s.n).toLocaleString() + '번', ms(s.avg)])))}
 ${sec('알림', table(['언제', '대상', '내용'], r.alerts.list.slice(0, 15).map((e) => [stamp(e.t), esc(e.tname || ''), esc(e.title) + (e.detail ? ` <span style="color:#667">— ${esc(e.detail)}</span>` : '')])))}
 <div style="margin:18px 0"><a href="${esc(link)}" style="background:#2f6fde;color:#fff;text-decoration:none;padding:9px 16px;border-radius:6px;font-size:13px">대시보드에서 자세히 보기</a></div>
 <div style="font-size:11px;color:#889">이 메일은 Watching 의 보고서 설정에 따라 자동으로 보낸 것입니다.</div></div>`;
-    const text = [`Watching ${title} (${stamp(r.from)} ~ ${stampEnd(r.to)})`, head, `알림 ${r.alerts.total}건`, ...r.verdict.worst,
+    const text = [`Watching ${title} (${stamp(r.from)} ~ ${stampEnd(r.to)})`, head, `알림 ${r.alerts.total}건`, ...r.verdict.worst, ...(keptText(r) ? [keptText(r)] : []),
       ...r.apps.map((a) => `[앱] ${a.name}: 요청 ${Math.round(a.n)} · 평균 ${ms(a.avg)} · 에러율 ${a.errRate.toFixed(2)}%`),
       ...r.servers.map((s) => `[서버] ${s.name}: CPU ${s.cpu.toFixed(0)}% (최고 ${s.cpuMax.toFixed(0)}%) · 메모리 ${s.mem.toFixed(0)}%`),
-      ...r.dbs.map((d) => `[DB] ${d.name}: 접속 ${d.conn.toFixed(0)} · 느린 쿼리 ${d.slow}번`), link].join('\n');
+      ...r.dbs.map((d) => `[DB] ${d.name}: ${d.never ? '접속되지 않음' : `접속 ${d.conn.toFixed(0)}`} · 느린 쿼리 ${d.slow}번`),
+      ...r.urls.map((u) => `[URL] ${u.name}: 접속 성공률 ${upText(u.up)} · 평균 ${ms(u.ms)} · 실패 ${u.fail}번`),
+      ...r.more.flatMap((m) => m.rows.map((x) => `[${m.label}] ${x.map((c, i) => `${i ? m.heads[i][0] + ' ' : ''}${c && typeof c === 'object' ? c.v : c}`).join(' · ')}`)),
+      ...(r.silent.length ? [`기록이 없는 대상: ${r.silent.map((t) => t.name).join(', ')}`] : []), link].join('\n');
     return { subject: `[Watching] ${title} · ${r.verdict.ok ? '정상' : '확인 필요'} · 알림 ${r.alerts.total}건`, text, html };
   }
 
@@ -159,7 +190,7 @@ ${parts}
   const cleanBoards = (list) => (Array.isArray(list) ? list : []).slice(0, 20).map((b, i) => ({
     id: String((b && b.id) || '').replace(/[^a-z0-9]/gi, '').slice(0, 16) || `b${Date.now().toString(36)}${i}`,
     name: String((b && b.name) || '').trim().slice(0, 40) || '이름 없는 대시보드',
-    widgets: (Array.isArray(b && b.widgets) ? b.widgets : []).slice(0, 24).filter((w) => w && (Object.hasOwn(BLOCKS, w.block || '') ? !BLOCKS[w.block] || w.name : Object.hasOwn(METRICS, w.kind || '') && METRICS[w.kind].includes(w.metric) && w.name)).map((w) => (w.block ? blockOf(w) : { kind: w.kind, name: String(w.name).slice(0, 80), metric: w.metric, wide: !!w.wide, ...(w.type === 'num' ? { type: 'num' } : {}) })),
+    widgets: (Array.isArray(b && b.widgets) ? b.widgets : []).slice(0, 24).filter((w) => w && (Object.hasOwn(BLOCKS, w.block || '') ? !BLOCKS[w.block] || w.name : (w.kind === 'mw' ? /^[a-zA-Z][A-Za-z0-9]{0,30}$/.test(w.metric || '') : Object.hasOwn(METRICS, w.kind || '') && METRICS[w.kind].includes(w.metric)) && w.name)).map((w) => (w.block ? blockOf(w) : { kind: w.kind, name: String(w.name).slice(0, 80), metric: w.metric, wide: !!w.wide, ...(w.type === 'num' ? { type: 'num' } : {}) })),
   }));
   let boards = cleanBoards(storage.getSetting('dashboards'));
   return {

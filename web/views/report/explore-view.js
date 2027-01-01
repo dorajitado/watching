@@ -31,15 +31,22 @@
     },
     net: { inBps: ['받는 양', 'Mbps', (r) => (r.inBps == null ? null : r.inBps / 1e6), 'net', 'inMbps'], outBps: ['보내는 양', 'Mbps', (r) => (r.outBps == null ? null : r.outBps / 1e6), 'net', 'outMbps'] },
   };
+  // 미들웨어는 제품마다 지표가 다르다: 템플릿이 정한 그래프를 그대로 고를 수 있게 한다
+  const mwOf = (c) => [c.title, c.unit, (r) => (r.v ? r.v[c.value] : null), 'mw'];
+  const listOf = (kind, name) => (kind === 'mw' ? Object.fromEntries((((D.mws[name] || {}).charts) || []).map((c) => [c.value, mwOf(c)])) : METRIC[kind] || {});
+  const metricOf = (s) => (s.kind === 'mw' ? listOf('mw', s.name)[s.metric] || mwOf({ value: s.metric, title: s.metric, unit: '' }) : (METRIC[s.kind] || {})[s.metric]);
+  const has = (kind) => kind === 'mw' || !!METRIC[kind];
+  const rowsOf = (x) => (Array.isArray(x) ? x : (x && (x.rows || x.points)) || []);
   const SRC = {
+    mw: (s, p) => `/api/mw/${encodeURIComponent(s.name)}?from=${p.from}&to=${p.to}`,
     h: (s, p) => `/api/history?kind=${s.kind}&name=${encodeURIComponent(s.name)}&from=${p.from}&to=${p.to}`,
     rt: (s, p) => `/api/app/${encodeURIComponent(s.name)}/runtime?from=${p.from}&to=${p.to}`,
     db: (s, p) => `/api/db/${encodeURIComponent(s.name)}?from=${p.from}&to=${p.to}`,
     net: (s, p) => `/api/net/${encodeURIComponent(s.name)}?from=${p.from}&to=${p.to}`,
   };
-  window.XM = { METRIC, SRC }; // 내 대시보드도 같은 지표 목록을 쓴다
+  window.XM = { stats: (pts) => stats(pts), METRIC, SRC, listOf, metricOf, has, rowsOf }; // 내 대시보드도 같은 지표 목록을 쓴다
   const KEY = 'watching.explore';
-  const def = (s) => (METRIC[s.kind] || {})[s.metric];
+  const def = metricOf;
   let list = [];
   try { list = JSON.parse(localStorage.getItem(KEY) || '[]').filter((s) => s && def(s) && typeof s.name === 'string').slice(0, MAX); } catch (e) { list = []; }
   // 색은 "몇 번째 줄인가"가 아니라 그 지표에 붙는다: 하나를 지워도 남은 것의 색이 바뀌지 않는다
@@ -54,9 +61,7 @@
 
   const stats = (pts) => {
     if (!pts || !pts.length) return null;
-    let min = Infinity, max = -Infinity, sum = 0;
-    for (const p of pts) { if (p.v < min) min = p.v; if (p.v > max) max = p.v; sum += p.v; }
-    return { min, max, avg: sum / pts.length, last: pts[pts.length - 1].v, n: pts.length };
+    return { ...sumCells(pts), last: pts[pts.length - 1].v, n: pts.length };
   };
 
   function draw(gi) {
@@ -116,7 +121,7 @@
     const el = $('exploreBox');
     if (!el) return;
     dropGone();
-    const targets = [...D.targets.values()].filter((t) => METRIC[t.kind]).sort((a, b) => (KIND[a.kind] + a.name).localeCompare(KIND[b.kind] + b.name));
+    const targets = [...D.targets.values()].filter((t) => has(t.kind)).sort((a, b) => (KIND[a.kind] + a.name).localeCompare(KIND[b.kind] + b.name));
     // 단위가 같은 지표끼리 한 그래프에 모은다
     groups = [];
     for (const s of list) { const u = def(s)[1]; let grp = groups.find((x) => x.unit === u); if (!grp) groups.push((grp = { unit: u, items: [] })); grp.items.push(s); }
@@ -178,7 +183,7 @@
       const gone = !D.targets.has(`${s.kind}:${s.name}`);
       const canRule = admin && m[4];
       return `<tr><td><span style="display:inline-block;width:10px;height:10px;border-radius:2px;background:${COLORS[s.c]};margin-right:8px"></span><button class="chip" data-go="${s.kind}/${esc(s.name)}" title="이 대상의 화면으로">${KIND[s.kind]} · ${esc(s.name)}</button> ${esc(m[0])}${gone ? ' <span class="note">(지워진 대상)</span>' : ''}</td>
-        ${st ? `<td class="fit" style="text-align:right"><b>${esc(num(st.last, u))}</b></td><td class="fit" style="text-align:right">${esc(num(st.avg, u))}</td><td class="fit" style="text-align:right">${esc(num(st.min, u))}</td><td class="fit" style="text-align:right">${esc(num(st.max, u))}</td>` : '<td colspan="4" class="note">이 기간에 기록이 없습니다</td>'}
+        ${st ? `<td class="fit" style="text-align:right"><b>${esc(num(st.last, u))}</b></td><td class="fit" style="text-align:right">${esc(num(st.avg, u))}</td><td class="fit" style="text-align:right">${esc(num(st.min, u))}${st.roughMin ? '<div class="note">칸 평균 가운데</div>' : ''}</td><td class="fit" style="text-align:right">${esc(num(st.max, u))}${st.roughMax ? '<div class="note">칸 평균 가운데</div>' : ''}</td>` : '<td colspan="4" class="note">이 기간에 기록이 없습니다</td>'}
         <td class="fit" style="text-align:right">${canRule && st ? `<button class="chip" data-ex="rule" data-i="${i}" title="이 지표가 기준을 넘으면 알리는 조건을 만듭니다">알림 만들기</button> ` : ''}<button class="chip" data-ex="del" data-i="${i}" aria-label="${esc(label(s))} 빼기">빼기</button></td></tr>`;
     }).join('');
   }
@@ -186,7 +191,7 @@
     const t = $('exTarget'), m = $('exMetric');
     if (!t || !m || !t.value) return;
     const kind = t.value.split(':')[0], name = t.value.slice(kind.length + 1);
-    m.innerHTML = Object.entries(METRIC[kind]).map(([k, v]) => `<option value="${k}" ${list.some((s) => s.kind === kind && s.name === name && s.metric === k) ? 'disabled' : ''}>${v[0]} (${v[1]})</option>`).join('');
+    m.innerHTML = Object.entries(listOf(kind, name)).map(([k, v]) => `<option value="${k}" ${list.some((s) => s.kind === kind && s.name === name && s.metric === k) ? 'disabled' : ''}>${v[0]} (${v[1]})</option>`).join('');
     const first = [...m.options].find((o) => !o.disabled);
     if (first) m.value = first.value;
   }
@@ -202,8 +207,8 @@
     span = p;
     data = new Map(mine.map((s) => {
       const m = def(s), body = got.get(SRC[m[3]](s, p));
-      const rows = Array.isArray(body) ? body : body && Array.isArray(body.rows) ? body.rows : [];
-      return [idOf(s), rows.map((r) => ({ t: r.t, v: m[2](r) })).filter((d) => d.v != null && isFinite(d.v))];
+      const rows = rowsOf(body);
+      return [idOf(s), rows.map((r) => cellOf(r, m[2])).filter((d) => d.v != null && isFinite(d.v))];
     }));
     renderRows();
     redraw();
@@ -241,7 +246,7 @@
     const act = a.dataset.ex, i = Number(a.dataset.i);
     if (act === 'add') {
       const t = $('exTarget').value, kind = t.split(':')[0], name = t.slice(kind.length + 1), metric = $('exMetric').value;
-      if (!METRIC[kind] || !METRIC[kind][metric] || list.length >= MAX || list.some((s) => s.kind === kind && s.name === name && s.metric === metric)) return;
+      if (!listOf(kind, name)[metric] || list.length >= MAX || list.some((s) => s.kind === kind && s.name === name && s.metric === metric)) return;
       list.push({ kind, name, metric, c: slotOf() });
     } else if (act === 'del') list.splice(i, 1);
     else if (act === 'clear') list = [];
@@ -253,7 +258,7 @@
 
   // 다른 화면에서 "이 지표를 탐색에서 보기"로 넘어올 때 쓴다
   window.exploreAdd = (kind, name, metric) => {
-    if (METRIC[kind] && METRIC[kind][metric] && list.length < MAX && !list.some((s) => s.kind === kind && s.name === name && s.metric === metric)) { list.push({ kind, name, metric, c: slotOf() }); keep(); }
+    if (listOf(kind, name)[metric] && list.length < MAX && !list.some((s) => s.kind === kind && s.name === name && s.metric === metric)) { list.push({ kind, name, metric, c: slotOf() }); keep(); }
     go('explore', '');
   };
 

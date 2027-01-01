@@ -52,9 +52,9 @@
         <pre class="mono" style="white-space:pre-wrap;word-break:break-all;margin:0;padding:10px;border:1px solid var(--border,#444);border-radius:6px">curl -H "Authorization: Bearer ${fresh ? esc(fresh.key) : 'wk_여기에_키'}" "${esc(base + sample)}"</pre>
         <div class="note" style="margin-top:8px">결과는 JSON 입니다. 시각은 모두 밀리초 단위 숫자(유닉스 시간)이고, 기간은 <span class="mono">from</span> · <span class="mono">to</span> 로 정합니다.${location.protocol === 'http:' ? ' 지금은 암호화(HTTPS)가 꺼져 있어 <b>이 PC 안에서만</b> 부를 수 있습니다. 다른 PC에서 부르려면 수집 서버의 HTTPS 를 켜야 합니다.' : ''}</div></div>` +
       // 3) 주소 목록
-      '<div class="panel" style="margin-top:10px"><h2>3. 읽을 수 있는 것 <span class="note">"불러 보기"를 누르면 지금 데이터로 결과 앞부분을 보여 줍니다</span></h2><table class="rules"><thead><tr><th>무엇을</th><th>주소</th><th></th></tr></thead><tbody>' +
+      '<div class="panel" style="margin-top:10px"><h2>3. 읽을 수 있는 것 <span class="note">"불러 보기"를 누르면 지금 데이터로 결과 앞부분을 보여 줍니다</span></h2><div style="overflow-x:auto"><table class="rules"><thead><tr><th>무엇을</th><th>주소</th><th></th></tr></thead><tbody>' +
       eps.map(([what, path, desc], i) => `<tr><td style="white-space:nowrap"><b>${esc(what)}</b></td><td><span class="mono" style="word-break:break-all">GET ${esc(path)}</span><div class="note">${esc(desc)}</div>${tried[path] ? `<pre class="mono" style="white-space:pre-wrap;word-break:break-all;max-height:160px;overflow:auto;margin:6px 0 0;padding:8px;border:1px solid var(--border,#444);border-radius:6px">${esc(tried[path])}</pre>` : ''}</td><td><button class="btn" data-api="try" data-i="${i}">불러 보기</button></td></tr>`).join('') +
-      '</tbody></table></div>';
+      '</tbody></table></div></div>';
   }
 
   document.addEventListener('click', async (e) => {

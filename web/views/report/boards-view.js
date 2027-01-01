@@ -11,13 +11,17 @@
   const METRIC = {};
   for (const [k, m] of Object.entries(BASE)) METRIC[k] = Object.fromEntries(Object.entries(m).map(([n, d]) => [n, [d[0], d[1], d[2]]]));
   const learn = () => { if (!window.XM || learn.done) return; learn.done = 1; for (const [k, m] of Object.entries(window.XM.METRIC)) { METRIC[k] = METRIC[k] || {}; for (const [n, d] of Object.entries(m)) METRIC[k][n] = [d[0], d[1], d[1] === '%' ? 100 : undefined, d[2], d[3]]; } };
+  // 미들웨어의 지표는 제품마다 다르다. 비율도 100% 를 넘을 수 있어(CPU 합계) 위쪽 끝을 묶지 않는다
+  const mwM = (d) => [d[0], d[1], undefined, d[2], d[3]];
+  const mOf = (w) => (w.kind === 'mw' ? mwM(window.XM.metricOf(w)) : METRIC[w.kind][w.metric]);
+  const listOf = (kind, name) => (kind === 'mw' ? Object.fromEntries(Object.entries(window.XM.listOf('mw', name)).map(([k, d]) => [k, mwM(d)])) : METRIC[kind]);
   // 그래프가 아닌 칸
   const BLOCK = { alerts: ['최근 알림', '알림 기록', ''], states: ['대상 상태 한눈에', '전체 현황', ''], slowReq: ['느린 요청', '', 'app'], sqlTop: ['시간을 많이 쓴 SQL', '', 'app'], errTop: ['많이 난 에러', '', 'app'], note: ['메모', '', ''] };
   const val0 = (w, r) => (r[w.metric] == null ? null : (w.metric === 'rx' || w.metric === 'tx') ? r[w.metric] / 1024 : r[w.metric]);
   const show = (v, unit) => (v == null ? '–' : unit === 'ms' ? fmtMs(v) : `${v >= 100 || Number.isInteger(+v.toFixed(2)) ? v.toFixed(0) : v.toFixed(1)}${unit === '%' ? '%' : ' ' + unit}`);
 
-  const val = (w, r) => { const m = METRIC[w.kind][w.metric]; return m[3] ? m[3](r) : val0(w, r); };
-  const srcOf = (w, p) => { const m = METRIC[w.kind][w.metric]; return m[4] && window.XM ? window.XM.SRC[m[4]](w, p) : `/api/history?kind=${w.kind}&name=${encodeURIComponent(w.name)}&from=${p.from}&to=${p.to}`; };
+  const val = (w, r) => { const m = mOf(w); return m[3] ? m[3](r) : val0(w, r); };
+  const srcOf = (w, p) => { const m = mOf(w); return m[4] && window.XM ? window.XM.SRC[m[4]](w, p) : `/api/history?kind=${w.kind}&name=${encodeURIComponent(w.name)}&from=${p.from}&to=${p.to}`; };
   const bHead = (w) => `${esc(BLOCK[w.block][0])}${w.name ? ` <span class="note">${esc(w.name)}</span>` : ''}`;
   const none = (t) => `<div class="empty">${t}</div>`;
   async function fillBlock(w, el, p) {
@@ -64,7 +68,7 @@
     if (!boards) return;
     learn();
     const b = board();
-    const all = [...D.targets.values()].filter((t) => METRIC[t.kind]);
+    const all = [...D.targets.values()].filter((t) => METRIC[t.kind] || t.kind === 'mw');
     if (!b) {
       el.innerHTML = '<div class="verdict">보고 싶은 그래프만 골라 한 화면에 모아 두는 곳입니다. 여러 서버의 CPU, 여러 서비스의 응답시간을 나란히 놓고 볼 수 있습니다.</div>' +
         (admin() ? `<div class="panel" style="margin-top:10px"><h2>어떻게 시작할까요?</h2><div style="display:flex;gap:8px;flex-wrap:wrap"><button class="btn primary" data-bd="auto" ${all.length ? '' : 'disabled'}>추천 구성으로 시작 <span class="note">— 지금 있는 대상 ${all.length}개의 핵심 그래프</span></button><button class="btn" data-bd="new">빈 대시보드 만들기</button><button class="btn" data-bd="newmine">나만 보는 대시보드 만들기</button></div></div>` : '<div class="panel" style="margin-top:10px"><div class="note" style="margin-bottom:8px">함께 보는 대시보드는 아직 없습니다. 나만 보는 대시보드는 직접 만들 수 있습니다.</div><button class="btn primary" data-bd="newmine">나만 보는 대시보드 만들기</button></div>');
@@ -83,11 +87,11 @@
         <button class="btn primary" data-bd="add">추가</button>
         <label class="note" style="margin-left:14px">목록 · 메모 칸 <select class="inp" id="bdBlock">${Object.entries(BLOCK).map(([k, v]) => `<option value="${k}">${v[0]}${v[2] ? ' (위에서 고른 애플리케이션)' : ''}</option>`).join('')}</select></label><button class="btn" data-bd="addblock">넣기</button><span class="note">칸을 끌어다 놓으면 순서가 바뀝니다</span><span style="flex:1"></span><button class="btn" data-bd="del">이 대시보드 지우기</button></div></div>` : '') +
       (b.widgets.length
-        ? `<div class="row c2">${b.widgets.map((w, i) => { if (w.block) return blockBox(b, w, i); const m = METRIC[w.kind][w.metric]; const gone = !D.targets.has(`${w.kind}:${w.name}`); return `<div class="panel bdW" data-w="${i}"${editing ? ' draggable="true"' : ''}${w.wide ? ' style="grid-column:1/-1"' : ''}><h2><a href="#" data-bd="go" data-i="${i}" style="color:inherit;text-decoration:none"><b>${esc(w.name)}</b> · ${m[0]}</a> <span class="note">${m[1]}${gone ? ' · 지금은 없는 대상' : ''}</span><span style="float:right;display:flex;gap:6px;align-items:center">${w.type === 'num' ? '' : `<b class="bdNow" data-i="${i}">–</b>`}${editing ? `<button class="chip" data-bd="wide" data-i="${i}" title="가로로 넓게">${w.wide ? '좁게' : '넓게'}</button><button class="chip" data-bd="up" data-i="${i}" title="앞으로 옮기기" ${i ? '' : 'disabled'}>←</button><button class="chip" data-bd="rm" data-i="${i}" title="이 그래프 빼기">✕</button>` : ''}</span></h2>${w.type === 'num' ? `<div class="bdNum" data-i="${i}" style="padding:6px 0 2px"><div style="font-size:34px;font-weight:700;line-height:1.1" class="bdBig">–</div><div class="note bdSub" style="margin-top:4px">기록을 불러오는 중</div></div>` : `<canvas class="line" id="bdC${i}"></canvas>`}</div>`; }).join('')}</div>`
+        ? `<div class="row c2">${b.widgets.map((w, i) => { if (w.block) return blockBox(b, w, i); const m = mOf(w); const gone = !D.targets.has(`${w.kind}:${w.name}`); return `<div class="panel bdW" data-w="${i}"${editing ? ' draggable="true"' : ''}${w.wide ? ' style="grid-column:1/-1"' : ''}><h2><a href="#" data-bd="go" data-i="${i}" style="color:inherit;text-decoration:none"><b>${esc(w.name)}</b> · ${m[0]}</a> <span class="note">${m[1]}${gone ? ' · 지금은 없는 대상' : ''}</span><span style="float:right;display:flex;gap:6px;align-items:center">${w.type === 'num' ? '' : `<b class="bdNow" data-i="${i}">–</b>`}${editing ? `<button class="chip" data-bd="wide" data-i="${i}" title="가로로 넓게">${w.wide ? '좁게' : '넓게'}</button><button class="chip" data-bd="up" data-i="${i}" title="앞으로 옮기기" ${i ? '' : 'disabled'}>←</button><button class="chip" data-bd="rm" data-i="${i}" title="이 그래프 빼기">✕</button>` : ''}</span></h2>${w.type === 'num' ? `<div class="bdNum" data-i="${i}" style="padding:6px 0 2px"><div style="font-size:34px;font-weight:700;line-height:1.1" class="bdBig">–</div><div class="note bdSub" style="margin-top:4px">기록을 불러오는 중</div></div>` : `<canvas class="line" id="bdC${i}"></canvas>`}</div>`; }).join('')}</div>`
         : `<div class="empty">아직 그래프가 없습니다.${admin() ? ' "편집"을 누르고 대상과 지표를 골라 추가하세요.' : ''}</div>`);
     b.widgets.forEach((w, i) => {
       if (w.type === 'num' || w.block) return;
-      const m = METRIC[w.kind][w.metric];
+      const m = mOf(w);
       lineChart(`bdC${i}`, () => (data[i] || []), { own: () => ({ from: span.from, to: span.to, past: true }), max: m[2], min: m[2] ? undefined : w.metric === 'avg' || w.metric === 'ms' || w.metric === 'load' || w.metric === 'ajaxAvg' ? 100 : 5, fmt: (v) => v.toFixed(0), tip: (v) => show(v, m[1]) });
       draws.push(charts[charts.length - 1]);
     });
@@ -100,7 +104,7 @@
     const t = $('bdTarget'), m = $('bdMetric');
     if (!t || !m || !t.value) return;
     const kind = t.value.split(':')[0];
-    m.innerHTML = Object.entries(METRIC[kind]).map(([k, v]) => `<option value="${k}">${v[0]} (${v[1]})</option>`).join('');
+    m.innerHTML = Object.entries(listOf(kind, t.value.slice(kind.length + 1))).map(([k, v]) => `<option value="${k}">${v[0]} (${v[1]})</option>`).join('');
   }
   async function refresh() {
     const b = board();
@@ -109,17 +113,17 @@
     const p = period();
     document.querySelectorAll('#boardsBox .bdBlk').forEach((el) => { const w = b.widgets[Number(el.dataset.i)]; if (w && w.block) fillBlock(w, el, p); });
     // 같은 대상의 지표 여러 개는 한 번만 불러온다
-    const once = new Map(), pull = (u) => { if (!once.has(u)) once.set(u, fetch(u).then((r) => (r.ok ? r.json() : [])).then((x) => (Array.isArray(x) ? x : x && Array.isArray(x.rows) ? x.rows : [])).catch(() => [])); return once.get(u); };
+    const once = new Map(), pull = (u) => { if (!once.has(u)) once.set(u, fetch(u).then((r) => (r.ok ? r.json() : [])).then((x) => window.XM.rowsOf(x)).catch(() => [])); return once.get(u); };
     const rows = await Promise.all(b.widgets.map((w) => (w.block ? [] : pull(srcOf(w, p)))));
     if (board() !== b || !same()) return;
     span = p;
-    data = rows.map((list, i) => (Array.isArray(list) ? list : []).map((r) => ({ t: r.t, v: val(b.widgets[i], r) })).filter((d) => d.v != null && isFinite(d.v)));
-    document.querySelectorAll('#boardsBox .bdNow').forEach((n) => { const i = Number(n.dataset.i), w = b.widgets[i], last = (data[i] || []).at(-1); n.textContent = last ? show(last.v, METRIC[w.kind][w.metric][1]) : '값 없음'; });
+    data = rows.map((list, i) => (Array.isArray(list) ? list : []).map((r) => cellOf(r, (x) => val(b.widgets[i], x))).filter((d) => d.v != null && isFinite(d.v)));
+    document.querySelectorAll('#boardsBox .bdNow').forEach((n) => { const i = Number(n.dataset.i), w = b.widgets[i], last = (data[i] || []).at(-1); n.textContent = last ? show(last.v, mOf(w)[1]) : '값 없음'; });
     // 숫자 칸: 지금 값을 크게, 아래에 이 기간의 평균과 최고
     document.querySelectorAll('#boardsBox .bdNum').forEach((n) => {
-      const i = Number(n.dataset.i), w = b.widgets[i], u = METRIC[w.kind][w.metric][1], list = data[i] || [], last = list.at(-1);
+      const i = Number(n.dataset.i), w = b.widgets[i], u = mOf(w)[1], list = data[i] || [], last = list.at(-1);
       n.querySelector('.bdBig').textContent = last ? show(last.v, u) : '–';
-      n.querySelector('.bdSub').textContent = list.length ? `이 기간 평균 ${show(list.reduce((a, x) => a + x.v, 0) / list.length, u)} · 최고 ${show(Math.max(...list.map((x) => x.v)), u)}` : '이 기간에 잰 값이 없습니다';
+      n.querySelector('.bdSub').textContent = list.length ? ((st) => `이 기간 평균 ${show(st.avg, u)} · ${st.roughMax ? '칸 평균의 ' : ''}최고 ${show(st.max, u)}`)(window.XM.stats(list)) : '이 기간에 잰 값이 없습니다';
     });
     draws.forEach((d) => d());
   }

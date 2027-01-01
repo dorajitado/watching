@@ -15,7 +15,7 @@ window.confBits = (() => {
     const one = (x) => { const m = (d.metrics || []).find((y) => y[0] === x.metric) || [x.metric, x.metric, '']; return `${esc(m[1])} ${num(x.value)}${esc(m[2])} ${x.op === '<=' ? '이하' : '이상'}`; };
     return { on: r.on !== false, name: `${esc(r.name)}${r.svc ? ` <span class="note mono">${esc(r.svc)}</span>` : ''}`, tag: '직접 만듦', val: `${[r, ...(r.and || [])].map(one).join(r.join === 'or' ? ' 또는 ' : ' 그리고 ')} <span class="note">${LEVEL[r.level] || ''}</span>`, hold: r.times ? `${r.for ? `${num(r.for)}초 넘게 이어지는 일이 ` : ''}${r.within}분 동안 ${r.times}번` : hold(r.for) };
   });
-  const rules = (d) => ((d && d.base) || []).map((r) => { const [, , label, unit] = RULE_ROWS.find((x) => x[1] === r.k) || ['', '', r.k, '']; return { on: r.on, name: esc(label), tag: r.own ? '이 대상만' : '', val: `${num(r.value)}${unit}`, hold: hold(r.for) }; });
+  const rules = (d) => ((d && d.base) || []).map((r) => { const [, , label, unit] = RULE_ROWS.find((x) => x[1] === r.k) || ['', '', r.k, '']; return { on: r.on, name: esc(label), tag: r.own ? '이 대상만' : '', val: unit ? `${num(r.value)}${unit}` : '접속 실패', hold: hold(r.for) }; });
   const logRules = (d) => ((d && d.logs) || []).map((r) => ({ on: r.on, name: `로그 패턴 "${esc(r.name)}"`, tag: r.own ? '이 대상만' : '', val: `${mono(r.pattern)}${r.regex ? ' <span class="note">정규식</span>' : ''} <span class="note">${LEVEL[r.level] || ''}</span>`, hold: '바로' }));
   // 모든 대상에 공통인 값: 이름 · 별칭 · 묶음 · 담당 · 메모 · 언제 추가했나
   function basic(kind, name, d) {
@@ -26,7 +26,7 @@ window.confBits = (() => {
 
   const auto = (name, val, f) => ({ on: true, name, val, hold: typeof f === 'string' ? f : hold(f) }); // 기준을 바꿀 수 없는 기본 알림
   function db(name, d) {
-    const s = d.db, l = s && s.link, a = d.agents[0], m = d.limits, rows = basic('db', name, d);
+    const s = d.db, l = s && s.link, a = d.agents[0], rows = basic('db', name, d);
     if (s) {
       const e = DBE.of(s.engine), v = s.version || '', own = /^MariaDB/i.test(v) || v.toLowerCase().startsWith(e.name.toLowerCase());
       rows.push(['DB 종류', esc(own ? v : `${e.name} ${v}`.trim())], ['접속 주소', mono(s.host)], ['포트', l && l.port ? mono(l.port) : ''], ['DB 이름', mono((l && l.db) || s.dbname)], ['계정', mono(l && l.user)], ['비밀번호', l && l.pw ? '<span class="note">있음 · 보여 주지 않습니다</span>' : ''],
@@ -34,9 +34,10 @@ window.confBits = (() => {
     }
     rows.push(['에이전트가 있는 서버', mono(a && a.host)], ['에이전트 버전', ver(a)]);
     if (s) rows.push(['수집 주기', s.every ? `${num(s.every)}초` : ''], ['느린 쿼리로 보는 기준', s.slowMs ? fmtMs(s.slowMs) : ''], ['화면에서 쿼리 취소 · 세션 끊기', s.control == null ? '' : s.control ? '허용' : '막음']);
-    const base = [auto('DB 에 접속할 수 없음', '접속 실패', 0), auto('접속 수가 한도에 가까움', `한도의 ${m.connPct}% 이상`, m.connFor), auto('락 대기가 이어짐', '1개 세션 이상', m.lockFor), auto('교착 상태(데드락)', '1번 이상', 0),
-      ...(s && s.spaces ? [auto('저장 공간이 거의 참', `한도의 ${m.spacePct}% 이상`, 0)] : []), ...(s && s.replica ? [auto('복제가 멈추거나 뒤처짐', `멈춤 또는 ${m.lagSec}초 이상 늦음`, m.lagFor)] : []), auto('DB 서버의 설정이 바뀜', '값이 달라짐', 0)];
-    return `<div class="cf2">${panel('저장된 설정', table(rows))}${alerts([...base, ...rules(d), ...custom(d)])}</div>`;
+    // 기준을 바꿀 수 있는 것은 d.base 에 온다. 이 DB 에 없는 것(저장 공간의 한도 · 복제)은 뺀다
+    const base = { ...d, base: (d.base || []).filter((r) => (r.k !== 'space' || (s && s.spaces)) && (r.k !== 'repl' || (s && s.replica))) };
+    const fixed = [auto('교착 상태(데드락)', '1번 이상', 0), auto('DB 서버의 설정이 바뀜', '값이 달라짐', 0)];
+    return `<div class="cf2">${panel('저장된 설정', table(rows))}${alerts([...rules(base), ...fixed, ...custom(d)])}</div>`;
   }
   function app(name, d) {
     const as = d.agents, uniq = (f) => [...new Set(as.map(f).filter(Boolean))], c = d.control;
