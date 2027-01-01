@@ -1,6 +1,7 @@
 // 수집: 에이전트가 보낸 묶음 하나를 받아 대상별로 보관 · 저장하고, 기준을 넘었는지 본다.
 const crypto = require('node:crypto');
 const { hideEnv, badName, strict, num, cleanTx, cleanActive, slimSample, shapeServer, shapeProcs } = require('../core/clean');
+const diskPct = require('../core/disk');
 
 module.exports = function createIngest(S) {
   const { foreign, storage, servers, apps, games, txById, newServer, newApp, newGame, getOr, touch, broadcast, txPoint, ruleOf, held, checkWatches, pushEvent, setAlert, traceRoot, logs, releases, dbmon, netmon, checkCustom, stats } = S;
@@ -9,6 +10,7 @@ module.exports = function createIngest(S) {
 
   // 대상 → 자동 프로파일을 마지막으로 받은 시각
   const autoDiagAt = new Map();
+  const diskBase = storage.getSetting('diskBase') || {};
 
   // ---------- 서버 ----------
   // 알림 글 뒤에 붙이는 기준: " (기준 85% · 6초 넘게)"
@@ -41,14 +43,16 @@ module.exports = function createIngest(S) {
       for (const [k, title] of [['gpu', 'GPU 사용률 높음'], ['gpuMem', 'GPU 메모리 부족'], ['gpuTemp', 'GPU 온도 높음']]) if (S.alertState.get(`${k}:${a}`)) setAlert(`${k}:${a}`, false, 'warning', title, 'GPU 값이 더 오지 않음', tg);
     }
     const disks = (m.disks || []).filter((d) => d.total > 0);
+    // 에이전트를 바꿔 남은 양을 보내기 시작한 때를 적어 둔다: 그 전의 사용률은 전체 크기로 센 값이라 이어서 견주면 갑자기 는 것처럼 보인다
+    if (!diskBase[a] && disks.some((d) => d.avail != null)) { diskBase[a] = Date.now(); storage.setSetting('diskBase', diskBase); }
     for (const d of disks) {
-      const pct = (d.used / d.total) * 100;
+      const pct = diskPct(d);
       check('disk', pct, 'critical', `디스크 여유 공간 부족 (${d.name})`, `${pct.toFixed(0)}% 사용`, `:${d.name}`);
     }
     // 떼어 낸 디스크의 알림이 영원히 켜져 있지 않게
     if (disks.length) for (const [k, f] of S.firing) if (k.startsWith(`disk:${a}:`) && f.target && f.target.name === a && !disks.some((d) => k === `disk:${a}:${d.name}`)) setAlert(k, false, 'critical', f.title, '디스크가 더 보이지 않음 (떼어 냈거나 연결이 풀림)', tg);
     checkCustom('server', a, {
-      cpu, mem: memPct, disk: disks.length ? Math.max(...disks.map((d) => (d.used / d.total) * 100)) : null,
+      cpu, mem: memPct, disk: disks.length ? Math.max(...disks.map(diskPct)) : null,
       rx: m.netRx / 1024, tx: m.netTx / 1024, procs: m.procCount != null ? m.procCount : Array.isArray(m.procs) ? m.procs.length : null,
       gpu: gpus.length ? Math.max(...gpus.map((g) => g.util || 0)) : null, gpuTemp: gpus.length ? Math.max(...gpus.map((g) => g.temp || 0)) : null,
       wa: m.cpuX ? m.cpuX[2] : null, st: m.cpuX ? m.cpuX[3] : null, swap: m.memX && m.memX.swT > 0 ? (m.memX.sw / m.memX.swT) * 100 : null, nicErr: Array.isArray(m.nics) ? m.nics.reduce((s, x) => s + (x.err || 0) + (x.drop || 0), 0) : null,

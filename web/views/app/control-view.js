@@ -25,7 +25,7 @@
       ['지금 처리 중', cnt(d.now), '건', d.insts.length > 1 ? `프로세스 ${d.insts.length}개를 합친 수` : '한꺼번에 처리하고 있는 요청'],
       ['가장 많았던 때', cnt(d.peak), '건', d.peakSince ? `${new Date(d.peakSince).getMonth() + 1}월 ${new Date(d.peakSince).getDate()}일부터 지금까지` : '아직 기록이 없습니다'],
       ['들여보내는 수', c.on && c.max ? cnt(c.max) : '제한 없음', c.on && c.max ? '건' : '', c.on ? (c.rules.length ? `주소별 한도 ${c.rules.length}개` : '프로세스 하나마다') : '꺼져 있음'],
-      ['막은 요청', cnt(n), '건', '고른 기간 동안'],
+      ['막은 요청', cnt(n), '건', spanNote(d.span) || '고른 기간 동안'],
     ]);
     const top = Math.max(1, ...d.blocked.map((x) => x.n));
     const from = d.from, step = d.step, slots = Math.max(1, Math.round((d.to - Math.floor(from / step) * step) / step) + 1);
