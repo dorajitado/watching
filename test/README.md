@@ -50,6 +50,7 @@ npm run test:docker # 도커 안에서 전체. 실제 Redis · Kafka · Tomcat �
 | `alert/alert-calm.test.js` | 기준 근처에서 오르내리는 값이 알림을 되풀이하지 않는지, 울리는 중에 지운 조건과 감시 |
 | `monitor/mw-alerts.test.js` | 미들웨어 알림: 지속 시간, 사라진 것, 줄어든 것 (시계를 흉내 냄) |
 | `web/tx-view.test.js`, `web/flow-view.test.js`, `web/request-view.test.js` | 요청 상세 화면: 표 · 트리 · 거쳐 간 서비스 · 탭 묶음 · SQL 에 값 채우기 |
+| `web/map-view.test.js`, `monitor/call-map.test.js` | 호출 관계도: 여러 앱 잇기 · 같은 DB 는 상자 하나 · 서로 부르기 · 자리 잡기 / 같은 SQL 을 두 DB 에 보낼 때의 값, 통계와 같은지, 예전 저장 파일 |
 | `web/alert-state-view.test.js` | 화면의 상태 판정: 켜진 알림이 있으면 정상으로 보이지 않는다 · 요청 상세의 탭은 다섯 이하 |
 | `agent/mq.test.js`, `python/python-messaging.test.js`, `java/java-messaging.test.js` | Redis · MongoDB · RabbitMQ · Kafka · Celery 추적. 아래 준비를 한 경우만 |
 | `monitor/procs.test.js`, `agent/env-mask.test.js` | 프로세스 하나하나의 정보와 지난 시각 / 명령 · 환경 변수의 비밀 가리기 |
