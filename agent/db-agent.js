@@ -355,10 +355,10 @@ function mysql(db) {
     }
     return false;
   }
-  // DB 를 여럿 볼 때는 테이블 수만큼 무거워질 수 있어 1분에 한 번만 잰다
+  // 테이블 수만큼 무거워질 수 있어 1분에 한 번만 잰다
   let sized = { t: 0, size: 0 };
   async function sizeNow() {
-    if (!one && Date.now() - sized.t < 60000) return sized.size;
+    if (Date.now() - sized.t < 60000) return sized.size;
     const [sz] = await q(`SELECT COALESCE(SUM(data_length + index_length), 0) AS size FROM information_schema.tables WHERE ${mine('table_schema')}`);
     const hidden = num(sz.size) === 0 && await hiddenTables();
     if (hidden) limits.add('tables'); else limits.delete('tables');
@@ -374,6 +374,7 @@ function mysql(db) {
       throw e;
     }
     n.on('error', () => { if (c === n) c = null; });
+    try { await n.query('SET SESSION information_schema_stats_expiry = 0'); } catch { /* MariaDB · 옛 MySQL 에는 없다 */ } // MySQL 8 은 테이블 크기와 행 수를 하루 묵은 값으로 준다
     c = n;
     return c;
   };
@@ -535,7 +536,10 @@ function mysql(db) {
       }
       // 문장 통계: 1초보다 짧은 쿼리까지 DB 가 직접 세어 둔 것
       try {
-        const rows = await q(`SELECT ${one ? 'DIGEST' : "CONCAT(COALESCE(SCHEMA_NAME, ''), ' ', DIGEST)"} AS id, DIGEST_TEXT AS query, COUNT_STAR AS calls, SUM_TIMER_WAIT / 1e9 AS total_ms, AVG_TIMER_WAIT / 1e9 AS avg_ms, MAX_TIMER_WAIT / 1e9 AS max_ms,
+        // 꺼져 있으면 아래 표는 에러 없이 늘 비어 있다 (MariaDB 는 기본이 꺼짐)
+        const [ps] = await q('SELECT @@performance_schema AS v');
+        if (!num(ps.v)) out.stmtState = 'off';
+        const rows = out.stmtState === 'off' ? [] : await q(`SELECT ${one ? 'DIGEST' : "CONCAT(COALESCE(SCHEMA_NAME, ''), ' ', DIGEST)"} AS id, DIGEST_TEXT AS query, COUNT_STAR AS calls, SUM_TIMER_WAIT / 1e9 AS total_ms, AVG_TIMER_WAIT / 1e9 AS avg_ms, MAX_TIMER_WAIT / 1e9 AS max_ms,
           SUM_ROWS_EXAMINED AS examined, SUM_ROWS_SENT AS sent, SUM_NO_INDEX_USED AS no_index, UNIX_TIMESTAMP(LAST_SEEN) * 1000 AS last_seen, SUM_ROWS_AFFECTED AS changed, SUM_LOCK_TIME / 1e9 AS lock_ms, SUM_CREATED_TMP_DISK_TABLES AS tmp, SUM_ERRORS AS errs
           FROM performance_schema.events_statements_summary_by_digest WHERE ${one ? mine('SCHEMA_NAME') : `(SCHEMA_NAME IS NULL OR ${mine('SCHEMA_NAME')})`} AND DIGEST_TEXT IS NOT NULL ORDER BY SUM_TIMER_WAIT DESC LIMIT 80`);
         const now = Date.now();
@@ -551,7 +555,7 @@ function mysql(db) {
         });
         out.stmtSec = prevStmt ? Math.round((now - prevStmt.t) / 1000) : 0;
         prevStmt = { t: now, map: cur };
-        out.stmtState = 'ok';
+        if (out.stmtState !== 'off') out.stmtState = 'ok';
       } catch (e) {
         if (e.lost) throw e;
         out.stmtState = denied(e) ? 'denied' : 'error';
@@ -689,7 +693,10 @@ function oracle(db) {
       const sessions = await this.sessions();
       const st = Object.fromEntries((await soft('sysstat', () => q(`SELECT name, value FROM v$sysstat WHERE name IN (${slots(Object.keys(ORA_STAT).length, (i) => `:${i + 1}`)})`, Object.keys(ORA_STAT)), [])).map((r) => [ORA_STAT[r.name], num(r.value)]));
       const [n] = await soft('count', () => q('SELECT COUNT(*) AS n FROM v$session'), [{ n: null }]);
-      const mem = await soft('mem', () => q("SELECT 'sga' AS k, SUM(bytes) AS v FROM v$sgastat UNION ALL SELECT 'pga', value FROM v$pgastat WHERE name = 'total PGA allocated'"), []);
+      const mem = await soft('mem', () => q("SELECT 'sga' AS k, SUM(value) AS v FROM v$sga UNION ALL SELECT 'pga', value FROM v$pgastat WHERE name = 'total PGA allocated'"), []);
+      // PDB 안에서 v$pgastat 은 그 PDB 의 것만 준다. 프로세스마다의 합을 먼저 쓴다
+      const [pga] = await soft('pga', () => q('SELECT SUM(pga_alloc_mem) AS v FROM v$process'), [{ v: null }]);
+      if (pga && pga.v != null) { const i = mem.find((x) => x.k === 'pga'); if (i) i.v = pga.v; else mem.push({ k: 'pga', v: pga.v }); }
       const r = rate(st), logical = (r.diff('cr') || 0) + (r.diff('cu') || 0);
       const spaces = await this.spaces().catch((e) => { if (e.lost) throw e; return []; });
       const m = {
@@ -731,7 +738,7 @@ function oracle(db) {
         // 문장을 시작한 시각을 쓴다. 다만 결과를 조금씩 받아 가는 문장은 시작한 지 오래라 "지금 부른 지"보다 훨씬 크다
         const run = s.exec_s != null && num(s.exec_s) <= num(s.call_s) + 4 ? num(s.exec_s) : num(s.call_s);
         return {
-          id: num(s.sid), user: s.username || '', app: cut(s.module || s.program, 80), client: cut(s.machine, 80), port: num(s.port), db: cut(s.schemaname, 80),
+          id: num(s.sid), ...(s.username === 'SYS' && /\((J|M|W|P|SMCO)[0-9A-Z]*\)$/.test(s.program || '') ? { own: true } : {}), user: s.username || '', app: cut(s.module || s.program, 80), client: cut(s.machine, 80), port: num(s.port), db: cut(s.schemaname, 80),
           state: lock ? 'lock' : busy ? 'active' : s.taddr ? 'idle-tx' : 'idle', wait: busy && s.state === 'WAITING' ? cut(`${s.wait_class}: ${s.event}`, 100) : '',
           runMs: busy ? Math.max(0, Math.round(run * 1000)) : 0, started: busy ? now - Math.round(run * 1000) : 0, xactMs: s.tx_s == null ? 0 : Math.max(0, Math.round(num(s.tx_s) * 1000)),
           since: now - Math.round(num(s.since_s) * 1000), idleMs: busy ? 0 : num(s.call_s) * 1000, sql: texts.get(s.sql_id) || '',
@@ -950,7 +957,8 @@ function mssql(db) {
         if (k === 'tran' || k === 'log' ? r.i.toLowerCase() === (one || '_Total').toLowerCase() : r.i === '' || r.i === '_Total') st[k] = num(r.v);
       }
       const r = rate(st);
-      const [f] = await soft('size', () => q(`SELECT SUM(CAST(size AS bigint)) * 8192 AS size FROM ${one ? 'sys.database_files' : 'sys.master_files WHERE database_id > 4'}`), [{ size: null }]);
+      const [f] = await soft('size', () => q(`SELECT SUM(CAST(size AS bigint)) * 8192 AS size${one ? '' : ', (SELECT COUNT(*) FROM sys.databases WHERE database_id > 4) AS dbs'} FROM ${one ? 'sys.database_files' : 'sys.master_files WHERE database_id > 4'}`), [{ size: null }]);
+      if (!one && f.dbs != null && num(f.dbs) === 0) { f.size = 0; limits.add('nodb'); } else limits.delete('nodb'); // 볼 수 없는 것이 아니라 사용자가 만든 DB 가 없다
       const [t] = await soft('tempdb', () => q('SELECT SUM(CAST(user_object_reserved_page_count + internal_object_reserved_page_count + version_store_reserved_page_count AS bigint)) * 8192 AS used FROM tempdb.sys.dm_db_file_space_usage'), [{ used: null }]);
       const m = { conn: st.conn ?? null, maxConn: me.max, size: f.size == null ? null : num(f.size), qps: r.rate('batch'), tps: r.rate('tran'), hit: st.hitBase ? (st.hit / st.hitBase) * 100 : null, deadlocks: r.diff('dead'), tempBytes: t.used == null ? null : num(t.used) };
       const x = { ple: st.ple, compiles: r.rate('compiles'), grants: st.grants, mem: st.mem == null ? null : st.mem * 1024, reads: r.rate('reads'), writes: r.rate('writes'), log: r.rate('log') };
@@ -1157,7 +1165,7 @@ for (const db of LIST) {
       // 기준보다 오래 도는 쿼리를 따라가다가, 끝났으면(목록에서 사라지면) 느린 쿼리로 보고한다
       const seen = new Set();
       for (const s of d.sessions) {
-        if (s.state === 'idle' || s.state === 'idle-tx' || s.runMs < SLOW_MS || !s.sql) continue;
+        if (s.state === 'idle' || s.state === 'idle-tx' || s.runMs < SLOW_MS || !s.sql || s.own) continue; // own: DB 가 스스로 돌린 작업(통계 모으기 등). 길어도 문제가 아니다
         const k = `${s.id}:${s.sql.slice(0, 300)}`;
         const old = long.get(k);
         if (old && s.runMs + 1500 < old.ms) slow.push({ ...old, t: Date.now() }); // 같은 세션이 같은 문장을 새로 시작했다 → 앞의 것은 끝난 것

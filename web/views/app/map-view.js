@@ -12,6 +12,21 @@
   // 자기 자신을 부르면 부른 쪽과 받은 쪽에서 한 번씩 두 줄이 온다. 같은 호출이므로 하나만 쓴다: 닿지 못한 호출까지 센 부른 쪽의 것 (더 많은 쪽, 같으면 더 오래 걸린 쪽)
   const once = (list) => list.filter((e, i) => e.from !== e.to || !list.some((o, j) => o.from === e.from && o.to === e.to && o.kind === e.kind && (o.calls > e.calls || (o.calls === e.calls && (o.avg > e.avg || (o.avg === e.avg && j < i))))));
 
+  // 앱이 부른 DB("DB이름@주소")를 지켜보고 있는 DB 대상에서 찾는다. 이름과 주소가 모두 맞는 것이 하나일 때만 sure
+  // home: 그 앱이 도는 서버. localhost 는 DB 에이전트도 같은 서버에 있을 때만 같은 곳이다
+  function dbTargets(target, home) {
+    const at = String(target || '').lastIndexOf('@');
+    if (at < 1 || typeof D === 'undefined') return { list: [], sure: false };
+    const db = target.slice(0, at).toLowerCase(), host = target.slice(at + 1).toLowerCase(), local = LOCAL.test(target);
+    const all = [...D.targets.values()].filter((t) => t.kind === 'db').map((t) => [t.name, (D.dbs[t.name] || {}).last]).filter(([, s]) => s);
+    const near = ([, s]) => { const h = (s.dbhost || '').toLowerCase(), l = LOCAL.test('@' + h); return local || l ? local && l && !!home && home === s.home : !!h && h === host; };
+    const named = all.filter(([, s]) => s.dbname && s.dbname.toLowerCase() === db);
+    // DB 서버 전체를 보는 대상은 이름이 없다: 그 DB 에 붙은 세션을 본 적이 있어야 그 서버라고 말할 수 있다 (한 서버에 DB 가 여러 종류 있을 수 있다)
+    const whole = all.filter(([, s]) => !s.dbname && (s.bases || []).some((b) => b.toLowerCase() === db));
+    for (const l of [named.filter(near), whole.filter(near)]) if (l.length) return { list: l.map(([n]) => n), sure: l.length === 1 };
+    return { list: named.map(([n]) => n), sure: false }; // 이름만 같다: 같은 곳이라고 말할 수 없다
+  }
+
   // 두 앱이 부른 상대가 같은 곳이면 같은 열쇠가 나온다 → 상자 하나에 선이 여럿 들어온다
   function keyOf(e, i, hostOf) {
     if (e.kind === 'app') return `app|${e.to}`;
@@ -130,7 +145,7 @@
   const tip = (x, y, e) => `<path d="M${x} ${y} l-8 -4 v8 z" fill="${tone(e)}"/>`;
   const curve = (x1, y1, x2, y2) => `C${(x1 + x2) / 2} ${y1} ${(x1 + x2) / 2} ${y2} ${x2} ${y2}`;
 
-  function svgOf(g, l, canOpen) {
+  function svgOf(g, l, canOpen, dbOf) {
     let out = '';
     const me = l.boxes.get(g.root), path = (d, e, more = '') => { out += `<path d="${d}" fill="none" stroke="${tone(e)}" stroke-width="${wide(e)}"${more}/>`; };
     for (const b of l.left) { const x = b.x + b.w; path(`M${x} ${b.y} ${curve(x, b.y, me.x - 7, me.y)}`, b.e); out += tip(me.x, me.y, b.e); }
@@ -146,12 +161,12 @@
       out += tip(z.x, k.y, k.e);
     }
     const box = (b, into) => {
-      const jump = b.kind === 'app' && canOpen(b.name), one = into.length === 1, top = b.y - b.h / 2, x = b.x + 10, w = b.w - 20, red = into.some((i) => bad(i.e)), rest = into.slice(ROWS);
+      const to = b.kind === 'sql' && into.length ? dbOf(b.name, g.nodes.get(into[0].from).name) : null, jump = b.kind === 'app' ? canOpen(b.name) && ['app', b.name] : to && ['db', to.name], one = into.length === 1, top = b.y - b.h / 2, x = b.x + 10, w = b.w - 20, red = into.some((i) => bad(i.e)), rest = into.slice(ROWS);
       // 이 상자 뒤가 다 그려지지 않았으면 상자에 적는다: 아무 데도 부르지 않는 것처럼 보이지 않게
       const tail = b.state === 'wait' ? '뒤를 불러오는 중' : b.state === 'fail' ? '뒤를 불러오지 못함' : b.more ? '뒤에 더 있음' : b.less ? `${b.less}곳 더 부름` : '';
       const kind = [KINDS[b.kind], !one && `${into.length}곳에서${tail ? '' : ' 부름'}`, tail].filter(Boolean).join(' · ');
-      const title = `${b.name}\n${KINDS[b.kind] || ''}${into.map((i) => `\n${one ? '' : i.who + ' → '}${full(i.e)}`).join('')}${b.state === 'fail' ? '\n이 앱이 부른 곳을 불러오지 못했습니다' : ''}${b.more ? '\n이 뒤로 더 이어질 수 있습니다' : ''}${b.less ? `\n이 앱이 부른 곳이 ${b.less}곳 더 있습니다` : ''}${jump ? '\n누르면 이 애플리케이션의 관계도로 갑니다' : ''}`;
-      let s = `<g${jump ? ` data-mapapp="${esc(b.name)}" tabindex="0" role="link" class="jump"` : ''}><title>${esc(title)}</title><rect x="${b.x}" y="${top}" width="${b.w}" height="${b.h}" rx="8" fill="${C.surface2}" stroke="${red ? C.crit : C.axis}"/>` +
+      const title = `${b.name}\n${KINDS[b.kind] || ''}${into.map((i) => `\n${one ? '' : i.who + ' → '}${full(i.e)}`).join('')}${b.state === 'fail' ? '\n이 앱이 부른 곳을 불러오지 못했습니다' : ''}${b.more ? '\n이 뒤로 더 이어질 수 있습니다' : ''}${b.less ? `\n이 앱이 부른 곳이 ${b.less}곳 더 있습니다` : ''}${!jump ? '' : to ? `\n누르면 이 DB 의 화면으로 갑니다 (${to.name}${to.sure ? '' : ' · DB 이름이 같아 짝지었습니다. 주소는 다르게 적혀 있습니다'})` : '\n누르면 이 애플리케이션의 관계도로 갑니다'}`;
+      let s = `<g${jump ? ` data-mapapp="${esc(jump[1])}" data-mapkind="${jump[0]}" tabindex="0" role="link" class="jump"` : ''}><title>${esc(title)}</title><rect x="${b.x}" y="${top}" width="${b.w}" height="${b.h}" rx="8" fill="${C.surface2}" stroke="${red ? C.crit : C.axis}"/>` +
         `<text x="${x}" y="${top + 17}" font-weight="600">${esc(cut(b.name, jump ? w - 16 : w, true))}${jump ? ' →' : ''}</text>` + line(x, top + 33, b.state === 'fail' ? esc(kind).replace(tail, `<tspan style="fill:${C.crit}">${tail}</tspan>`) : esc(kind), kind, w);
       if (one) s += line(x, top + 49, nums(into[0].e), plain(into[0].e), w);
       else {
@@ -160,9 +175,9 @@
       }
       return s + '</g>';
     };
-    for (const b of l.left) out += box(b, [{ e: b.e }]);
+    for (const b of l.left) out += box(b, [{ e: b.e, from: '' }]);
     for (const b of l.boxes.values()) {
-      if (b !== me) out += box(b, b.into.map((k) => ({ e: k.e, who: k.from === k.to ? '자기 자신' : g.nodes.get(k.from).name })));
+      if (b !== me) out += box(b, b.into.map((k) => ({ e: k.e, from: k.from, who: k.from === k.to ? '자기 자신' : g.nodes.get(k.from).name })));
       else out += `<rect x="${b.x}" y="${b.y - 24}" width="${b.w}" height="48" rx="8" fill="${C.surface2}" stroke="${C.blue || C.axis}" stroke-width="1.5"/><text x="${b.x + b.w / 2}" y="${b.y - 3}" text-anchor="middle" font-weight="600">${esc(cut(b.name, b.w - 16, true))}</text><text x="${b.x + b.w / 2}" y="${b.y + 14}" text-anchor="middle" class="el">이 애플리케이션</text>`;
     }
     if (g.nodes.size === 1) out += `<text x="${me.x + MW + GAP + NW / 2}" y="${me.y + 4}" text-anchor="middle" class="el">부른 DB · 외부 서비스 없음</text>`;
@@ -218,7 +233,7 @@
   function render() {
     if (!showing('app-map')) return;
     const old = RANGE || FIXED, now = A().topology || [], hour = !old && !now.length && Array.isArray(past.edges) && past.edges.length > 0, edges = old || hour ? past.edges : now, svg = $('topo');
-    $('topoN').textContent = `서버맵 · ${old ? (past.edges && spanNote(past.span)) || periodText() : hour ? '최근 60초에는 요청이 없어 최근 1시간 것을 보여 줍니다' : '최근 60초'} · 상자 안은 호출 수와 평균 시간`;
+    $('topoN').textContent = `서버맵 · ${old ? (past.edges && spanNote(past.span)) || periodText() : hour ? '최근 60초에는 요청이 없어 최근 1시간 것을 보여 줍니다' : '최근 60초 (더 긴 기간은 위쪽 "기간"에서 고르세요)'} · 상자 안은 호출 수와 평균 시간`;
     // 들어오는 요청이 끊겨 1시간 것을 보여 줄 때는 30초마다 새로 받는다 (열어 둔 사이의 것이 빠지지 않게)
     const age = Date.now() - past.at, ended = past.live === cur.name && !now.length;
     if (!old && now.length) past.live = cur.name;
@@ -229,7 +244,9 @@
     if (edges === 'fail') return say('불러오지 못했습니다', '기간을 다시 눌러 보세요');
     if (!edges.length) return old ? say('고른 기간에 들어온 요청이 없습니다') : say('최근 1시간 동안 들어온 요청이 없습니다', '더 지난 관계는 위쪽 "기간"에서 고르면 보입니다');
     const useOld = old || hour, g = build(cur.name, useOld ? (n) => (past.more.has(n) ? past.more.get(n) : known(n) ? 'wait' : undefined) : (n) => (n === cur.name ? now : known(n) && D.apps[n] ? D.apps[n].topology : undefined), (n) => (useOld ? past.homes.get(n) : (D.apps[n] || {}).home));
-    const l = layout(g), html = svgOf(g, l, known);
+    const homeOf = (n) => (useOld ? past.homes.get(n) : (D.apps[n] || {}).home);
+    const dbOf = (target, app) => { const m = dbTargets(target, homeOf(app)); return m.list.length === 1 ? { name: m.list[0], sure: m.sure } : null; };
+    const l = layout(g), html = svgOf(g, l, known, dbOf);
     const wrap = svg.parentElement, large = () => wrap.scrollWidth > wrap.clientWidth + 2 || wrap.scrollHeight > wrap.clientHeight + 2;
     const tell = () => { $('topoMore').textContent = (large() ? '그림이 화면보다 큽니다. 그림을 밀면 나머지가 보입니다. ' : '') + notes(g); };
     if (html === shown && svg.childElementCount) return tell();
@@ -247,9 +264,22 @@
   let wait = 0;
   const soon = () => { if (!wait && showing('app-map')) wait = setTimeout(() => { wait = 0; render(); }, 100); };
   if (typeof $ === 'function') {
-    const open = (e) => { const b = e.target.closest('[data-mapapp]'); if (b) { e.preventDefault(); go('app', b.dataset.mapapp, 'map'); } };
+    const open = (e) => { const b = e.target.closest('[data-mapapp]'); if (b) { e.preventDefault(); if (b.dataset.mapkind === 'db') go('db', b.dataset.mapapp, 'dash'); else go('app', b.dataset.mapapp, 'map'); } };
     $('topo').addEventListener('click', open);
     $('topo').addEventListener('keydown', (e) => { if (e.key === 'Enter' || e.key === ' ') open(e); });
   }
-  window.mapView = { load, render, soon, build, layout };
+    // 지켜보는 DB 를 부른 애플리케이션 (최근 60초, 볼 수 있는 앱만)
+  function dbCallers(name) {
+    const out = [];
+    for (const t of D.targets.values()) {
+      const a = t.kind === 'app' && D.apps[t.name];
+      for (const e of (a && a.topology) || []) {
+        if (e.from !== t.name || e.kind !== 'sql') continue;
+        const m = dbTargets(e.to, a.home);
+        if (m.list.includes(name)) out.push({ app: t.name, target: e.to, e, sure: m.sure });
+      }
+    }
+    return out.sort((x, y) => first(x.e, y.e));
+  }
+  window.mapView = { load, render, soon, build, layout, dbTargets, dbCallers, rate };
 })();

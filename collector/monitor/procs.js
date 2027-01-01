@@ -35,15 +35,16 @@ module.exports = function createProcs({ storage }) {
     let s = now.get(name);
     if (!s) now.set(name, s = { t: 0, defs: new Map(), rows: [], acc: new Map(), minute: 0 });
     for (const d of (Array.isArray(msg.defs) ? msg.defs : []).slice(0, MAX)) { const c = cleanDef(d); if (c) s.defs.set(c.pid, c); }
-    const rows = [], alive = new Map();
+    const rows = [], alive = new Map(); let lack = 0;
     for (const it of msg.items.slice(0, MAX)) {
       if (!Array.isArray(it)) continue;
       const d = s.defs.get(pid(it[0]));
-      if (!d || alive.has(d.pid)) continue; // 수집 서버가 막 켜졌다: 1분 안에 전체가 다시 온다
+      if (!d) { lack++; continue; }
+      if (alive.has(d.pid)) continue; // 수집 서버가 막 켜졌다: 1분 안에 전체가 다시 온다
       alive.set(d.pid, d);
       rows.push({ ...d, cpu: num(it[1], 100), mem: num(it[2]) * 1024, thr: num(it[3], 1e7), rd: orNull(it[4]), wr: orNull(it[5]), fds: orNull(it[6], 1e9), st: /^[RSDZTIX]$/.test(it[7]) ? it[7] : '', gpu: num(it[8], 100), swap: it[9] == null ? null : num(it[9]) * 1024, conns: num(it[10], 1e7) });
     }
-    s.defs = alive; s.rows = rows; s.t = t;
+    s.defs = alive; s.rows = rows; s.t = t; s.lack = lack;
     // 1분 동안의 평균을 모아, 분이 바뀌면 남긴다
     const minute = Math.floor(t / MINUTE);
     if (s.minute && minute !== s.minute) keep(name, s);
@@ -69,7 +70,7 @@ module.exports = function createProcs({ storage }) {
     } catch { try { db.exec('ROLLBACK TO procs'); db.exec('RELEASE procs'); } catch { /* 저장 파일이 잠겨 있으면 이 1분은 건너뛴다 */ } }
   }
 
-  const live = (name) => { const s = now.get(name); return s && s.rows.length ? { t: s.t, rows: s.rows } : null; };
+  const live = (name) => { const s = now.get(name); return s && s.rows.length ? { t: s.t, rows: s.rows, lack: s.lack || 0 } : null; };
   // 그 시각에 돌던 프로세스의 바뀌지 않는 정보. 번호는 다시 쓰이므로 그 시각보다 먼저 뜬 것 가운데 가장 나중 것을 고른다
   const oldDef = db.prepare('SELECT json FROM proc_defs WHERE name = ? AND pid = ? AND start <= ? AND seen >= ? ORDER BY start DESC LIMIT 1');
   function def(name, p, t) {

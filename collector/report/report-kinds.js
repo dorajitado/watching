@@ -29,6 +29,7 @@ function shiftOf(from, to, unit) {
   return [pf, Math.min(from, pf + (to - from))];
 }
 
+const { upText } = require('../core/pct');
 module.exports = function createKinds({ storage, targets, servers, limit }) {
   const db = storage.db;
   const has = (t) => !!db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?").get(t);
@@ -75,7 +76,8 @@ module.exports = function createKinds({ storage, targets, servers, limit }) {
   const probRow = (r) => [at(r.t), { v: LV[r.level] || r.level, lv: r.level === 'warning' ? 'warning' : 'critical' }, r.tname ? { v: r.tname, go: [r.tkind, r.tname] } : '–', { v: r.title, note: r.detail || '' }, r.once ? '한 번' : r.until ? long(r.until - r.t) : { v: '이어지는 중', lv: 'warning' }];
   const probTable = (list) => table('알림', list.length > 30 ? `최근 30건만 보여 줍니다 (전체 ${num(list.length)}건)` : '문제 하나를 한 줄로 적었습니다', ['언제', '등급', '대상', '내용', ['이어진 시간', 1]], list.slice(0, 30).map(probRow), '이 기간에는 알림이 없었습니다.');
   const probTile = (C, list, kind, name) => { const was = hadLog(C) ? probCount(C.pf, C.pt, kind, name) : null, c = (l) => list.filter((x) => x.level === l).length; return ['알림', num(list.length), '건', `심각 ${c('critical')} · 경고 ${c('serious')} · 주의 ${c('warning')}${was == null ? '' : ` · 앞 기간 ${num(was)}건`}`, c('critical') ? 'critical' : list.length ? 'warning' : 'ok']; };
-  const gone = (out, C, name, mins, t0) => { const c = Math.min(100, (mins / Math.max(1, Math.round((C.to - Math.max(C.from, t0 || 0)) / 60000))) * 100); if (c < 95) out.worst.push(`${name}: 기간의 ${pct(100 - c)} 동안 데이터가 오지 않음`); return { v: pct(c), lv: c < 95 ? 'warning' : undefined }; };
+  const near = (v) => (v > 0 && v < 1 ? '1% 미만' : v > 99 && v < 100 ? '99% 이상' : pct(v)); // 조금 온 것을 0% 라고 하지 않는다
+  const gone = (out, C, name, mins, t0) => { const c = Math.min(100, (mins / Math.max(1, Math.round((C.to - Math.max(C.from, t0 || 0)) / 60000))) * 100); if (c < 95) out.worst.push(`${name}: 기간의 ${near(100 - c)} 동안 데이터가 오지 않음`); return { v: near(c), lv: c < 95 ? 'warning' : undefined }; };
 
   const MAKE = {
     // ================= 서버 =================
@@ -177,12 +179,12 @@ module.exports = function createKinds({ storage, targets, servers, limit }) {
       if (!has('db_samples')) return;
       const rows = [], by = new Map();
       for (const t of C.list) {
-        const q = (f, to) => one('SELECT AVG(conn) AS conn, MAX(conn) AS mx, MAX(max_conn) AS lim, AVG(tps) AS tps, AVG(hit) AS hit, MAX(waiting) AS wait, SUM(down) AS down, SUM(deadlocks) AS dead, COUNT(*) AS n, COUNT(DISTINCT CAST(t / 60000 AS INTEGER)) AS mins FROM db_samples WHERE name = ? AND t >= ? AND t < ?', t.name, f, to);
+        const q = (f, to) => one('SELECT AVG(conn) AS conn, MAX(conn) AS mx, MAX(max_conn) AS lim, AVG(tps) AS tps, AVG(qps) AS qps, AVG(hit) AS hit, MAX(waiting) AS wait, SUM(down) AS down, SUM(deadlocks) AS dead, COUNT(*) AS n, COUNT(DISTINCT CAST(t / 60000 AS INTEGER)) AS mins FROM db_samples WHERE name = ? AND t >= ? AND t < ?', t.name, f, to);
         const r = q(C.from, C.to);
         if (!r.n) continue;
         const p = C.old ? q(C.pf, C.pt) : {}, slow = one('SELECT COUNT(*) AS n, MAX(ms) AS mx FROM db_slow WHERE name = ? AND t >= ? AND t < ?', t.name, C.from, C.to), sz = (o) => one(`SELECT size FROM db_samples WHERE name = ? AND t >= ? AND t < ? AND size > 0 ORDER BY t ${o} LIMIT 1`, t.name, C.from, C.to).size, s0 = sz('ASC'), s1 = sz('DESC'), al = probCount(C.from, C.to, 'db', t.name), use = r.lim ? (r.mx / r.lim) * 100 : null, dn = ((r.down || 0) / r.n) * 100;
-        by.set(t.name, new Map(all(`SELECT ${C.B} AS b, AVG(conn) AS conn, MAX(conn) AS mx, AVG(tps) AS tps, AVG(hit) AS hit, MAX(waiting) AS wait FROM db_samples WHERE name = ? AND t >= ? AND t < ? GROUP BY 1`, t.name, C.from, C.to).map((x) => [x.b, x])));
-        rows.push({ n: t.name, tps: r.tps || 0, slow: slow.n || 0, c: [{ v: t.name, go: ['db', t.name] }, gone(out, C, t.name, r.mins, Math.max(t.first || 0, C.kept)), { v: num(r.conn), d: diff(r.conn, p.conn) }, { v: num(r.mx), note: r.lim ? `한도 ${num(r.lim)}` : '', lv: lv(use, 80, 95) }, { v: num(r.tps, 1), d: diff(r.tps, p.tps) }, r.hit == null ? '–' : { v: pct(r.hit, 1), lv: r.hit < 90 ? 'warning' : undefined }, { v: num(slow.n) + '번', note: slow.n ? `최장 ${ms(slow.mx)}` : '', lv: slow.n ? 'warning' : undefined }, { v: num(r.wait) + '개', lv: r.wait > 0 ? 'warning' : undefined }, { v: num(r.dead) + '번', lv: r.dead > 0 ? 'critical' : undefined }, s1 ? { v: bytes(s1), note: s0 && Math.abs(s1 - s0) >= 1048576 ? `${s1 > s0 ? '+' : '−'}${bytes(Math.abs(s1 - s0))}` : '' } : '–', { v: num(al) + '건', lv: al ? 'warning' : undefined }] });
+        by.set(t.name, new Map(all(`SELECT ${C.B} AS b, AVG(conn) AS conn, MAX(conn) AS mx, coalesce(AVG(qps), AVG(tps)) AS tps, AVG(hit) AS hit, MAX(waiting) AS wait FROM db_samples WHERE name = ? AND t >= ? AND t < ? GROUP BY 1`, t.name, C.from, C.to).map((x) => [x.b, x])));
+        rows.push({ n: t.name, tps: r.qps ?? r.tps ?? 0, query: r.qps != null, slow: slow.n || 0, c: [{ v: t.name, go: ['db', t.name] }, gone(out, C, t.name, r.mins, Math.max(t.first || 0, C.kept)), r.conn == null ? '–' : { v: num(r.conn), d: diff(r.conn, p.conn) }, r.mx == null ? '–' : { v: num(r.mx), note: r.lim ? `한도 ${num(r.lim)}` : '', lv: lv(use, 80, 95) }, r.down >= r.n ? '–' : r.qps != null ? { v: '쿼리 ' + num(r.qps, 1), d: diff(r.qps, p.qps) } : { v: num(r.tps, 1), d: diff(r.tps, p.tps) }, r.hit == null ? '–' : { v: pct(r.hit, 1), lv: r.hit < 90 ? 'warning' : undefined }, { v: num(slow.n) + '번', note: slow.n ? `최장 ${ms(slow.mx)}` : '', lv: slow.n ? 'warning' : undefined }, r.down >= r.n ? '–' : r.wait == null ? '볼 권한 없음' : { v: num(r.wait) + '개', lv: r.wait > 0 ? 'warning' : undefined }, { v: num(r.dead) + '번', lv: r.dead > 0 ? 'critical' : undefined }, s1 ? { v: bytes(s1), note: s0 && Math.abs(s1 - s0) >= 1048576 ? `${s1 > s0 ? '+' : '−'}${bytes(Math.abs(s1 - s0))}` : '' } : '–', { v: num(al) + '건', lv: al ? 'warning' : undefined }] });
         if (dn > 0) out.worst.push(`${t.name}: 기간의 ${pct(Math.max(0.1, dn), 1)} 동안 접속되지 않음`);
         if (r.dead > 0) out.worst.push(`${t.name}: 교착(데드락) ${num(r.dead)}번`);
         if (use >= 80) out.worst.push(`${t.name}: 접속 수가 한도의 ${pct(use)} 까지 오름`);
@@ -190,10 +192,10 @@ module.exports = function createKinds({ storage, targets, servers, limit }) {
       out.empty = !rows.length;
       if (out.empty) return;
       const list = probs(C.from, C.to, 'db', name), solo = rows.length === 1, sn = rows.reduce((a, r) => a + r.slow, 0);
-      out.tiles = [['데이터베이스', num(rows.length), '대', '이 기간에 데이터를 보낸 DB'], ['초당 트랜잭션', num(rows.reduce((a, r) => a + r.tps, 0), 1), '건', solo ? '기간 전체의 평균' : '모두 더한 평균'], ['느린 쿼리', num(sn), '번', 'DB 에이전트가 잡은 것', sn ? 'warning' : 'ok'], probTile(C, list, 'db', name)];
-      out.sections.push(table('DB별', '', ['이름', ['데이터가 온 시간', 1], ['접속 평균', 1], ['접속 최고', 1], ['초당 트랜잭션', 1], ['캐시 적중률', 1], ['느린 쿼리', 1], ['락 대기 최고', 1], ['교착', 1], ['크기', 1], ['알림', 1]], rows.map((r) => r.c)));
+      out.tiles = [['데이터베이스', num(rows.length), '대', '이 기간에 데이터를 보낸 DB'], [rows.every((r) => r.query) ? '초당 쿼리' : rows.some((r) => r.query) ? '초당 처리' : '초당 트랜잭션', num(rows.reduce((a, r) => a + r.tps, 0), 1), '건', solo ? '기간 전체의 평균' : rows.some((r) => r.query) ? '모두 더한 평균 · MySQL · SQL Server 는 쿼리, 그 밖은 트랜잭션' : '모두 더한 평균'], ['느린 쿼리', num(sn), '번', 'DB 에이전트가 잡은 것', sn ? 'warning' : 'ok'], probTile(C, list, 'db', name)];
+      out.sections.push(table('DB별', '', ['이름', ['데이터가 온 시간', 1], ['접속 평균', 1], ['접속 최고', 1], ['초당 처리', 1], ['캐시 적중률', 1], ['느린 쿼리', 1], ['락 대기 최고', 1], ['교착', 1], ['크기', 1], ['알림', 1]], rows.map((r) => r.c)));
       const g = (n, t) => by.get(n) && by.get(n).get(t);
-      if (solo) out.sections.push(bars(`${C.step === DAY ? '날짜별' : '시간별'} 추이`, '막대에 마우스를 올리면 값이 나옵니다', C, [['접속 수 평균', (v) => num(v) + '개', (t) => (g(rows[0].n, t) || {}).conn], ['초당 트랜잭션', (v) => num(v, 1) + '건', (t) => (g(rows[0].n, t) || {}).tps]]));
+      if (solo) out.sections.push(bars(`${C.step === DAY ? '날짜별' : '시간별'} 추이`, '막대에 마우스를 올리면 값이 나옵니다', C, [['접속 수 평균', (v) => num(v) + '개', (t) => (g(rows[0].n, t) || {}).conn], [rows[0].query ? '초당 쿼리' : '초당 트랜잭션', (v) => num(v, 1) + '건', (t) => (g(rows[0].n, t) || {}).tps]]));
       else { const ran = { ...C, list: C.list.filter((t) => by.has(t.name)) }, mx = Math.max(1, ...ran.list.flatMap((t) => C.slots.map((s) => (g(t.name, s) || {}).mx || 0))); out.sections.push(grid(ran, `접속 수 최고 · ${C.step === DAY ? '날짜별' : '시간별'}`, '진할수록 많았던 때입니다', (n, t) => { const x = g(n, t); return x && x.mx != null && { v: num(x.mx), k: x.mx / mx }; })); }
       out.sections.push(table('느린 쿼리', '모두 더해 오래 걸린 순서', [...(solo ? [] : ['DB']), '쿼리', ['횟수', 1], ['평균', 1], ['가장 길게', 1], ['마지막', 1]], all(`SELECT name, shape, COUNT(*) AS n, SUM(ms) AS total, MAX(ms) AS mx, MAX(t) AS last FROM db_slow WHERE t >= ? AND t < ?${name ? ' AND name = ?' : ''} GROUP BY name, shape ORDER BY total DESC LIMIT 10`, ...(name ? [C.from, C.to, name] : [C.from, C.to])).map((r) => [...(solo ? [] : [{ v: r.name, go: ['db', r.name] }]), { v: String(r.shape).slice(0, 400), mono: 1 }, num(r.n) + '번', ms(r.total / r.n), ms(r.mx), at(r.last)]), '이 기간에는 느린 쿼리가 없었습니다.'), probTable(list));
     },
@@ -232,13 +234,13 @@ module.exports = function createKinds({ storage, targets, servers, limit }) {
         if (!r.n) continue;
         const p = C.old ? q(C.pf, C.pt) : {}, al = probCount(C.from, C.to, 'url', t.name);
         by.set(t.name, new Map(all(`SELECT ${C.B} AS b, AVG(ok) * 100 AS up, AVG(CASE WHEN ok THEN ms END) AS ms, SUM(ok = 0) AS fail FROM url_checks WHERE name = ? AND t >= ? AND t < ? GROUP BY 1`, t.name, C.from, C.to).map((x) => [x.b, x])));
-        rows.push({ n: t.name, ...r, c: [{ v: t.name, go: ['url', t.name] }, { v: pct(r.up, 2), lv: r.up < 95 ? 'critical' : r.up < 99.5 ? 'warning' : undefined }, { v: ms(r.ms), d: diff(r.ms, p.ms), up: 1 }, ms(r.mx), { v: num(r.fail) + '번', lv: r.fail ? 'warning' : undefined }, num(r.slow) + '번', num(r.n) + '번', { v: num(al) + '건', lv: al ? 'warning' : undefined }] });
-        if (r.up < 99.5) out.worst.push(`${t.name}: 접속 성공률 ${pct(r.up, 2)} (${num(r.fail)}번 실패)`);
+        rows.push({ n: t.name, ...r, c: [{ v: t.name, go: ['url', t.name] }, { v: upText(r.up), lv: r.up < 95 ? 'critical' : r.up < 99.5 ? 'warning' : undefined }, { v: ms(r.ms), d: diff(r.ms, p.ms), up: 1 }, ms(r.mx), { v: num(r.fail) + '번', lv: r.fail ? 'warning' : undefined }, num(r.slow) + '번', num(r.n) + '번', { v: num(al) + '건', lv: al ? 'warning' : undefined }] });
+        if (r.up < 99.5) out.worst.push(`${t.name}: 접속 성공률 ${upText(r.up)} (${num(r.fail)}번 실패)`);
       }
       out.empty = !rows.length;
       if (out.empty) return;
       const N = rows.reduce((a, r) => a + r.n, 0), F = rows.reduce((a, r) => a + r.fail, 0), up = (1 - F / N) * 100, list = probs(C.from, C.to, 'url', name), okd = rows.filter((r) => r.ms != null);
-      out.tiles = [['살펴본 주소', num(rows.length), '개', `모두 ${num(N)}번 확인`], ['접속 성공률', up.toFixed(2), '%', `실패 ${num(F)}번`, up < 95 ? 'critical' : up < 99.5 ? 'warning' : 'ok'], ['평균 응답', okd.length ? ms(okd.reduce((a, r) => a + r.ms * (r.n - r.fail), 0) / Math.max(1, okd.reduce((a, r) => a + r.n - r.fail, 0))) : '–', '', '접속된 것만'], probTile(C, list, 'url', name)];
+      out.tiles = [['살펴본 주소', num(rows.length), '개', `모두 ${num(N)}번 확인`], ['접속 성공률', upText(up).slice(0, -1), '%', `실패 ${num(F)}번`, up < 95 ? 'critical' : up < 99.5 ? 'warning' : 'ok'], ['평균 응답', okd.length ? ms(okd.reduce((a, r) => a + r.ms * (r.n - r.fail), 0) / Math.max(1, okd.reduce((a, r) => a + r.n - r.fail, 0))) : '–', '', '접속된 것만'], probTile(C, list, 'url', name)];
       rows.sort((a, b) => a.up - b.up);
       out.sections.push(table('주소별', '접속이 안 된 적이 많은 순서', ['이름', ['접속 성공률', 1], ['평균 응답', 1], ['가장 길게', 1], ['실패', 1], ['느림', 1], ['확인', 1], ['알림', 1]], rows.map((r) => r.c)), grid({ ...C, list: C.list.filter((t) => by.has(t.name)) }, `접속 성공률 · ${C.step === DAY ? '날짜별' : '시간별'}`, '100이 아니면 접속이 안 된 때가 있었던 것입니다 (%)', (n, t) => { const x = by.get(n).get(t); return x && { v: x.up >= 100 ? '100' : x.up.toFixed(1), k: 0, lv: x.up < 95 ? 'critical' : x.up < 100 ? 'warning' : undefined }; }));
       out.sections.push(table('접속이 안 된 이유', '많은 순서', ['주소', '이유', ['횟수', 1], ['마지막', 1]], all(`SELECT name, COALESCE(NULLIF(error, ''), 'HTTP ' || CAST(status AS INTEGER)) AS e, COUNT(*) AS n, MAX(t) AS last FROM url_checks WHERE ok = 0 AND t >= ? AND t < ?${name ? ' AND name = ?' : ''} GROUP BY 1, 2 ORDER BY n DESC LIMIT 10`, ...(name ? [Math.max(C.from, kept), C.to, name] : [Math.max(C.from, kept), C.to])).map((r) => [{ v: r.name, go: ['url', r.name] }, String(r.e).slice(0, 200), num(r.n) + '번', at(r.last)])), probTable(list));
@@ -250,10 +252,10 @@ module.exports = function createKinds({ storage, targets, servers, limit }) {
       if (!has('net_samples')) return;
       const rows = [], by = new Map();
       for (const t of C.list) {
-        const q = (f, to) => one('SELECT AVG(in_bps) AS i, MAX(in_bps) AS ix, AVG(out_bps) AS o, MAX(out_bps) AS ox, SUM(errs) AS errs, SUM(down) AS down, MIN(up) AS up, MAX(total) AS total, COUNT(*) AS n FROM net_samples WHERE name = ? AND t >= ? AND t < ?', t.name, f, to), r = q(C.from, C.to);
+        const q = (f, to) => one('SELECT AVG(CASE WHEN down THEN NULL ELSE in_bps END) AS i, MAX(in_bps) AS ix, AVG(CASE WHEN down THEN NULL ELSE out_bps END) AS o, MAX(out_bps) AS ox, SUM(errs) AS errs, SUM(down) AS down, MIN(CASE WHEN down THEN NULL ELSE up END) AS up, MAX(total) AS total, COUNT(*) AS n FROM net_samples WHERE name = ? AND t >= ? AND t < ?', t.name, f, to), r = q(C.from, C.to);
         if (!r.n) continue;
         const p = C.old ? q(C.pf, C.pt) : {}, al = probCount(C.from, C.to, 'net', t.name), dn = ((r.down || 0) / r.n) * 100;
-        by.set(t.name, new Map(all(`SELECT ${C.B} AS b, AVG(in_bps) AS i, AVG(out_bps) AS o FROM net_samples WHERE name = ? AND t >= ? AND t < ? GROUP BY 1`, t.name, C.from, C.to).map((x) => [x.b, x])));
+        by.set(t.name, new Map(all(`SELECT ${C.B} AS b, AVG(CASE WHEN down THEN NULL ELSE in_bps END) AS i, AVG(CASE WHEN down THEN NULL ELSE out_bps END) AS o FROM net_samples WHERE name = ? AND t >= ? AND t < ? GROUP BY 1`, t.name, C.from, C.to).map((x) => [x.b, x])));
         rows.push({ n: t.name, i: r.i || 0, o: r.o || 0, c: [{ v: t.name, go: ['net', t.name] }, { v: pct(100 - dn, 1), lv: dn > 0 ? 'warning' : undefined }, { v: bps(r.i), d: diff(r.i, p.i) }, bps(r.ix), { v: bps(r.o), d: diff(r.o, p.o) }, bps(r.ox), { v: num(r.errs), lv: r.errs > 0 ? 'warning' : undefined }, r.total ? `${num(r.up)} / ${num(r.total)}` : '–', { v: num(al) + '건', lv: al ? 'warning' : undefined }] });
         if (dn > 0) out.worst.push(`${t.name}: 기간의 ${pct(Math.max(0.1, dn), 1)} 동안 응답이 없음`);
       }
@@ -274,7 +276,7 @@ module.exports = function createKinds({ storage, targets, servers, limit }) {
         if (!r.n) continue;
         const al = probCount(C.from, C.to, 'mw', t.name);
         by.set(t.name, new Map(all(`SELECT ${C.B} AS b, AVG(ok) * 100 AS up FROM mw_samples WHERE name = ? AND t >= ? AND t < ? GROUP BY 1`, t.name, C.from, C.to).map((x) => [x.b, x])));
-        rows.push({ n: t.name, ...r, c: [{ v: t.name, go: ['mw', t.name] }, { v: pct(r.up, 2), lv: r.up < 95 ? 'critical' : r.up < 99.5 ? 'warning' : undefined }, { v: num(r.fail) + '번', lv: r.fail ? 'warning' : undefined }, num(r.n) + '번', { v: num(al) + '건', lv: al ? 'warning' : undefined }] });
+        rows.push({ n: t.name, ...r, c: [{ v: t.name, go: ['mw', t.name] }, { v: upText(r.up), lv: r.up < 95 ? 'critical' : r.up < 99.5 ? 'warning' : undefined }, { v: num(r.fail) + '번', lv: r.fail ? 'warning' : undefined }, num(r.n) + '번', { v: num(al) + '건', lv: al ? 'warning' : undefined }] });
         if (r.up < 99.5) out.worst.push(`${t.name}: 기간의 ${pct(100 - r.up, 1)} 동안 응답이 없음`);
       }
       out.empty = !rows.length;

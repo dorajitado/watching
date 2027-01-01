@@ -66,7 +66,7 @@ let WATCHES = []; // 프로세스·포트 감시 [{id, server, kind, value}]
 const loadRules = () => fetch('/api/settings').then((r) => r.json()).then((d) => { RULES = d.rules; WATCHES = d.watches || []; }).catch(() => {});
 loadRules();
 setInterval(() => { if (!showing('alerts') && !alertDirty) loadRules(); }, 30000); // 알림 설정을 고치는 중에는 고치던 값을 덮어쓰지 않는다
-const RULE_DEF = { server: { cpu: 85, mem: 92, disk: 95 }, app: { errRate: 8, slow: 1500, active: 40 }, game: { fps: 30 }, web: { jsErr: 5, load: 4000, ajaxFail: 20 } };
+const RULE_DEF = { server: { cpu: 85, mem: 92, disk: 95 }, app: { errRate: 8, slow: 1500, active: 40 }, db: { conn: 90, lock: 1, space: 90, repl: 60 }, game: { fps: 30 }, web: { jsErr: 5, load: 4000, ajaxFail: 20 } };
 // 기준값. 꺼 둔 항목은 "기준 없음"(Infinity, FPS는 0)으로 본다.
 // 어느 대상의 기준인지: 따로 주지 않으면 지금 보고 있는 대상 (상태 판정 중에는 판정하는 대상)
 let RULE_CTX = null;
@@ -138,7 +138,7 @@ function syncClock(now) {
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const fmtMs = (ms) => (ms >= 3600000 ? `${Math.floor(ms / 3600000)}시간${Math.floor((ms % 3600000) / 60000) ? ` ${Math.floor((ms % 3600000) / 60000)}분` : ''}` : ms >= 120000 ? `${Math.floor(ms / 60000)}분${Math.floor((ms % 60000) / 1000) ? ` ${Math.floor((ms % 60000) / 1000)}초` : ''}` : ms >= 1000 ? `${(ms / 1000).toFixed(2)}s` : ms > 0 && ms < 9.95 ? `${+ms.toFixed(1)}ms` : `${Math.round(ms)}ms`);
 // 1분 · 5분씩 모아 둔 값은 칸을 쪼갤 수 없어, 고른 기간보다 조금 넓게 센다. 그럴 때는 실제로 센 때를 적는다
-const spanNote = (s) => (s && s.wide ? `${s.step / 60000}분 단위로 모은 값이라 ${fmtSpan(s.from, s.to)} 의 것입니다` : '');
+const spanNote = (s) => (s && s.kept ? `이 기록은 ${fmtStamp(s.kept).slice(0, -3)} 부터만 남아 있어, 그 뒤의 것만 셌습니다` : s && s.wide ? `${s.step / 60000}분 단위로 모은 값이라 ${fmtSpan(s.from, s.to)} 의 것입니다` : '');
 const pad2 = (n) => String(n).padStart(2, '0');
 const fmtTime = (t) => {
   const d = new Date(t);
@@ -215,7 +215,7 @@ function drawFrame(g, box, now, yMax, yFmt, win = WINDOW, flow = false) {
     const y = Math.round(T + ((h - T - B) * i) / 4) + 0.5;
     g.strokeStyle = i === 4 ? C.axis : C.grid;
     g.beginPath(); g.moveTo(L, y); g.lineTo(w - R, y); g.stroke();
-    if (i % 2 === 0) { g.fillStyle = C.ink2; g.fillText(yFmt(yMax * (1 - i / 4)), L - 6, y); }
+    if (i % 2 === 0) { g.fillStyle = C.ink2; const v = yMax * (1 - i / 4), s = yFmt(v); g.fillText(v < 10 && v % 1 && /^\d+$/.test(s) ? String(+v.toFixed(2)) : s, L - 6, y); } // 2.5 를 3 으로 적지 않는다
   }
   // 시간 눈금: 기간 길이에 맞는 간격으로, 현지 시각의 정각에 맞춘다
   g.textAlign = 'center';
@@ -569,7 +569,24 @@ function appSummary(app) {
 let PAST = { key: '' };
 const past = () => (RANGE && cur.kind === 'app' && PAST.key === `app:${cur.name}` ? PAST : null);
 const histRows = (kind) => (RANGE && cur.kind === kind && H.key === `${kind}:${cur.name}` ? H.rows : null);
-const agg = (rows, f) => { const v = rows.map(f).filter((x) => x != null && isFinite(x)); return v.length ? { avg: v.reduce((a, b) => a + b, 0) / v.length, max: Math.max(...v), min: Math.min(...v) } : null; };
+// 한 줄은 몇 초~몇 시간을 모은 칸이다. 수집 서버가 그 칸의 진짜 최고(…Mx) · 최저(…Mn) · 평균(…Av)을 함께 주면 그것을 쓴다: 칸 평균끼리 견주면 잠깐 솟은 값이 사라진다
+// 모르면 null 을 낸다
+const sideOf = (r, sfx) => { const o = {}; for (const k in r) if (k.endsWith(sfx) && k.length > 2 && r[k] != null) o[k.slice(0, -2)] = r[k]; return o; };
+const sane = (v) => (v == null || !isFinite(v) ? null : v);
+// 칸 하나를 읽는다: 값 v · 진짜 평균 a · 최고 hi · 최저 lo · 평균 낼 때의 무게 w (무엇의 평균인지에 따라 다르다)
+const cellOf = (r, f) => ({ t: r.t, v: sane(f(r)), a: sane(f(sideOf(r, 'Av'))), hi: sane(f(sideOf(r, 'Mx'))), lo: sane(f(sideOf(r, 'Mn'))), w: (r.wt && sane(f(r.wt))) || (r.n > 0 ? r.n : 1) });
+// 칸들을 합친다. roughMax · roughMin: 진짜 최고 · 최저를 모르는 칸이 있어 칸 평균끼리 견준 것
+const sumCells = (cells) => {
+  let sum = 0, n = 0, max = -Infinity, min = Infinity, roughMax = false, roughMin = false;
+  for (const c of cells) {
+    if (c.v == null) continue;
+    const a = c.a ?? c.v; sum += a * c.w; n += c.w; max = Math.max(max, c.hi ?? c.v); min = Math.min(min, c.lo ?? c.v);
+    if (c.hi == null) roughMax = true;
+    if (c.lo == null) roughMin = true;
+  }
+  return n ? { avg: sum / n, max, min, roughMax, roughMin } : null;
+};
+const agg = (rows, f) => sumCells(rows.map((r) => cellOf(r, f)));
 const periodText = () => (FIXED ? fmtSpan(FIXED.from, FIXED.to) : !RANGE ? `최근 ${LIVE_SPAN / 60000}분` : `최근 ${RANGE >= 86400000 ? RANGE / 86400000 + '일' : RANGE / 3600000 + '시간'}`);
 async function loadPast() {
   if (!RANGE || cur.kind !== 'app') return;
@@ -586,12 +603,19 @@ async function loadPast() {
 const noRecord = () => kpiTiles([['이 기간', '기록 없음', '', `${periodText()} 에는 받은 값이 없습니다`]]);
 const loadingTile = () => kpiTiles([['이 기간', '…', '', `${periodText()} 의 값을 불러오는 중`]]);
 // 고른 기간의 요약 타일. list = [제목, 값 꺼내기, 단위, 보일 모양, 함께 적을 것('max' | 'min'), 등급 정하기]
+// 그래프 기록은 정해 둔 날까지만 남는다(서버 · 애플리케이션만 더 오래). 그보다 긴 기간을 고르면 실제로 어디부터의 값인지 적는다
+const periodTile = (short) => {
+  const from = FIXED ? FIXED.from : Date.now() - RANGE, kept = storageInfo ? Date.now() - storageInfo.keepDays * 86400000 : 0;
+  return ['보는 기간', periodText(), '', short && from < kept - 300000 ? spanNote({ kept }) : '지금 값이 아니라 고른 기간의 값입니다'];
+};
+// 확인을 한 번이라도 실패했으면 100% 라고 하지 않는다 (반올림하지 않고 버린다)
+const upPct = (v) => (v >= 100 ? '100' : (Math.floor(v * 100 + 1e-6) / 100).toFixed(v < 99 ? 1 : 2));
 const spanTiles = (rows, list) => {
   const t = list.map(([title, f, unit, fmt, side = 'max', lv]) => {
     const a = agg(rows, f);
-    return a && [`${title} (평균)`, fmt(a.avg), unit, `${side === 'min' ? '가장 낮았을 때' : '가장 높았을 때'} ${fmt(a[side])}${unit}`, lv ? lv(a) : undefined];
+    return a && [`${title} (평균)`, fmt(a.avg), unit, `${a[side === 'min' ? 'roughMin' : 'roughMax'] ? '칸 평균이 ' : ''}${side === 'min' ? '가장 낮았을 때' : '가장 높았을 때'} ${fmt(a[side])}${unit}`, lv ? lv(a) : undefined];
   }).filter(Boolean);
-  return t.length ? kpiTiles([...t, ['보는 기간', periodText(), '', '지금 값이 아니라 고른 기간의 값입니다']]) : noRecord();
+  return t.length ? kpiTiles([...t, periodTile(true)]) : noRecord();
 };
 function pastTiles(kind) {
   if (!RANGE || cur.kind !== kind) return '';
@@ -607,9 +631,9 @@ function pastTiles(kind) {
     if (!up) return '';
     return kpiTiles([
       ['응답시간 (평균)', !ms ? '–' : ms.avg >= 1000 ? (ms.avg / 1000).toFixed(2) : ms.avg.toFixed(0), !ms ? '' : ms.avg >= 1000 ? 's' : 'ms', ms ? `${p} · 성공한 확인만 · 가장 느렸을 때 ${fmtMs(ms.max)}` : `${p} 동안 성공한 확인이 없음`],
-      ['가용률', up ? up.avg.toFixed(up.avg >= 99.95 || up.avg < 99 ? 0 : 1) : '–', '%', `${p} 동안 확인에 성공한 비율`, up && up.avg < 100 ? 'warning' : 'ok'],
+      ['가용률', upPct(up.avg), '%', `${p} 동안 확인에 성공한 비율`, up && up.avg < 100 ? 'warning' : 'ok'],
       ['가장 빨랐을 때', ms ? fmtMs(ms.min) : '–', '', p],
-      ['보는 기간', p, '', '지금 값이 아니라 고른 기간의 값입니다'],
+      periodTile(true),
     ]);
   }
   const cpu = agg(rows, (r) => r.cpu), mem = agg(rows, (r) => r.mem), rx = agg(rows, (r) => r.rx), tx = agg(rows, (r) => r.tx), gpu = agg(rows, (r) => r.gpu);
@@ -632,14 +656,15 @@ const slowTable = (slow, empty) =>
 function renderAppKpis() {
   if (!showing('app-dash')) return;
   const P = past();
+  $('aSlowN').textContent = `${RANGE ? periodText() : '최근 1분'} · 누르면 단계별 상세`;
   if (RANGE && !P) { $('aKpis').innerHTML = loadingTile(); $('aSlow').innerHTML = ''; return; }
   if (P) {
     const s = P.sum, p = periodText();
     const tps = s.secs ? s.reqs / s.secs : 0, errRate = s.reqs ? (s.errs / s.reqs) * 100 : 0;
     $('aKpis').innerHTML = !s.reqs ? noRecord() : kpiTiles([
-      ['처리한 요청', s.reqs >= 10000 ? (s.reqs / 10000).toFixed(1) + '만' : Math.round(s.reqs), '건', `${p} · 초당 평균 ${tps.toFixed(1)}건`],
+      ['처리한 요청', s.reqs >= 10000 ? (s.reqs / 10000).toFixed(1) + '만' : Math.round(s.reqs), '건', `${p} · 기록이 있는 동안 초당 평균 ${tps.toFixed(1)}건`],
       ['평균 응답시간', s.avg >= 1000 ? (s.avg / 1000).toFixed(2) : s.avg.toFixed(0), s.avg >= 1000 ? 's' : 'ms', `${p} · ${ruleText('app', 'slow', 'ms')}`, over(s.avg, rule('app', 'slow'), 'serious')],
-      ['에러율', errRate.toFixed(1), '%', `${Math.round(s.reqs)}건 중 ${Math.round(s.errs)}건 실패 · ${ruleText('app', 'errRate', '%')}`, s.reqs >= 20 ? over(errRate, rule('app', 'errRate'), 'critical') : 'ok'],
+      ['에러율', errRate.toFixed(1), '%', `${Math.round(s.reqs)}건 중 ${Math.round(s.errs)}건 실패 · ${ruleText('app', 'errRate', '%')}`, s.reqs >= 20 ? over(errRate, rule('app', 'errRate'), 'critical') : s.errs ? '' : 'ok'],
       ['사용자 만족도 (Apdex)', s.apdex == null ? '–' : s.apdex.toFixed(2), '', s.apdex == null ? `요청 한 건씩의 기록은 ${keepTx()}까지만 남습니다` : `1.00이 만점 · ${apdexT() / 1000}초 안에 응답한 비율`],
       ['보는 기간', p, '', '지금 값이 아니라 고른 기간의 값입니다'],
     ]);
@@ -683,7 +708,7 @@ async function loadDashTop() {
   $('aTop').innerHTML = top.length
     ? `<table><thead><tr><th>기능 · 시간 비중</th><th class="num">건수</th><th class="num">평균</th><th class="num">에러</th></tr></thead><tbody>${top
         .map((s) => `<tr><td class="mono" title="${esc(s.service)}">${esc(s.service)}<div class="track under"><div class="fill" style="width:${(s.total / max) * 100}%"></div></div></td><td class="num">${s.count}</td><td class="num">${fmtMs(s.avg)}</td><td class="num">${s.errors ? `<span class="st critical">✕ ${s.errors}</span>` : '0'}</td></tr>`)
-        .join('')}</tbody></table>`
+        .join('')}</tbody></table>${RANGE && d.byMin && d.span && d.span.m.kept ? `<div class="note">${spanNote(d.span.m)}</div>` : ''}`
     : '<div class="empty">집계할 트랜잭션이 없습니다</div>';
 }
 
@@ -733,7 +758,7 @@ function drawScatter() {
   const long = maxEl > 10000 ? pts.filter((p) => p[2] > 10000).length : 0;
   const yMax = scatter.top || (long && long < pts.length * 0.01 ? 10000 : niceCeil(maxEl));
   const over = pts.filter((p) => p[2] > yMax).length, errs = pts.filter((p) => p[3]).length;
-  if (scatter.said !== `${pts.length}|${errs}|${over}|${yMax}|${scatter.mode}`) { scatter.said = `${pts.length}|${errs}|${over}|${yMax}|${scatter.mode}`; scatterLegend({ n: pts.length, errs, over, yMax }); }
+  if (scatter.said !== `${pts.length}|${errs}|${over}|${yMax}|${scatter.mode}`) { scatter.said = `${pts.length}|${errs}|${over}|${yMax}|${scatter.mode}`; scatterLegend({ n: pts.length, errs, over, yMax, every: P ? P.every : 1, all: P && P.every > 1 && scatter.filter === 'all' && !scatter.inst ? P.sum : null }); }
   const pw = w - box.L - box.R;
   const ph = h - box.T - box.B;
   const X = (t) => box.L + ((t - (now - W)) / W) * pw;
@@ -793,8 +818,8 @@ function scatterLegend(c = { n: 0, errs: 0, over: 0, yMax: 0 }) {
   const top = c.over ? `<span class="c-warning">▲ ${fmtMs(c.yMax)} 를 넘어 맨 위에 붙인 요청 ${c.over}건</span>` : '';
   $('scatterLegend').innerHTML =
     scatter.mode === 'heat'
-      ? `<span>건수 적음</span><span>${SEQ.filter((_, i) => i % 2 === 0).map((c) => `<i class="sw" style="background:${c};border-radius:0"></i>`).join('')}</span><span>많음</span><span>모두 ${c.n.toLocaleString('ko-KR')}건</span>${top}`
-      : `<span><i class="sw" style="background:var(--blue)"></i>정상 ${(c.n - c.errs).toLocaleString('ko-KR')}건</span><span><b style="color:var(--crit)">✕</b>에러 ${c.errs.toLocaleString('ko-KR')}건</span><span>점 하나 = 요청 1건</span>${top}`;
+      ? `<span>건수 적음</span><span>${SEQ.filter((_, i) => i % 2 === 0).map((c) => `<i class="sw" style="background:${c};border-radius:0"></i>`).join('')}</span><span>많음</span><span>모두 ${(c.all ? c.all.tx : c.n).toLocaleString('ko-KR')}건${c.every > 1 ? ` (그중 ${c.n.toLocaleString('ko-KR')}건을 골라 그림)` : ''}</span>${top}`
+      : `<span><i class="sw" style="background:var(--blue)"></i>정상 ${(c.all ? c.all.tx - c.all.txFail : c.n - c.errs).toLocaleString('ko-KR')}건</span><span><b style="color:var(--crit)">✕</b>에러 ${(c.all ? c.all.txFail : c.errs).toLocaleString('ko-KR')}건</span><span>${c.every > 1 ? `그중 ${(c.n - c.errs).toLocaleString('ko-KR')} · ${c.errs.toLocaleString('ko-KR')}개만 골라 점으로 그렸습니다` : '점 하나 = 요청 1건'}</span>${top}`;
 }
 
 function nearestPoint(mx, my, radius) {
@@ -916,7 +941,7 @@ const MORE_SORTS = { sql: 'SQL 시간이 긴 순', sqln: 'SQL 횟수가 많은 �
 function listView(id, rows, emptyText, firstSort) {
   const st = (LISTS[id] = LISTS[id] || { sort: firstSort || 'slow', page: 0, sig: '' });
   const sig = `${cur.name}:${rows.length}:${rows.length ? rows[0][0] + rows[rows.length - 1][0] : ''}`;
-  if (sig === st.sig && $(id).firstChild) return; // 내용이 같으면 다시 그리지 않는다 (스크롤 유지)
+  if (sig === st.sig && $(id).firstChild && (rows.length || st.emptyText === emptyText)) return; // 내용이 같으면 다시 그리지 않는다 (스크롤 유지)
   if (!sig.startsWith(`${cur.name}:`) || !st.sig.startsWith(`${cur.name}:`)) st.page = 0;
   Object.assign(st, { rows, emptyText, sig });
   drawList(id, true);
@@ -1271,6 +1296,9 @@ async function loadStats() {
   $('errVerdict').innerHTML = goneTx ? `${esc(periodText())} 의 요청 기록은 보관 기간(${keepTx()})이 지나 지워졌습니다. 어떤 에러가 났는지 알 수 없습니다.` : d.errors.length
     ? `${when}${d.long ? '' : ' 동안'} 요청 ${all}건 중 <b>${es}건</b>이 실패했고, 에러 종류는 <b>${d.errors.length}가지</b>입니다. 가장 많은 것은 <b>${esc(d.errors[0].message)}</b> (${d.errors[0].count}건)입니다.`
     : `<span class="st ok">✓</span> ${when}${d.long ? '' : ' 동안'} 실패한 요청이 없습니다 (요청 ${all}건).`;
+  // 요청 기록이 지워진 앞부분의 실패도 1분 합계에는 남아 있다: "없습니다"로 끝내면 없었던 것으로 읽힌다
+  const older = d.errOld || 0;
+  if (older > 0) $('errVerdict').innerHTML = (goneTx || d.errors.length ? $('errVerdict').innerHTML : `<span class="st warning">!</span> ${when} 실패한 요청이 없습니다 (요청 ${all}건).`) + ` ${goneTx ? '이 기간에' : '그 앞에'} 실패한 요청이 <b>${older.toLocaleString('ko-KR')}건</b> 있었습니다. 어느 기능이었는지는 "통계"의 기능 표에 있습니다.`;
   const rk = (no, title, bar, sub, big, unit, body, mono = true) =>
     `<details class="rk"><summary><span class="no">${no}</span><div><div class="t${mono ? ' mono' : ''}">${title}</div>${bar}<div class="s">${sub}</div></div><div class="v"><b>${big}</b><span>${unit}</span></div><span class="arrow">›</span></summary><div class="body">${body}</div></details>`;
   const fact = (k, v) => `<div><span>${k}</span><b>${v}</b></div>`;
@@ -1357,6 +1385,7 @@ function renderErrList() {
 // 서버
 // ====================================================================
 const svLast = () => SV().samples[SV().samples.length - 1];
+const diskTop = (s) => s.disks.reduce((a, d) => (!a || diskPct(d) > diskPct(a) ? d : a), null);
 const diskMax = (s) => (s.disks.length ? Math.max(...s.disks.map(diskPct)) : 0);
 
 function renderServer() {
@@ -1366,7 +1395,7 @@ function renderServer() {
       ? kpiTiles([
           ['CPU 사용률', sv.cpu.toFixed(0), '%', `${sv.cpuCount || sv.cores.length}코어 · ${ruleText('server', 'cpu', '%')}`, over(sv.cpu, rule('server', 'cpu'))],
           ['메모리 사용률', ((sv.memUsed / sv.memTotal) * 100).toFixed(0), '%', `${fmtBytes(sv.memUsed)} / ${fmtBytes(sv.memTotal)} · ${ruleText('server', 'mem', '%')}`, over((sv.memUsed / sv.memTotal) * 100, rule('server', 'mem')), nearText('server', 'mem', (sv.memUsed / sv.memTotal) * 100)],
-          ['디스크 사용률', sv.disks.length ? diskMax(sv).toFixed(0) : '–', '%', sv.disks.length ? `가장 많이 찬 디스크 · ${ruleText('server', 'disk', '%')}` : '', sv.disks.length ? over(diskMax(sv), rule('server', 'disk'), 'critical') : undefined, nearText('server', 'disk', diskMax(sv))],
+          ['디스크 사용률', sv.disks.length ? diskMax(sv).toFixed(0) : '–', '%', sv.disks.length ? `가장 많이 찬 ${esc(diskTop(sv).name)} · ${fmtBytes(diskTop(sv).avail == null ? diskTop(sv).total - diskTop(sv).used : diskTop(sv).avail)} 남음 · ${ruleText('server', 'disk', '%')}` : '', sv.disks.length ? over(diskMax(sv), rule('server', 'disk'), 'critical') : undefined, nearText('server', 'disk', diskMax(sv))],
           ['네트워크 수신', fmtBytes(sv.netRx), '/s', ''],
           ['네트워크 송신', fmtBytes(sv.netTx), '/s', ''],
           ...(gpuUtil(sv) != null
@@ -1876,8 +1905,8 @@ function healthRaw(t) {
     if (!s) return out;
     if (s.down) { add('critical', 'DB 에 접속하지 못합니다'); return out; }
     const pct = s.m.maxConn ? (s.m.conn / s.m.maxConn) * 100 : 0;
-    if (pct >= 90) add('serious', `접속 수가 한도에 가깝습니다 (${s.m.conn} / ${s.m.maxConn})`, 'sessions');
-    if (s.waiting) add('serious', `${s.waiting}개 세션이 락을 기다리는 중`, 'sessions');
+    if (pct >= rule('db', 'conn')) add('serious', `접속 수가 한도에 가깝습니다 (${s.m.conn} / ${s.m.maxConn})`, 'sessions');
+    if (s.waiting && s.waiting >= rule('db', 'lock')) add('serious', `${s.waiting}개 세션이 락을 기다리는 중`, 'sessions');
     if (s.longest >= 30000) { const say = `${fmtMs(s.longest)} 째 도는 쿼리가 있습니다`; add('warning', say, 'sessions'); out.own = [say]; } // 수집 서버의 알림에는 없는 것
     return out;
   }
@@ -1929,7 +1958,7 @@ function describe(t) {
   if (t.kind === 'mw') {
     const b = D.mws[t.name] || EMPTY.mw, s = b.last;
     if (!s) return '';
-    return s.ok ? `${b.kpis.map((k) => `${k.title} ${mwText(k, s.values)}`).join(' · ')}` : `마지막으로 읽은 때 ${s.okAt ? fmtTime(s.okAt) : '없음'} · ${b.url}`;
+    return s.ok ? `${b.kpis.map((k) => `${k.title} ${mwText(k, s.values)}`).join(' · ')}${b.noCodes ? ' · 에러 응답은 확인하지 못함' : ''}` : `마지막으로 읽은 때 ${s.okAt ? fmtTime(s.okAt) : '없음'} · ${b.url}`;
   }
   if (t.kind === 'net') {
     const s = (D.nets[t.name] || EMPTY.net).last;
@@ -1943,13 +1972,13 @@ function describe(t) {
     if (s.down) return `DB 에이전트가 DB 에 접속하지 못하고 있습니다 — ${s.down}`;
     if (s.blind) return 'DB 에이전트의 계정에 권한이 모자라 다른 세션과 쿼리를 볼 수 없습니다. "세션 · 락"에서 줄 권한을 확인하세요.';
     const e = DBE.of(s.engine), rate = `${e.rateName.replace('초당', '1초에')} ${(s.m[e.rate] || 0).toFixed(1)}건`;
-    return `접속 ${s.m.conn ?? '?'}개(한도 ${s.m.maxConn ?? '?'}), ${rate}을 처리하고 있습니다. 지금 실행 중인 쿼리는 ${s.active}개, 락을 기다리는 세션은 ${s.waiting}개입니다.`;
+    return `접속 ${s.m.conn ?? '?'}개(한도 ${s.m.maxConn ?? '?'}), ${rate}을 처리하고 있습니다. 지금 실행 중인 쿼리는 ${s.active}개${s.waiting ? `이고, 그중 ${s.waiting}개는 락을 기다리고 있습니다` : s.noLock ? '이고, 락을 기다리는 세션은 권한이 없어 볼 수 없습니다' : '이고, 락을 기다리는 세션은 없습니다'}.`;
   }
   if (t.kind === 'url') {
     const u = D.urls[t.name] || EMPTY.url;
     const c = u.checks.at(-1);
     if (!c) return '';
-    const up = ((u.checks.filter((x) => x.ok).length / u.checks.length) * 100).toFixed(0);
+    const up = upPct((u.checks.filter((x) => x.ok).length / u.checks.length) * 100);
     return c.ok ? `${fmtMs(c.ms)} 만에 응답했습니다. 최근 10분 동안 ${u.checks.length}번 확인해 ${up}% 성공했습니다.` : `마지막 확인 ${fmtTime(c.t)} · 최근 10분 성공률 ${up}%`;
   }
   if (t.kind === 'web') {
@@ -1966,17 +1995,16 @@ function describe(t) {
   if (t.kind === 'app') {
     const m = appSummary(D.apps[t.name] || EMPTY.app);
     if (!m.count1) return '최근 1분 동안 들어온 요청이 없습니다.' + (m.tps > 0 ? '' : ' 애플리케이션은 켜져 있습니다.');
-    // 요청이 뜸하면 '1초에 0.0건 · 평균 0ms' 가 되므로, 그때는 최근 1분을 기준으로 말한다
+    // 호출 관계도와 같은 최근 1분으로만 말한다 (5초와 1분을 섞으면 같은 화면에서 값이 다르게 보인다)
     const fail = m.errs ? `그중 ${m.errs}건이 실패했습니다.` : '실패한 요청은 없습니다.';
-    if (m.tps < 0.1 || !m.avg) return `최근 1분 동안 ${m.count1}건을 처리했고, 평균 ${fmtMs(m.avg1)} 만에 응답했습니다. ${fail}`;
-    return `최근 5초 동안 1초에 ${m.tps.toFixed(1)}건을 처리했고, 평균 ${fmtMs(m.avg)} 만에 응답했습니다. 최근 1분 동안에는 ${m.count1}건을 처리했고, ${fail}`;
+    return `최근 1분 동안 ${m.count1.toLocaleString('ko-KR')}건을 처리했고(1초에 ${(m.count1 / 60).toFixed(1)}건), 평균 ${fmtMs(m.avg1)} 만에 응답했습니다. ${fail}`;
   }
   const g = D.games[t.name] || EMPTY.game;
   const s = g.series.at(-1);
   return s ? `FPS ${s.fps.toFixed(0)} · 현재 씬 ${s.scene} · 최근 1분 끊김 ${g.spikes.filter((p) => p.t >= Date.now() - 60000).length}회` : '';
 }
 // 미들웨어의 값 하나를 글자로: 단위 · "A / B" · 낱말(정상·주의·위험) · 걸린 시간
-const mwNum = (v) => (v == null ? '–' : Math.abs(v) >= 100 || Number.isInteger(v) ? Math.round(v).toLocaleString('ko-KR') : v.toFixed(Math.abs(v) >= 10 ? 1 : 2).replace(/\.?0+$/, ''));
+const mwNum = (v) => (v == null ? '–' : Math.abs(v) >= 100 || Number.isInteger(v) ? Math.round(v).toLocaleString('ko-KR') : v && Math.abs(v) < 0.01 ? '0.01 미만' : v.toFixed(Math.abs(v) >= 10 ? 1 : 2).replace(/\.?0+$/, ''));
 function mwText(k, values, bare) {
   const v = values[k.value], of = k.of ? values[k.of] : null;
   if (v == null) return '–';
@@ -2027,14 +2055,14 @@ function cardData(t, h, asList) {
   } else if (t.kind === 'db') {
     const b = D.dbs[t.name] || EMPTY.db;
     const s = b.last, e = DBE.of(t.engine || (s && s.engine));
-    if (s && !s.down) nums = [['접속', s.m.conn == null ? '?' : `${Math.round(s.m.conn)} / ${Math.round(s.m.maxConn)}`], [e.rateName, (s.m[e.rate] || 0).toFixed(1)], ['락 대기', s.blind ? '?' : `${s.waiting}개`]];
+    if (s && !s.down) nums = [['접속', s.m.conn == null ? '?' : `${Math.round(s.m.conn)} / ${Math.round(s.m.maxConn)}`], [e.rateName, (s.m[e.rate] || 0).toFixed(1)], ['락 대기', s.blind || s.noLock ? '?' : `${s.waiting}개`]];
     line = b.samples.map((x) => x.active); what = '실행 중인 쿼리 수'; sub = t.engine ? e.name : '';
   } else if (t.kind === 'job') {
     ({ nums, line, what, sub } = window.jobCard(t));
   } else if (t.kind === 'url') {
     const u = D.urls[t.name] || EMPTY.url;
     const c = u.checks.at(-1);
-    if (c) nums = [['응답시간', c.ok ? fmtMs(c.ms) : '–'], ['성공률', `${((u.checks.filter((x) => x.ok).length / u.checks.length) * 100).toFixed(0)}%`], ['마지막 확인', fmtTime(c.t).slice(0, 5)]];
+    if (c) nums = [['응답시간', c.ok ? fmtMs(c.ms) : '–'], ['성공률', `${upPct((u.checks.filter((x) => x.ok).length / u.checks.length) * 100)}%`], ['마지막 확인', fmtTime(c.t).slice(0, 5)]];
     line = u.checks.filter((x) => x.ok).map((x) => x.ms); what = '응답시간'; sub = u.url || t.url || '';
   } else {
     const g = D.games[t.name] || EMPTY.game;
@@ -2084,6 +2112,7 @@ function renderHome() {
   // ① 지금 문제가 있는가
   const hs = all.map((t) => [t, health(t)]);
   const bad = hs.filter(([, h]) => !CALM.has(h.level)).sort((a, b) => WORSE[b[1].level] - WORSE[a[1].level]);
+  const idle = hs.filter(([, h]) => h.level === 'idle').length;
   const worst = ((w) => (w === 'off' ? 'critical' : w))(worstOf(bad.map(([, h]) => h.level)));
   // 대상이 없는 알림(백업 실패 · 수집 서버 과부하 …)은 대상 칸에 나올 자리가 없으므로 맨 위에 따로 적는다
   const own = FIRING.list.filter((f) => !f.target);
@@ -2093,8 +2122,8 @@ function renderHome() {
     : !bad.length && !firingKnown()
       ? `<div class="hero idle"><div class="mark">?</div><div><b class="t">알림 상태를 확인하지 못했습니다</b><p>수집 서버에서 켜진 알림의 목록을 받지 못했습니다. 저절로 다시 시도합니다. 그동안은 정상이라고 볼 수 없습니다.</p></div></div>`
     : !bad.length
-      ? `<div class="hero ok"><div class="mark">✓</div><div><b class="t">모든 대상이 정상입니다</b><p>${all.length}개 대상을 지켜보고 있고, 대상에 켜져 있는 알림이 없습니다. · ${fmtTime(now)} 기준</p></div></div>`
-      : `<div class="hero ${worst}"><div class="mark">${LV[worst][0]}</div><div><b class="t">확인이 필요한 대상이 ${bad.length}개 있습니다</b><p>전체 ${all.length}개 중 ${((n) => `${all.length - bad.length - n}개는 정상${n ? `이고, ${n}개는 알림 상태를 확인하지 못했습니다` : '입니다'}`)(hs.filter(([, h]) => h.level === 'unknown').length)}. 아래 줄을 누르면 해당 화면으로 이동합니다.</p><div class="todo">${bad
+      ? `<div class="hero ok"><div class="mark">✓</div><div><b class="t">${idle ? '문제가 있는 대상이 없습니다' : '모든 대상이 정상입니다'}</b><p>${all.length}개 대상${idle ? ` 중 ${all.length - idle}개는 정상이고, ${idle}개는 대기(멈춰 두었거나 아직 값이 없음)입니다.` : '을 지켜보고 있고,'} 대상에 켜져 있는 알림이 없습니다. · ${fmtTime(now)} 기준</p></div></div>`
+      : `<div class="hero ${worst}"><div class="mark">${LV[worst][0]}</div><div><b class="t">확인이 필요한 대상이 ${bad.length}개 있습니다</b><p>전체 ${all.length}개 중 ${((n) => `${all.length - bad.length - n - idle}개는 정상${idle ? ` · ${idle}개는 대기` : ''}${n ? `이고, ${n}개는 알림 상태를 확인하지 못했습니다` : '입니다'}`)(hs.filter(([, h]) => h.level === 'unknown').length)}. 아래 줄을 누르면 해당 화면으로 이동합니다.</p><div class="todo">${bad
           .map(([t, h]) => `<div data-go="${t.kind}/${esc(t.name)}" role="button" tabindex="0">${badge(h)}<b>${esc(nameOf(t))}</b><span class="note">${KIND[t.kind]}</span><span>${esc(h.reasons.join(' · '))}</span><span class="go">보러 가기 →</span></div>`)
           .join('')}</div></div></div>`;
   // ② 대상별 카드
@@ -2111,7 +2140,7 @@ function renderHome() {
     })
     .join('');
   $('hInfo').innerHTML = [
-    ['지켜보는 대상', `서버 ${of('server').length} · 애플리케이션 ${of('app').length} · DB ${of('db').length} · 미들웨어 ${of('mw').length} · 브라우저 ${of('web').length} · URL ${of('url').length} · 정기 작업 ${of('job').length} · 게임 ${of('game').length}`],
+    ['지켜보는 대상', `서버 ${of('server').length} · 애플리케이션 ${of('app').length} · DB ${of('db').length} · 미들웨어 ${of('mw').length} · 네트워크 장비 ${of('net').length} · 브라우저 ${of('web').length} · URL ${of('url').length} · 정기 작업 ${of('job').length} · 게임 ${of('game').length}`],
     ['최근 5분 알림', `${ev5.length}건`],
     ['저장된 데이터', storageInfo ? fmtBytes(storageInfo.size) : '–'],
     ['보관 기간', storageInfo ? `지표 ${storageInfo.keepDays}일 (5분 평균은 ${storageInfo.keepLongDays}일) · 요청 기록 ${storageInfo.keepTxHours}시간` : '–'],
@@ -2220,7 +2249,7 @@ function renderUrl() {
     ? kpiTiles([
         ['상태', u.off ? '멈춤' : c.ok ? (c.slow ? '느림' : '정상') : '실패', '', u.off ? '확인을 멈춰 두었습니다' : c.ok ? (/^tcp:/.test(u.url) ? '포트가 열려 있음' : `HTTP ${c.status}`) : c.error || ''],
         ['응답시간', !c.ok ? '–' : c.ms >= 1000 ? (c.ms / 1000).toFixed(2) : c.ms.toFixed(0), !c.ok ? '' : c.ms >= 1000 ? 's' : 'ms', c.ok ? `마지막 확인 ${fmtTime(c.t)}` : `마지막 확인 ${fmtTime(c.t)} 에 실패해 잰 값이 없음`],
-        ['가용률', ((okN / u.checks.length) * 100).toFixed(0), '%', `최근 10분 ${u.checks.length}회 중 ${okN}회 성공`],
+        ['가용률', upPct((okN / u.checks.length) * 100), '%', `최근 10분 ${u.checks.length}회 중 ${okN}회 성공`],
         ['확인 주기', u.interval || 30, '초', '수집 서버가 직접 호출'],
         ['느림 기준', u.slowMs ? u.slowMs : '없음', u.slowMs ? 'ms' : '', /^tcp:/.test(u.url) ? '연결되는지만 봅니다' : u.expect ? `"${u.expect}" 이(가) 있어야 정상` : '내용은 확인하지 않음'],
         ...(u.certUntil ? [['인증서', Math.floor((u.certUntil - Date.now()) / 86400000), '일 남음', `${new Date(u.certUntil).toLocaleDateString('ko-KR')} 만료`]] : []),
@@ -2245,6 +2274,11 @@ const RULE_ROWS = [
   ['app', 'errRate', '최근 10초 에러율이 기준 이상 (요청이 적은 서비스는 최근 1분)', '%', true],
   ['app', 'slow', '최근 10초 평균 응답시간이 기준 이상 (요청이 적은 서비스는 최근 1분)', 'ms', true],
   ['app', 'active', '처리 중인 요청이 기준 이상', '건', true],
+  ['db', 'down', 'DB 에 접속할 수 없음', '', false],
+  ['db', 'conn', '접속 수가 한도의 기준 이상', '%', true],
+  ['db', 'lock', '락을 기다리는 세션 수가 기준 이상', '개', true],
+  ['db', 'space', '저장 공간이 한도의 기준 이상 (Oracle · SQL Server)', '%', false],
+  ['db', 'repl', '복제가 멈추거나 원본보다 기준 이상 늦음', '초', true],
   ['game', 'fps', 'FPS가 기준 미만 (5초 지속)', 'FPS', false],
   ['web', 'jsErr', '최근 1분 화면 에러 수가 기준 이상', '건', true],
   ['web', 'load', '최근 1분 평균 페이지 로딩 시간이 기준 이상 (새로 연 화면 3번 이상일 때)', 'ms', true],
@@ -2252,7 +2286,7 @@ const RULE_ROWS = [
   ['url', 'fail', '연속 실패 횟수가 기준 이상', '회', false],
   ['', 'silent', '에이전트가 기준 시간 넘게 데이터를 보내지 않음', '초', false],
 ];
-const RULE_GROUP = { server: '서버', app: '애플리케이션', '': '데이터가 끊겼을 때 (서버 · 애플리케이션)', web: '브라우저', game: '게임', url: 'URL' };
+const RULE_GROUP = { server: '서버', app: '애플리케이션', db: '데이터베이스', '': '데이터가 끊겼을 때 (서버 · 애플리케이션)', web: '브라우저', game: '게임', url: 'URL' };
 const RULE_OPEN = new Map(); // 사용자가 펴거나 접은 종류
 const WH_LEVELS = [['critical', '심각'], ['serious', '경고'], ['warning', '주의'], ['ok', '해소']];
 let ruleScope = ''; // '' = 전체 기준, 'server:이름' / 'app:이름' = 그 대상만의 기준
@@ -2270,7 +2304,7 @@ function renderRuleRows() {
     const r = mine || base;
     const id = `${g}.${k}`;
     const dis = ruleScope && !mine ? 'disabled' : '';
-    return `<tr data-rgr="${g}"${hide ? ' hidden' : ''}>${ruleScope ? `<td class="fit own"><label><input type="checkbox" data-own="${id}" ${mine ? 'checked' : ''} aria-label="${esc(label)} 이 대상만 따로 정함"> <span class="mlab">따로 정함</span></label></td>` : ''}<td class="fit"><input type="checkbox" data-rule="${id}" ${r.on ? 'checked' : ''} ${dis} aria-label="${esc(label)} 알림 사용"></td><td class="cond">${esc(label)}</td><td><span class="mlab">기준</span> <input class="inp" type="number" min="0" data-value="${id}" value="${r.value}" ${dis} aria-label="${esc(label)} 기준값"> <span class="note">${unit}</span></td><td>${hasFor ? `<span class="mlab">지속</span> <input class="inp" type="number" min="0" max="3600" step="1" style="width:84px" data-for="${id}" value="${r.for || 0}" ${dis} aria-label="${esc(label)} 지속 시간"> <span class="note">초${(r.for || 0) === 0 ? ' (즉시)' : ''}</span>` : '<span class="note">–</span>'}</td></tr>`;
+    return `<tr data-rgr="${g}"${hide ? ' hidden' : ''}>${ruleScope ? `<td class="fit own"><label><input type="checkbox" data-own="${id}" ${mine ? 'checked' : ''} aria-label="${esc(label)} 이 대상만 따로 정함"> <span class="mlab">따로 정함</span></label></td>` : ''}<td class="fit"><input type="checkbox" data-rule="${id}" ${r.on ? 'checked' : ''} ${dis} aria-label="${esc(label)} 알림 사용"></td><td class="cond">${esc(label)}</td><td>${unit ? '<span class="mlab">기준</span> ' : '<span class="note">–</span>'}<input class="inp" type="${unit ? 'number' : 'hidden'}" min="0" data-value="${id}" value="${r.value}" ${dis} aria-label="${esc(label)} 기준값"> <span class="note">${unit}</span></td><td>${hasFor ? `<span class="mlab">지속</span> <input class="inp" type="number" min="0" max="3600" step="1" style="width:84px" data-for="${id}" value="${r.for || 0}" ${dis} aria-label="${esc(label)} 지속 시간"> <span class="note">초${(r.for || 0) === 0 ? ' (즉시)' : ''}</span>` : '<span class="note">–</span>'}</td></tr>`;
   };
   if (ruleScope) { $('ruleRows').innerHTML = rows.map((r) => row(r)).join(''); return; }
   // 종류별로 묶는다. 연결된 대상이 없는 종류는 접어 둔다 (값은 화면에 남아 있어 저장할 때 그대로 간다)
@@ -2306,7 +2340,7 @@ function readRuleRows() {
 function renderRuleScope() {
   const opts = [['', '전체 (기본 기준)']];
   for (const t of [...D.targets.values()].sort((a, b) => a.kind.localeCompare(b.kind) || a.name.localeCompare(b.name))) {
-    if (!['server', 'app', 'web'].includes(t.kind)) continue;
+    if (!['server', 'app', 'db', 'web'].includes(t.kind)) continue;
     const key = `${t.kind}:${t.name}`;
     opts.push([key, `${KIND[t.kind]} · ${t.name}${RULES && RULES.overrides && RULES.overrides[key] ? ' (따로 정함)' : ''}`]);
   }
@@ -3142,7 +3176,7 @@ function connect() {
   });
   on('job', (j) => { seen('job', j.agent); Object.assign(bucket('job', j.agent), j); if (isCur('job', j.agent) && window.liveJob) window.liveJob(); });
   on('mw-conf', (d) => { const b = bucket('mw', d.agent); if (b.url && b.url !== d.url) b.spark = []; Object.assign(b, d); });
-  on('db', (d) => { seen('db', d.agent, { engine: d.engine }); const b = bucket('db', d.agent); b.last = d; b.samples.push(d); if (b.samples.length > 120) b.samples.shift(); });
+  on('db', (d) => { seen('db', d.agent, { engine: d.engine }); const b = bucket('db', d.agent); b.last = d; b.samples.push(d); if (b.samples.length > 120) b.samples.shift();  if (isCur('db', d.agent) && window.liveDb) window.liveDb(); });
   on('target-gone', (t) => { D.targets.delete(`${t.kind}:${t.name}`); delete META[`${t.kind}:${t.name}`]; delete D[STORE[t.kind]][t.name]; if (isCur(t.kind, t.name)) go('home', ''); else renderSide(); });
   on('event', (e) => { D.events.push(e); clearTimeout(firingSoon); firingSoon = setTimeout(loadFiring, 150); renderEvents(); if (window.watchingNotify) window.watchingNotify(e); });
 }

@@ -12,8 +12,10 @@
     "sess":  { "metric": "haproxy_frontend_current_sessions" },
     "req":   { "metric": "haproxy_frontend_http_requests_total", "calc": "rate" },
     "e5":    { "metric": "haproxy_backend_http_responses_total", "where": { "code": "5xx" }, "calc": "rate" },
+    "e4":    { "metric": "haproxy_backend_http_responses_total", "where": { "code": "4xx" }, "calc": "rate" },
     "resp":  { "metric": "haproxy_backend_http_responses_total", "calc": "rate" },
     "e5Pct": { "pct": ["e5", "resp"] },
+    "e4Pct": { "pct": ["e4", "resp"] },
     "dead":  { "rows": [["down", "=", 1]] },
     "live":  { "rows": [["up", "=", 1]] },
     "all":   { "rows": [] }
@@ -23,12 +25,14 @@
     { "value": "sess", "title": "지금 세션", "unit": "개" },
     { "value": "req", "title": "초당 요청", "unit": "건" },
     { "value": "e5Pct", "title": "5xx 응답", "unit": "%", "note": "뒤쪽 서버가 준 응답 중" },
+    { "value": "e4Pct", "title": "4xx 응답", "unit": "%", "note": "없는 주소 · 거절된 요청" },
     { "value": "dead", "of": "all", "title": "죽은 서버", "unit": "대", "note": "뒤쪽 서버" }
   ],
   "charts": [
     { "value": "sess", "title": "지금 세션", "unit": "개" },
     { "value": "req", "title": "초당 요청", "unit": "건/초" },
     { "value": "e5Pct", "title": "5xx 응답 비율", "unit": "%" },
+    { "value": "e4Pct", "title": "4xx 응답 비율", "unit": "%" },
     { "value": "live", "title": "살아 있는 서버", "unit": "대" }
   ],
   "table": {

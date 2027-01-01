@@ -68,8 +68,8 @@ module.exports = function createJobmon(S) {
 
   const clock = (t) => new Date(t).toLocaleString('ko-KR', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit', hour12: false });
   function check(j) {
-    const st = stateOf(j), l = last.get(j.name), tg = { kind: 'job', name: j.name };
-    setAlert(`joblate:${j.name}`, st === 'late', 'critical', '정기 작업이 돌지 않음', st === 'late' ? `${clock(missed(j, Date.now()))} 에 돌았어야 하는데 끝났다는 신호가 없습니다${l ? ` (마지막으로 끝난 때 ${clock(l.t)})` : ''}` : `${l ? clock(l.t) : ''} 에 다시 돌았습니다`, tg);
+    const st = stateOf(j), l = last.get(j.name), tg = { kind: 'job', name: j.name }, lateAt = (S.firing.get(`joblate:${j.name}`) || {}).since || 0;
+    setAlert(`joblate:${j.name}`, st === 'late', 'critical', '정기 작업이 돌지 않음', st === 'late' ? `${clock(missed(j, Date.now()))} 에 돌았어야 하는데 끝났다는 신호가 없습니다${l ? ` (마지막으로 끝난 때 ${clock(l.t)})` : ''}` : l && l.t > lateAt ? `${clock(l.t)} 에 다시 돌았습니다` : j.run > lateAt ? `${clock(j.run)} 에 다시 시작했습니다` : st === 'long' ? `${clock(j.run)} 에 시작한 것이 아직 끝나지 않아 "정기 작업이 끝나지 않음" 으로 이어서 알립니다` : '돌 때가 바뀌어 다음 때를 기다립니다', tg);
     // 다시 도는 중에는 앞의 실패를 풀지 않는다 (끝나 봐야 안다)
     if (!j.run) setAlert(`jobfail:${j.name}`, !!l && !l.ok, 'critical', '정기 작업 실패', l ? (l.ok ? `${clock(l.t)} 에 성공했습니다` : `종료 코드 ${l.code == null ? '없음' : l.code}${l.note ? ' · ' + oneLine(l.note.slice(-160), 160) : ''}`) : '', tg);
     setAlert(`joblong:${j.name}`, st === 'long', 'warning', '정기 작업이 끝나지 않음', st === 'long' ? `시작한 지 ${Math.round((Date.now() - j.run) / 60000)}분째입니다 (기준 ${j.max}분)` : '끝났습니다', tg);

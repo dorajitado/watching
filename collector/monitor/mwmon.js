@@ -111,7 +111,14 @@ module.exports = function createMwmon(S) {
     return { data, bytes: got.reduce((a, g) => a + (g.bytes || 0), 0), partial: got.slice(1).some((g) => g.error) };
   }
   const lacking = (tpl, values) => (tpl.need || []).filter((id) => values[id] == null).map((id) => [].concat(tpl.values[id].metric || id)[0]);
-  const lackText = (tpl, names) => `${tpl.how === 'helper' ? '도우미는 응답하지만' : '지표는 왔지만'} ${tpl.name} 의 값이 없습니다 (${names.join(', ')}). ${tpl.name} 이(가) 꺼져 있거나 다른 프로그램의 주소일 수 있습니다`;
+  // 값은 왔는데 이름이 비어 걸러진 것인가: 새 Docker(29~)에서 옛 cAdvisor 는 컨테이너마다 값을 주면서 이름은 비워 둔다
+  function lackText(tpl, names, data) {
+    if (tpl.unnamed) {
+      const u = tpl.unnamed, re = new RegExp(u.id), n = (data.m.get(u.metric) || []).filter((x) => !x.l.name && re.test(x.l.id || '')).length;
+      return n ? u.text.replace('{n}', n) : u.none;
+    }
+    return `${tpl.how === 'helper' ? '도우미는 응답하지만' : '지표는 왔지만'} ${tpl.name} 의 값이 없습니다 (${names.join(', ')}). ${tpl.name} 이(가) 꺼져 있거나 다른 프로그램의 주소일 수 있습니다`;
+  }
 
   async function readOnce(e, L) {
     const tpl = tplOf(e);
@@ -120,7 +127,7 @@ module.exports = function createMwmon(S) {
     if (r.error) return { ok: false, error: r.error, bytes: r.bytes };
     const { values, rows } = compute(tpl, r.data, L.st, Date.now(), limitFrom(alertsOf(e, tpl)));
     const lack = lacking(tpl, values);
-    if (lack.length) return { ok: false, error: lackText(tpl, lack), bytes: r.bytes };
+    if (lack.length) return { ok: false, error: lackText(tpl, lack, r.data), bytes: r.bytes };
     return { ok: true, values, rows, partial: r.partial, bytes: r.bytes };
   }
 
@@ -296,7 +303,7 @@ module.exports = function createMwmon(S) {
     if (tpl.pick) { const found = discover(r.data); return found.length ? { ok: true, url: u.url, count: r.data.m.size, found } : { ok: false, url: u.url, error: '이 주소에는 읽을 수 있는 지표가 없습니다' }; }
     const { values, rows } = compute(tpl, r.data, new Map(), Date.now(), limitFrom(alertsOf({}, tpl)));
     const lack = lacking(tpl, values);
-    if (lack.length) return { ok: false, error: lackText(tpl, lack), url: u.url };
+    if (lack.length) return { ok: false, error: lackText(tpl, lack, r.data), url: u.url };
     return {
       ok: true, url: u.url, count: r.data.m.size,
       preview: (tpl.kpis || []).map((k) => ({ title: k.title, unit: k.unit || '', words: k.words, fmt: k.fmt, value: values[k.value], of: k.of ? values[k.of] : null })),
@@ -307,7 +314,9 @@ module.exports = function createMwmon(S) {
 
   // ---------- 화면에 줄 것 ----------
   const sparkMax = (sec) => Math.max(5, Math.ceil(300 / sec)); // 카드의 작은 선은 최근 5분
-  const conf = (e) => { const tpl = tplOf(e); return { tpl: e.tpl, product: tpl ? tpl.name : e.tpl, url: e.url, interval: e.interval, kpis: (tpl && tpl.kpis) || [], line: tpl && tpl.charts && tpl.charts[0] ? { value: tpl.charts[0].value, title: tpl.charts[0].title } : null }; };
+  const conf = (e) => { const tpl = tplOf(e); return { tpl: e.tpl, product: tpl ? tpl.name : e.tpl, url: e.url, interval: e.interval, kpis: (tpl && tpl.kpis) || [], line: tpl && tpl.charts && tpl.charts[0] ? { value: tpl.charts[0].value, title: tpl.charts[0].title } : null,
+    charts: ((tpl && tpl.charts) || []).map((c) => ({ value: c.value, title: c.title, unit: c.unit || '' })), // 지표 탐색 · 내 대시보드에서 고를 것
+    noCodes: !!(tpl && tpl.noCodes) && !(e.logs || []).length }; }; // noCodes: 응답 코드가 없는 상태 주소이고 접속 로그도 잇지 않았다. 에러 응답이 나도 알 수 없다
   const rawOf = (t, admin) => ({ id: t.id, ...(t.own ? { own: true } : {}), name: t.name, cat: t.cat || 'etc', how: t.how || 'easy', desc: t.desc || '', port: t.port, path: t.path, prep: t.prep, logs: t.logs, limit: t.limit, guide: t.guide, pick: !!t.pick, kpis: t.kpis || [], charts: t.charts || [], table: t.table ? { title: t.table.title } : null, alerts: t.read ? alertsOf({}, t.pick ? { ...t, values: {}, charts: [], alerts: [] } : t).map((a) => ({ id: a.id, title: a.title, level: a.level, for: a.for, about: aboutOf(a) })) : [] });
   function aboutOf(a) {
     const wait = a.for ? ` · ${a.for}초 이상 이어질 때` : '';
@@ -337,8 +346,8 @@ module.exports = function createMwmon(S) {
         if (tpl) {
           const b = Math.max(1000, Math.ceil((to - from) / 360 / 1000) * 1000), ids = Object.keys(tpl.values); // 그래프 하나에 360점쯤이면 충분하다
           const peak = (s) => !!s.rows || s.calc === 'recent' || s.calc === 'resets' || (s.minus || s.plus || []).some((id) => peak(tpl.values[id])); // 잠깐 생겼다 없어지는 수는 평균을 내면 보이지 않으므로 가장 큰 값을 쓴다
-          const cols = ids.map((id) => `${peak(tpl.values[id]) ? 'MAX' : 'AVG'}(json_extract(body, '$.${id}')) AS "${id}"`).join(', ');
-          points = db.prepare(`SELECT CAST(t / ${b} AS INTEGER) * ${b} AS _t, MIN(ok) AS _ok${cols ? ', ' + cols : ''} FROM mw_samples WHERE name = ? AND t BETWEEN ? AND ? GROUP BY 1 ORDER BY 1`).all(name, from, to).map(({ _t, _ok, ...v }) => ({ t: _t, ok: _ok, v }));
+          const cols = ids.map((id) => `${peak(tpl.values[id]) ? 'MAX' : 'AVG'}(json_extract(body, '$.${id}')) AS "${id}", MAX(json_extract(body, '$.${id}')) AS "${id}|x", MIN(json_extract(body, '$.${id}')) AS "${id}|m", AVG(json_extract(body, '$.${id}')) AS "${id}|a", COUNT(json_extract(body, '$.${id}')) AS "${id}|w"`).join(', ');
+          points = db.prepare(`SELECT CAST(t / ${b} AS INTEGER) * ${b} AS _t, MIN(ok) AS _ok${cols ? ', ' + cols : ''} FROM mw_samples WHERE name = ? AND t BETWEEN ? AND ? GROUP BY 1 ORDER BY 1`).all(name, from, to).map(({ _t, _ok, ...all }) => { const o = { '|x': {}, '|m': {}, '|a': {}, '|w': {} }, v = {}; for (const k in all) { const side = o[k.slice(-2)]; if (side) side[k.slice(0, -2)] = all[k]; else v[k] = all[k]; } return { t: _t, ok: _ok, v, vMx: o['|x'], vMn: o['|m'], vAv: o['|a'], wt: { v: o['|w'] } }; });
         }
         return {
           name, ...conf(e), missing: !tpl, picks: e.picks || [], cat: (tpl && tpl.cat) || 'etc', logs: e.logs || [], logTip: (tpl && tpl.logs) || null,

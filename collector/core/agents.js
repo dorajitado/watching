@@ -23,8 +23,9 @@ module.exports = (S) => {
   const seen = new Map(); // db:이름 · net:이름 → { v, host, node, t }
   const note = (kind, name, msg) => { if (msg.agentV) seen.set(`${kind}:${name}`, { v: clean(msg.agentV, 20), host: clean(kind === 'net' ? msg.from : msg.host), rt: clean(msg.node, 40), t: Date.now() }); };
   function list(can) {
-    const now = Date.now(), out = [];
-    const put = (t, o) => { const l = latest(o.set); out.push({ kind: t.kind, name: t.name, last: t.last, live: now - t.last < 60000, state: !o.v ? 'unknown' : o.v === l ? 'latest' : 'old', want: l, ...o }); };
+    // 화면 · 알림과 같은 기준으로 끊김을 말한다
+    const now = Date.now(), out = [], quiet = Math.max(15, S.rules.silent.value) * 1000;
+    const put = (t, o) => { const l = latest(o.set); out.push({ kind: t.kind, name: t.name, last: t.last, live: now - t.last < quiet, state: !o.v ? 'unknown' : o.v === l ? 'latest' : 'old', want: l, ...o }); };
     for (const t of S.targets.values()) {
       if (!can(t.kind, t.name)) continue;
       if (t.kind === 'server') {
@@ -32,10 +33,10 @@ module.exports = (S) => {
         const s = S.servers.get(t.name), i = ((s && s.samples.findLast((x) => x.info)) || {}).info || {}, m = /^(\w{7}) · (.*)$/.exec(i.agent || '');
         put(t, { set: 'server', v: m ? m[1] : '', host: i.host || t.host || '', rt: m ? m[2].replace(' · 자동 업데이트', '') : i.agent || '', auto: /자동 업데이트/.test(i.agent || ''), os: i.os || t.os || '' });
       } else if (t.kind === 'app') {
-        if (t.os === 'otel') { out.push({ kind: 'app', name: t.name, last: t.last, live: now - t.last < 60000, state: 'other', set: 'otel', rt: 'OpenTelemetry', host: t.host || '' }); continue; }
+        if (t.os === 'otel') { out.push({ kind: 'app', name: t.name, last: t.last, live: now - t.last < quiet, state: 'other', set: 'otel', rt: 'OpenTelemetry', host: t.host || '' }); continue; }
         const m = S.rtInsts.get(t.name), rows = m ? [...m].filter(([, i]) => now - i.seen < 3600000) : [];
         if (!rows.length) put(t, { set: '', v: '', host: t.host || '', rt: '' });
-        for (const [inst, i] of rows) { const set = ['java', 'python'].includes(i.lang) ? i.lang : 'node'; put({ ...t, last: Math.max(i.seen, 0) }, { set, inst, v: i.agentV || '', host: i.host || t.host || '', rt: `${set === 'java' ? 'Java' : set === 'python' ? 'Python' : 'Node.js'} ${i.version || ''}`.trim(), pid: i.pid, live: now - i.seen < 180000 && now - t.last < 60000 }); }
+        for (const [inst, i] of rows) { const set = ['java', 'python'].includes(i.lang) ? i.lang : 'node'; put({ ...t, last: Math.max(i.seen, 0) }, { set, inst, v: i.agentV || '', host: i.host || t.host || '', rt: `${set === 'java' ? 'Java' : set === 'python' ? 'Python' : 'Node.js'} ${i.version || ''}`.trim(), pid: i.pid, live: now - i.seen < 180000 && now - t.last < quiet }); }
       } else if (t.kind === 'db' || t.kind === 'net') {
         const s = seen.get(`${t.kind}:${t.name}`) || {};
         put(t, { set: t.kind, v: s.v || '', host: s.host || '', rt: s.rt ? `Node.js ${s.rt}` : '' });
