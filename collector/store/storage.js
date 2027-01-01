@@ -82,6 +82,17 @@ for (const col of ['inst TEXT', 'ip TEXT', 'sqln REAL', 'apin REAL', 'fetchn REA
 try { db.exec('ALTER TABLE app_rt ADD COLUMN inst TEXT'); } catch {} // 같은 애플리케이션이 여러 대일 때 어느 것의 지표인가
 for (const col of ['dns', 'conn', 'tls', 'wait', 'recv', 'slow']) { try { db.exec(`ALTER TABLE url_checks ADD COLUMN ${col} REAL`); } catch {} } // 주소를 열 때 단계마다 든 시간
 for (const col of ['err', 'rows']) { try { db.exec(`ALTER TABLE sql_stats ADD COLUMN ${col} REAL`); } catch {} } // SQL 별 실패 · 행 수
+// 같은 SQL 을 두 DB 에 보내는 앱이 있다: 어느 DB 인지(target)까지 열쇠에 넣는다. 예전 표는 한 번만 옮겨 적는다 (실패하면 예전 표를 그대로 쓴다)
+if (!db.prepare('PRAGMA table_info(sql_stats)').all().some((c) => c.name === 'target' && c.pk)) {
+  db.exec('BEGIN');
+  try {
+    db.exec('CREATE TABLE sql_stats_new (name TEXT, minute REAL, sql TEXT, target TEXT, n REAL, total REAL, mx REAL, err REAL, rows REAL, PRIMARY KEY (name, minute, sql, target))');
+    db.exec("INSERT INTO sql_stats_new SELECT name, minute, sql, COALESCE(target, ''), n, total, mx, err, rows FROM sql_stats");
+    db.exec('DROP TABLE sql_stats');
+    db.exec('ALTER TABLE sql_stats_new RENAME TO sql_stats');
+    db.exec('COMMIT');
+  } catch (e) { db.exec('ROLLBACK'); console.error('SQL 통계 표를 새 모양으로 옮기지 못해 예전 표를 씁니다: ' + e.message); }
+}
 for (const col of ['err_key', 'err_title', 'err_at']) { try { db.exec(`ALTER TABLE tx ADD COLUMN ${col} TEXT`); } catch {} } // 같은 예외끼리 묶기 위한 열
 // 자주 묻는 값은 JSON 을 뜯지 않고 바로 읽게 열로 따로 둔다 (ext = 1 이면 채워진 줄, 옛 줄은 비어 있어 JSON 에서 읽는다)
 for (const col of ['disk', 'io', 'gpu', 'gpuMem', 'ext']) { try { db.exec(`ALTER TABLE server_samples ADD COLUMN ${col} REAL`); } catch {} }
@@ -175,7 +186,7 @@ const S = {
     ON CONFLICT (id) DO UPDATE SET t_end = excluded.t_end, elapsed = excluded.elapsed, error = excluded.error, service = excluded.service, sql_time = excluded.sql_time, api_time = excluded.api_time, json = excluded.json,
       err_key = excluded.err_key, err_title = excluded.err_title, err_at = excluded.err_at, trace = excluded.trace, parent = excluded.parent WHERE name = excluded.name`),
   sql: db.prepare(`INSERT INTO sql_stats (name, minute, sql, target, n, total, mx, err, rows) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-    ON CONFLICT (name, minute, sql) DO UPDATE SET n = n + excluded.n, total = total + excluded.total, mx = max(mx, excluded.mx), err = COALESCE(err, 0) + excluded.err, rows = COALESCE(rows, 0) + excluded.rows`),
+    ON CONFLICT DO UPDATE SET n = n + excluded.n, total = total + excluded.total, mx = max(mx, excluded.mx), err = COALESCE(err, 0) + excluded.err, rows = COALESCE(rows, 0) + excluded.rows`),
   series: db.prepare('INSERT INTO game_series VALUES (?, ?, ?)'),
   url: db.prepare('INSERT INTO url_checks (name, t, ms, status, ok, error, dns, conn, tls, wait, recv, slow) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)'),
   item: db.prepare('INSERT INTO game_items VALUES (?, ?, ?, ?)'),
@@ -208,7 +219,7 @@ function sqlName(name, minute, sql) {
   set.add(sql);
   return sql;
 }
-const sqlAgg = new Map(); // "앱|분|SQL" -> {name, minute, sql, target, n, total, mx}
+const sqlAgg = new Map(); // "앱|분|DB|SQL" -> {name, minute, sql, target, n, total, mx}
 const put = (stmt, ...args) => queue.push([stmt, args.map((v) => (v === undefined ? null : v))]);
 const beforeFlush = [], onExit = [], onPurge = []; // 다른 모듈(stats.js 등)이 자기 표를 함께 쓰고 지울 때 여기에 함수를 더한다
 
@@ -243,8 +254,8 @@ const api = {
     const minute = Math.floor(x.end / 60000) * 60000;
     for (const st of x.steps) {
       if (st.t !== 'sql') continue;
-      const sql = sqlName(name, minute, st.name), key = `${name}|${minute}|${sql}`;
-      const a = sqlAgg.get(key) || { name, minute, sql, target: sql === OTHER_SQL ? '' : st.target, n: 0, total: 0, mx: 0, err: 0, rows: 0 };
+      const sql = sqlName(name, minute, st.name), key = `${name}|${minute}|${st.target || ''}|${sql}`;
+      const a = sqlAgg.get(key) || { name, minute, sql, target: st.target || '', n: 0, total: 0, mx: 0, err: 0, rows: 0 };
       a.n += st.n > 1 ? st.n : 1; // 같은 SQL 을 묶어 보낸 구간(배치 · 되풀이)은 묶인 수만큼 센다
       if (st.err) a.err++;
       if (st.rows > 0) a.rows += st.rows;
@@ -655,10 +666,10 @@ const api = {
       delete s.sq;
     }
     const sqls = db
-      .prepare(`SELECT sql, max(target) AS target, sum(n) AS count, sum(total) AS total, max(mx) AS max, sum(err) AS errors, sum(rows) AS rows
+      .prepare(`SELECT sql, group_concat(DISTINCT nullif(target, '')) AS target, sum(n) AS count, sum(total) AS total, max(mx) AS max, sum(err) AS errors, sum(rows) AS rows
         FROM sql_stats WHERE name = ? AND minute BETWEEN ? AND ? GROUP BY sql ORDER BY total DESC LIMIT 50`)
       .all(name, Math.floor(from / 60000) * 60000, to)
-      .map((q) => ({ ...q, avg: q.total / q.count }))
+      .map((q) => ({ ...q, target: String(q.target || '').split(',').sort().join(', '), avg: q.total / q.count })) // 여러 DB 에 보낸 SQL 이면 DB 를 모두 적는다
       .sort((a, b) => (a.sql === OTHER_SQL) - (b.sql === OTHER_SQL)); // 여럿을 모은 줄은 맨 뒤에
     const errors = db
       .prepare(`SELECT COALESCE(err_key, error) AS key, max(error) AS message, COALESCE(max(err_title), max(error)) AS title, max(err_at) AS at, count(DISTINCT error) AS variants,

@@ -677,7 +677,7 @@
   .meter .fill { height: 100%; background: var(--blue); border-radius: 0 4px 4px 0; }
   .meter .t { color: var(--ink-2); font-variant-numeric: tabular-nums; }
 
-  .topow { overflow-x: auto; } /* 휴대폰에서는 글자를 줄이지 않고 옆으로 민다 */
+  .topow { overflow: auto; max-height: max(460px, 78vh); } /* 좁은 화면이나 큰 그림에서는 글자를 줄이지 않고 그림 안에서 민다 */
   #topo { width: 100%; min-width: 660px; height: 320px; display: block; }
   #topo .jump { cursor: pointer; } #topo .jump:hover rect, #topo .jump:focus-visible rect { stroke: var(--blue); }
   #topo text { fill: var(--ink); font-size: 12px; }

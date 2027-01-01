@@ -3186,7 +3186,7 @@ function connect() {
   on('tx', (d) => { seen('app', d.agent); bucket('app', d.agent).tx.push(...d.points); if (isCur('app', d.agent)) renderErrList(); });
   on('active', (d) => { seen('app', d.agent); bucket('app', d.agent).active = d; if (isCur('app', d.agent)) { renderActive(); window.activeView.draw(); } });
   on('stat', (d) => { bucket('app', d.agent).stats.push(d); if (isCur('app', d.agent)) renderAppKpis(); });
-  on('topology', (d) => { bucket('app', d.agent).topology = d.edges; if (window.mapView) window.mapView.soon(); });
+  on('topology', (d) => { Object.assign(bucket('app', d.agent), { topology: d.edges, home: d.home }); if (window.mapView) window.mapView.soon(); });
   on('game', (d) => {
     seen('game', d.agent);
     const gm = bucket('game', d.agent);
