@@ -215,7 +215,7 @@
         step(2, '지금 어떻게 실행하고 있나요?', `<div class="quick" style="margin-top:6px">${Object.entries(SAMPLES).map(([k, v]) => `<button class="chip" type="button" data-set="sample" data-v="${k}" aria-pressed="${k === S.sample}">${esc(v[0])}</button>`).join('')}</div>
           <div class="two">${field('평소 실행 명령', 'cmd', S.cmd, `class="inp mono" placeholder="${esc(sampleCmd())}"`, '그대로 붙여 넣으세요')}${field('화면에 나올 이름', 'name', S.name, `placeholder="${esc(appName())}" maxlength="60"`, '비워 두면 회색 글자를 씁니다')}</div>`) +
         (P().attach ? step(3, '준비', code('prep'), `한 번만 · 애플리케이션 폴더에서 · ${unix() ? '터미널' : 'PowerShell'}`) : step(3, '준비', '<div class="lim">지금 켜져 있는 수집 서버가 이전 버전이라 이 명령을 아직 쓸 수 없습니다. 수집 서버를 한 번 껐다 켠 뒤 이 화면을 새로 고치세요.</div>')) +
-        step(4, '앞에 run 을 붙여 다시 켜기', code('run'), '준비 명령이 만든 watching 폴더의 도우미입니다') +
+        step(4, '평소 실행 명령 앞에 run 을 붙여 다시 켜기', code('run'), 'run 은 3번 준비에서 watching 폴더에 만들어진 도우미입니다. 3번 명령에는 붙이지 않습니다') +
         waitBox(5) +
         more('Tomcat 서비스 · systemd · Dockerfile 처럼 실행 명령을 직접 치지 않을 때', `
           <p><b>Tomcat · JBoss(WildFly)</b> — 아래 파일에 이 한 줄을 넣고 다시 켭니다. 폴더 경로는 준비 명령이 끝날 때 알려 줍니다.<br>Tomcat: <span class="mono">${unix() ? 'bin/setenv.sh' : 'bin\\setenv.bat'}</span> (없으면 만듭니다) · JBoss: <span class="mono">${unix() ? 'bin/standalone.conf' : 'bin\\standalone.conf.bat'}</span> 맨 아래</p>${code('was')}
