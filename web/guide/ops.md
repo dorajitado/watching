@@ -27,7 +27,16 @@
    ```
    node collector/make-cert.js monitor.example.com 10.0.0.5
    ```
-   접속할 이름이나 IP 를 모두 적고, `project.json` 에 `"tls": true` 를 넣어 다시 켭니다.
+   접속할 이름이나 IP 를 모두 적고, `project.json` 에 `"tls": true` 를 넣어 다시 켭니다. 이 명령은 openssl 을 씁니다. 윈도우에서는 Git for Windows 를 설치하면 함께 들어옵니다.
+
+**도커로 켰으면** `project.json` 대신 `docker-compose.yml` 을 고칩니다.
+
+1. 인증서를 만듭니다.
+   ```
+   docker compose run --rm collector node collector/make-cert.js monitor.example.com 10.0.0.5
+   ```
+2. `WATCHING_ALLOW_HTTP` 줄을 지우고, 포트를 `"7700:7700"` 으로 바꾸고, `WATCHING_TLS` 와 `WATCHING_PUBLIC_URL` 줄을 켭니다.
+3. `docker compose up -d` 로 다시 켭니다.
 
 직접 만든 인증서라 브라우저에는 경고가 먼저 뜹니다. {add}의 설치 명령은 화면에 적힌 확인값과 인증서를 견준 뒤에 연결하도록 저절로 바뀝니다. 공인 인증서가 있으면 `WATCHING_TLS_CERT` 와 `WATCHING_TLS_KEY` 로 파일을 정합니다.
 

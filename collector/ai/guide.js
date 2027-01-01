@@ -216,8 +216,17 @@ function find(q, list, n) {
     return [p + hit + (named ? 6 : 0), d, hit, named || !!p && title.length > 1 && said.includes(title) && (!d.kind || (title.length > 2 && d.kind !== 'game') || kinds.includes(d.kind)) && title !== '대상추가' && title !== '사용량'];
   }).filter(([p]) => p > 4).sort((a, b) => !!(b[2] || b[3]) - !!(a[2] || a[3]) || b[2] - a[2] || b[0] - a[0]).slice(0, n); // 묻는 말이나 화면의 이름이 맞은 것이 낱말만 겹친 것보다 먼저다
 }
+// "iowait 가 뭐야?": 가이드의 용어 표에서 그 말의 줄만 준다
+let TERMS = null;
+function terms(q) {
+  if (!/뭐|무슨|무엇|뜻|의미|란\s*\??$|what/i.test(q)) return [];
+  if (!TERMS) { let md = ''; try { md = fs.readFileSync(path.join(ROOT, 'web/guide/words.md'), 'utf8'); } catch { /* 가이드가 없는 배포 */ } TERMS = [...md.matchAll(/^\|\s*([^|]+?)\s*\|\s*(.+?)\s*\|$/gm)].map((m) => [GuideMd.plain(m[1]), GuideMd.plain(m[2])]).filter(([a]) => a !== '말' && !/^-+$/.test(a)); }
+  const bare = (s) => low(s).replace(/[^0-9a-z가-힣]/g, ''), s = bare(q);
+  const hit = TERMS.filter(([a]) => a.split(/[(),·]/).map(bare).some((w) => w && (/^[a-z]+$/.test(w) ? new RegExp(`(?<![a-z])${w}(?![a-z])`).test(low(q).replace(/_/g, '')) : w.length > 1 || a.length === 1 ? s.startsWith(w) || (w.length > 1 && s.includes(w)) : false)));
+  return hit.length ? [{ title: '용어', body: hit.map(([a, b]) => `${a}: ${b}`).join('\n') }] : [];
+}
 function howTo(q, open, admin = true) {
-  const places = PLACES.filter((p) => (!p.page || open(p.page)) && (admin || !p.adminOnly)), got = find(q, places, 4), doc = find(q, docs(), 4).map(([, d]) => d);
+  const places = PLACES.filter((p) => (!p.page || open(p.page)) && (admin || !p.adminOnly)), got = find(q, places, 4), doc = [...terms(q), ...find(q, docs(), 4).map(([, d]) => d)].slice(0, 4);
   // 맞다고 볼 근거가 약하면 그 화면이라고 말하지 않는다
   const sure = got.length && (got[0][2] || got[0][3]), at = got.map(([, d]) => d), first = sure ? at[0] : null;
   const shut = !admin && PLACES.find((p) => p.adminOnly && find(q, [p], 1).some(([, , hit]) => hit)); // 관리자만 하는 일을 보기 전용인 사람이 물었다

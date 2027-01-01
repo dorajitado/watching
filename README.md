@@ -71,7 +71,7 @@ location / {
 
 코드는 고치지 않습니다. 그만두려면 앞에 붙인 것을 빼고 `watching` 폴더를 지웁니다. `watching/watching.env`(윈도우는 `env.cmd`)에는 프로젝트 키가 들어 있습니다. git 에는 저절로 제외되지만, 다른 방법으로 폴더를 나눠 줄 때는 빼고 주세요.
 
-- **Java**: 11 이상에서 기록합니다. 그보다 낮은 버전에서는 안내 한 줄만 남기고 애플리케이션은 평소처럼 뜹니다. Tomcat 은 `bin/setenv.sh`, JBoss(WildFly)는 `bin/standalone.conf` 로 붙입니다(화면에 나옵니다).
+- **Java**: 11~23 에서 기록합니다. 11 보다 낮은 버전에서는 안내 한 줄만 남기고 애플리케이션은 평소처럼 뜹니다. Tomcat 은 `bin/setenv.sh`, JBoss(WildFly)는 `bin/standalone.conf` 로 붙입니다(화면에 나옵니다).
 - **브라우저 화면과 잇기**: 웹페이지에 브라우저 스크립트를 넣어 두면, 화면에서 부른 요청이 서버 쪽 기록과 저절로 이어집니다. 서버의 에이전트가 응답의 `Server-Timing` 에 요청 번호를 적는 방식입니다. 끄기: `WATCHING_RUM_LINK=0`.
 - **로그**: 콘솔에 찍는 로그를 저절로 모으고, 그 줄을 남긴 요청과 이어 줍니다 (Java 의 Logback · Log4j2 · java.util.logging, Node.js 의 console · pino · winston · morgan, Python 의 logging · print). 파일에만 남기는 로그는 서버 에이전트가 읽게 합니다. 끄기: `WATCHING_LOGS=0`
 - **실제로 돌려 확인한 것**: Spring Boot 3.3(JDK 21) · 2.7(JDK 11, systemd 서비스), Tomcat 10.1(JSP · 서블릿), WildFly 42(서블릿 · JAX-RS · EJB), Express(CommonJS · ESM), Flask · Django(gunicorn), FastAPI(uvicorn). DB 드라이버: PostgreSQL JDBC, pg, mysql2, psycopg(비동기 포함), asyncpg(SQLAlchemy 포함), PyMySQL, aiomysql
@@ -90,7 +90,7 @@ location / {
 | `WATCHING_METHODS=com.shop.*` | 적어 준 것만 기록합니다 (Java 는 패키지 · 클래스, Node.js · Python 은 파일이나 함수 이름). 쉼표로 여러 개 |
 | `WATCHING_METHODS_IGNORE=...` | 적어 준 것은 뺍니다 |
 
-한계: Python 3.11 이하에서는 함수 흐름이 나오지 않습니다. JDK 24 이상에서는 요청 · SQL 추적 없이 런타임 지표만 보냅니다 (JDK 11~23 에서 추적합니다). Node.js 의 ESM(`import`) 앱은 22.15 이상이 필요합니다. Java 에서 다른 스레드로 넘긴 일(@Async, CompletableFuture)은 그 요청에 이어지지 않습니다. JDK 에 들어 있는 간이 서버(`com.sun.net.httpserver`)에서 답을 다른 스레드로 미루는 요청은 처음 스레드가 돌아온 때까지만 잽니다 (Tomcat · Jetty · Undertow 같은 서블릿 서버는 답이 나갈 때까지 잽니다).
+한계: Python 3.11 이하에서는 함수 흐름이 나오지 않습니다. JDK 24 이상에서는 요청과 SQL 을 추적하지 못하고 런타임 지표를 보냅니다 (추적은 JDK 11~23). Node.js 의 ESM(`import`) 앱은 22.15 이상이 필요합니다. Java 에서 다른 스레드로 넘긴 일(@Async, CompletableFuture)은 그 요청에 이어지지 않습니다. JDK 에 들어 있는 간이 서버(`com.sun.net.httpserver`)에서 답을 다른 스레드로 미루는 요청은 처음 스레드가 돌아온 때까지만 잽니다 (Tomcat · Jetty · Undertow 같은 서블릿 서버는 답이 나갈 때까지 잽니다).
 
 ### 요청 정보: 어떤 요청이 어떻게 왔나
 
@@ -209,10 +209,10 @@ node collector/reset-password.js <이름>   # 임시 비밀번호 만들기
 
 ## 수집 서버 두 대로 운영하기 (이중화)
 
-한 대가 죽어도 모니터링이 이어지게 하려면 컴퓨터를 한 대 더 준비합니다.
+한 대가 죽어도 모니터링이 이어지게 하려면 컴퓨터를 한 대 더 준비합니다. 두 서버 모두 다른 컴퓨터의 접속을 받아야 합니다 (`"host": "0.0.0.0"`).
 
 1. 대시보드의 **관리 → 수집 서버 → 이중화** 에서 **예비 서버 연결하기** 를 누릅니다.
-2. 두 번째 컴퓨터에 이 폴더를 복사하고, 화면에 나온 명령을 실행합니다. (`node collector/join.js <주 서버 주소> <한 번 쓰는 코드>`)
+2. 두 번째 컴퓨터에 이 폴더를 복사하고(`collector/data` 와 `collector/project.json` 은 빼고), 화면에 나온 명령을 실행합니다. (`node collector/join.js <주 서버 주소> <한 번 쓰는 코드>`)
 3. 화면이 "따라오는 중"으로 바뀌면 끝입니다. 두 번째 컴퓨터에서도 다음부터는 평소처럼 `node collector/server.js` 로 켭니다.
 
 - 주 서버가 죽으면 10~15초 뒤 예비 서버가 이어받습니다. 에이전트는 예비 서버의 주소를 저절로 배우므로 고칠 것이 없습니다.
