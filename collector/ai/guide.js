@@ -201,13 +201,18 @@ function find(q, list, n) {
   const s = same(q), want = [...new Set(words(q).flatMap(parts))].filter((g) => !COMMON.has(g)), said = s.replace(/[^0-9a-z가-힣]/g, ''), text = list.map((d) => [low(`${d.title} ${d.also || ''}`), low(d.body)]);
   const rare = new Map(want.map((g) => [g, Math.log(1 + list.length / (1 + text.filter(([t, b]) => t.includes(g) || b.includes(g)).length))])), kinds = Object.keys(KIND_SAID).filter((k) => KIND_SAID[k].test(s));
   // 사람들이 묻는 말이 모두 들어 있으면 낱말이 몇 개 겹친 것보다 확실하다. 길게 맞은 것이 먼저다
-  const asked = (d) => Math.max(0, ...(d.asked || '').split('|').filter((p) => p && (p[0] !== '!' || kinds.includes(d.kind)) && p.replace(/^[+!]/, '').split(' ').every((w) => login(s).includes(login(w.replace(/_/g, ' '))))).map((p) => (p[0] === '+' ? 100 : 20) + p.length));
+  const asked = (d) => Math.max(0, ...(d.asked || '').split('|').filter(Boolean).map((p) => {
+    const [, flag, text] = /^([+!?^]*)(.*)$/.exec(p), mine = kinds.includes(d.kind);
+    if ((flag.includes('!') && !mine) || (flag.includes('?') && kinds.length && !mine)) return 0;
+    const ok = text.includes('~') ? new RegExp((flag.includes('^') ? '^\\s*' : '') + text.replace(/~/g, '\\S{0,2}\\s?')).test(login(s)) : text.split(' ').every((w) => login(s).includes(login(w.replace(/_/g, ' '))));
+    return ok ? (flag.includes('++') ? 200 : flag.includes('+') ? 100 : 20) + text.length + (flag.includes('!') ? 20 : 0) : 0;
+  }));
   return list.map((d, i) => {
     const title = low(d.name || d.title).replace(/[^0-9a-z가-힣]/g, ''), hit = asked(d);
     let p = want.reduce((x, g) => x + rare.get(g) * ((text[i][0].includes(g) ? 3 : 0) + Math.min(3, text[i][1].split(g).length - 1) * 0.6), 0) + (title.length > 1 && said.includes(title) ? 6 : 0); // 화면의 이름을 그대로 말했으면 그 화면이 먼저다
     if (d.kind) p *= kinds.includes(d.kind) ? 1.4 : hit ? 1 : 0.5;
     return [p + hit, d, hit, !!p && title.length > 1 && said.includes(title) && (!d.kind || (title.length > 2 && d.kind !== 'game') || kinds.includes(d.kind)) && title !== '대상추가'];
-  }).filter(([p]) => p > 4).sort((a, b) => !!(b[2] || b[3]) - !!(a[2] || a[3]) || b[0] - a[0]).slice(0, n); // 묻는 말이나 화면의 이름이 맞은 것이 낱말만 겹친 것보다 먼저다
+  }).filter(([p]) => p > 4).sort((a, b) => !!(b[2] || b[3]) - !!(a[2] || a[3]) || b[2] - a[2] || b[0] - a[0]).slice(0, n); // 묻는 말이나 화면의 이름이 맞은 것이 낱말만 겹친 것보다 먼저다
 }
 function howTo(q, open, admin = true) {
   const places = PLACES.filter((p) => (!p.page || open(p.page)) && (admin || !p.adminOnly)), got = find(q, places, 4), doc = find(q, docs(), 3).map(([, d]) => d);
@@ -272,7 +277,7 @@ const unmix = (text) => text.replace(/^```([^\n`]*)\n([\s\S]*?)\n?```$/gm, (all,
 
 // ---------- 어떤 질문인가 ----------
 // 로컬 모델은 어느 조회를 쓸지 고르는 힘이 약해, 사용법 질문인지 여기서 먼저 가려 필요한 안내를 챙겨 준다
-const LOST = /(?:데이터|값|기록|수치|목록|화면|연결|수집|로그|아무것도|대시보드).{0,14}(?:안|못)\s?(?:와|오|온|옴|떠|뜨|뜬|나|보|들어|되|돼|됨|잡|받)|(?:안|못)\s?(?:떠|뜨|나와|나오|보여|보이|들어와|잡혀)|연결.{0,5}(?:안|끊|실패|거부)|(?:오지|뜨지|나오지|보이지|들어오지|나타나지|되지)\s?않|(?:데이터|연결).{0,5}끊|목록에\s?(?:없|사라)|안\s?보임|반응이?\s?없|비어\s?(?:있|보)|데이터가\s?(?:전혀\s?)?없|텅\s?비|no data|nothing|refused|시간 초과/;
+const LOST = /(?:데이터|값|기록|수치|목록|화면|연결|수집|로그|아무것도|대시보드).{0,14}(?:안|못)\s?(?:와|오|온|옴|떠|뜨|뜬|나|보|들어|되|돼|됨|잡|받)|(?:안|못)\s?(?:떠|뜨|나와|나오|보여|보이|들어와|잡혀)|연결.{0,5}(?:안|끊|실패|거부)|(?:오지|뜨지|나오지|보이지|들어오지|나타나지|되지)\s?않|(?:데이터|연결).{0,5}끊|목록에\s?(?:없|사라)|안\s?보임|반응이?\s?없|비어\s?(?:있|보)|텅\s?비|no data|nothing|refused|시간 초과/;
 const ADD = /추가(?!된|됐|되|한|로\s?확인)|붙이|붙여|붙일|설치(?!된|됐|되)|등록(?!된|됐|되)|연동|모니터링\s?(?:하|할|가능|방법|되)|감시\s?(?:하|할|방법)|지켜(?:보(?:려|고|는|게)|볼 수)|모니터링\s?(?:돼|됨)|연결\s*$|지원(?:해|하|되|돼)|연결\s?(?:방법|하려|하고|하는\s?(?:방법|법)|해|은|을|할)|어떻게.{0,12}(?:연결|모니터링)|모니터링\s*$|깔(?:고|아|려|면)|도\s?(?:볼 수 있|되나|돼|될까|됩니까|가능)|까는\s?법|스크립트.{0,6}넣(?!었)|모니터링 계정|install|set ?up|monitor|\badd\b/;
 const ADDED = /추가|깔았|붙였|붙인|설치|등록|연동|연결|added|installed/, DID = /(?:추가|설치|등록|연동|연결)\s?(?:했|한|하고(?!\s?싶))|붙였|붙인|깔았|added|installed/;
 // 까닭을 묻는 말. 뒤의 것은 "느려지면 알려 줘"처럼 설정을 말할 때도 쓰여, 사용법의 낱말이 있으면 사용법으로 본다
@@ -285,7 +290,7 @@ const THING = /알림|대기 화면|호출 관계|그래프만|smtp|배포 전�
 const DO_IT = /바꾸|잃어|묶|보관하|변경|올리|올려|내리|낮추|늘리|늘려|줄이|켜|끄|꺼|끌|멈추|중지|설정|만들|추가|등록|지우|지워|삭제|없애|받(?:고|으|을|게|는)|보내|잊|까먹|초기화|재설정|업데이트|공유|하려면|려면|싶|할 수|수 있|되나|가능|바뀌|누가|보이게/;
 const SEEK = /(?:어디서|어디에서|어디에|어디로).{0,14}(?:설정|바꾸|켜|끄|꺼|봐|보|하|만들|확인|있|넣|고치|고쳐|정해)|어떻게\s?(?:봐|보[나는면]|써|쓰|설정|바꾸|만들|켜|끄)|무엇을 할 수|뭘 할 수|뭐 할 수|where/;
 // "redis", "그럼 redis 는요?", "윈도우야"처럼 이름과 곳을 빼면 남는 말이 없는가. 남는 말이 있으면("redis 메모리 꽉 찼어") 이어서 묻는 것이 아니다
-const FILL = /^(?:그럼|그러면|그리고|그냥|아|아니|아뇨|네|예|응|음|저는|저희는|우리는|이건|그건|는|은|는요|은요|이|가|도|도요|를|을|의|에|에서|에요|로|으로|으로요|로요|야|이야|요|이요|이에요|예요|이예요|입니다|이고|인데|인데요|임|쪽|위에|안에|거기|버전|컴포즈|compose|깔|거야|거예요|만들었고|띄웠고|돌리는|중|중이야|중이에요|였어|이었어|였어요|이었어요|쓰는|쓰고|써|써요|쓰|써서|씁니다|사용|돌고|돌아|돌아가|돌아가요|돌아갑니다|돌려|돌리고|돌아가는|있어|있어요|있음|있습니다|있는|있고|띄워|띄웠어|띄웠어요|띄운|띄우고|깔려|깔린|만든|만들었어|만들었어요|설치된|설치돼|설치되어|올려|올린|올라가|어떻게|어떻게요|어떻게해|어떻게해요|해|해요|하려고|하려면|하고|할|싶어|싶어요|방법|방법은|방법은요|알려줘|알려줘요|알려주세요|부탁해|좀|것|거|거야|건|경우|경우는|is|it|on|in|a|the|and|what|about|for|using|running|runs|[\d.]+)+$/;
+const FILL = /^(?:그럼|그러면|그리고|그냥|아|아니|아뇨|네|예|응|음|저는|저희는|우리는|이건|그건|는|은|는요|은요|이|가|도|도요|를|을|의|에|에서|에요|로|으로|으로요|로요|야|이야|요|이요|이에요|예요|이예요|입니다|이고|인데|인데요|임|쪽|위에|안에|거기|버전|컴포즈|compose|깔|거야|거예요|만들었고|띄웠고|돌리는|중|중이야|중이에요|였어|이었어|였어요|이었어요|쓰는|쓰고|써|써요|쓰|써서|씁니다|사용|돌고|돌아|돌아가|돌아가요|돌아갑니다|돌려|돌리고|돌아가는|있어|있어요|있음|있습니다|있는|있고|띄워|띄웠어|띄웠어요|띄운|띄우고|깔려|깔린|만든|만들었어|만들었어요|설치된|설치돼|설치되어|올려|올린|올라가|어떻게|어떻게요|어떻게해|어떻게해요|해|해요|하려고|하려면|하고|할|싶어|싶어요|방법|방법이야|방법이에요|방법인가요|같은|똑같이|똑같아|똑같나요|방법은|방법은요|알려줘|알려줘요|알려주세요|부탁해|좀|것|거|거야|건|경우|경우는|is|it|on|in|a|the|and|what|about|for|using|running|runs|[\d.]+)+$/;
 function bare(q, list) {
   const words = [...Object.values(DB).flatMap((d) => [low(d.name), ...d.words.split(' ')]), ...list.flatMap((t) => [low(t.name), t.id, ...(MW_WORDS[t.id] || '').split(' ')]), ...Object.values(LANG).flat(), 'php', 'golang', 'ruby', '루비', '닷넷', 'rust', ...KINDS.flatMap(([k, n, , , w]) => [low(n), k, ...w.split(' ')]), '부트', 'boot', '컴퓨터', 'pc', '피시'].filter((w) => w && w.length > 1).sort((a, b) => b.length - a.length);
   let x = low(q).replace(/\S+\s?말고/g, ' ').replace(PLACE_WORDS, ' ');
@@ -299,17 +304,19 @@ function intent(q, list, prev) {
   const thing = THING.test(s), way = WAY.test(s), why = WHY.test(s) && !(thing && /어디|방법/.test(s)), state = STATE.test(s) && !/방법|[가-힣]는\s?법|어디/.test(s), trouble = TROUBLE.test(s);
   if (/미수신/.test(s) && !/데이터/.test(s)) return { how: true }; // 알림이 안 온다: 받을 곳을 정했는지가 먼저다
   // 데이터가 안 온다: 우리 서비스의 화면이나 기능이 안 된다는 말("상품 목록이 안 나와요")과 가린다
-  const gone = LOST.test(s) && !/느려|느린|느리|로그인|로그에|원인/.test(s), ours = /^(?:아무것도|데이터|목록)|(?:대상|에이전트|모니터링|수집|대시보드|watching|목록에|화면에|아무것도)|(?:까지|부터|갑자기|이제|지금|왜)\s*데이터|데이터.{0,6}(?:안\s?(?:들어|와|오|올)|끊)/.test(s);
+  const gone = (LOST.test(s) || (DID.test(s) && /데이터가?\s?(?:전혀\s?)?없(?!어[졌진])/.test(s))) && !/느려|느린|느리|로그인|로그에|원인/.test(s), ours = /^(?:아무것도|데이터|목록)|(?:대상|에이전트|모니터링|수집|대시보드|watching|목록에|화면에|아무것도)|(?:까지|부터|갑자기|이제|지금|왜)\s*데이터|데이터.{0,6}(?:안\s?(?:들어|와|오|올)|끊)/.test(s);
   const lost = gone && (DID.test(s) || ours || (hit && hit.w > 50 && (hit.w >= 200 ? /데이터|값|연결.{0,4}안|안\s?(?:보|떠|잡)/ : /데이터|값|연결.{0,4}안/).test(s) && !/에러|화면/.test(s)) || (hit && /연결\s?(?:실패|거부)(?:라고|로)/.test(s)));
   // 바로 앞의 안내에 이어서 물은 것. 다른 대상의 이름을 말했으면 새 질문이다
   const rest = low(q).replace(PLACE_WORDS, ' '), other = pick(rest, list), fresh = other && !(other.kind === 'server' && (os || place) && !ADD.test(s));
   const carry = () => { const was = pick(prev.name, list) || {}, near = !fresh || (other.kind && other.kind === was.kind); return { what: fresh ? q : `${prev.name} ${q}`, os: os || (near ? osOf(prev.q) : undefined), place: place || (near ? placeOf(prev.q) : undefined) }; };
+  if (/데이터가?\s?(?:다\s?|모두\s?|전부\s?)?(?:없어[졌진]|사라|날아|지워졌|삭제됐)/.test(s)) return null; // 안 오는 것이 아니라 있던 것이 없어졌다: 조사한다
   if (lost) return { lost: true, ...(hit && (fresh || !prev) ? add() : prev ? add(carry()) : {}) };
   const asks = STATE.test(s.replace(/(?:깔려|설치돼|설치되어|띄워|돌고|쓰고|있는 데|서버에|에|안에)\s?있(?:어|습)\S*/g, ''));
   if (prev && s.length < 60 && !why && !asks && (!trouble || /^연결\s?(?:실패|거부)/.test(s)) && !(thing && !(ADD.test(s) && other))) {
     if (/^(?:그래도|아직도?|여전히|근데|그런데|해\s?봤는데|했는데)?\s*(?:연결이?\s?)?안\s?(?:되|돼|됨)|^(?:그래도|아직도?|여전히)\s*안\s?(?:나|보|떠|와)|^연결\s?(?:실패|거부)\S*\s*(?:떠|나와|나|뜸|뜨)/.test(s)) return { lost: true, ...add(carry()) };
     if ((fresh || os || place) && (ADD.test(s) || bare(q, list))) return add(carry());
   }
+  if (prev && ADD.test(s) && !hit && nameless(low(q)) !== low(q) && !trouble) return add({ what: prev.name }); // "web-03 도 추가하려고"
   if (why || /로그에.*보이/.test(s)) return null;
   if (/^(?:느린 요청|에러 로그)\S*\s*(?:찾는|보는)\s*(?:방)?법/.test(s)) return { how: true };
   if (trouble && !way && !/알림|기준|느린 쿼리|되면|싶|려면|수 있/.test(s)) return null; // "사용자 추가 API 에서 에러가 나"
