@@ -85,6 +85,7 @@ for (const n of dbmon.names()) if (!targets.has(`db:${n}`)) targets.set(`db:${n}
 S.profiles = require('./app/profiles')({ storage });
 S.procs = require('./monitor/procs')({ storage });
 require('./core/agents')(S);
+require('./store/keepconf')(S);
 const netmon = (S.netmon = require('./monitor/netmon')({ note: (...a) => S.agents.note(...a), storage, touch, broadcast, setAlert, checkCustom }));
 for (const n of netmon.names()) if (!targets.has(`net:${n}`)) targets.set(`net:${n}`, { kind: 'net', name: n, first: Date.now(), last: 0 });
 
@@ -141,6 +142,9 @@ S.removeTarget = function removeTarget(kind, name) {
   if (kind === 'game') games.delete(name);
   if (kind === 'web') { rum.drop(name); sourcemaps.drop(name); if (S.webFunnels && S.webFunnels[name]) { delete S.webFunnels[name]; storage.setSetting('webFunnels', S.webFunnels); } }
   if (kind === 'db') dbmon.drop(name);
+  if (kind === 'app') S.releases.drop(name);
+  S.agents.drop(kind, name);
+  S.keepconf.drop(kind, name);
   if (kind === 'net') netmon.drop(name);
   if (kind === 'mw') S.removeMw(name);
   S.logs.forget();
@@ -183,7 +187,7 @@ process.on('exit', () => { for (const f of storage.onExit) f(); storage.flush();
 for (const sig of ['SIGINT', 'SIGTERM']) process.on(sig, () => process.exit(0));
 
 setInterval(() => {
-  for (const [name, app] of apps) broadcast('topology', { agent: name, edges: topology(name, app) });
+  for (const [name, app] of apps) broadcast('topology', { agent: name, home: S.homeOf(name), edges: topology(name, app) });
 }, 3000);
 
 // ---------- HTTP ----------

@@ -1345,49 +1345,6 @@ function renderErrList() {
   listView('errList', all, `${periodText()} 동안 실패한 요청이 없습니다`, 'recent');
 }
 
-// 호출 관계도 (서버맵): 부른 쪽 → 이 애플리케이션 → 부른 상대. 숫자는 상자 안에 적는다 (선 위에 적으면 여럿일 때 글자가 겹친다)
-const MAPK = { user: '요청 발생', web: '화면에서 부름', app: '애플리케이션', msg: '받은 메시지', unknown: '에이전트가 없는 곳', hidden: '볼 권한이 없음', sql: '데이터베이스', api: '외부 API', redis: 'Redis', mongodb: 'MongoDB', rabbitmq: 'RabbitMQ', kafka: 'Kafka' };
-const PASTMAP = { edges: null };
-async function loadMap() {
-  PASTMAP.edges = null; renderTopology();
-  // 실시간일 때는 최근 1시간의 것도 받아 둔다: 지금 들어온 요청이 없어도 빈 화면 대신 보여 준다
-  const same = still(() => cur.page), d = await fetch(`/api/app/${encodeURIComponent(cur.name)}/map?${RANGE || FIXED ? rangeQuery() : 'from=' + (Date.now() - 3600000)}`).then((r) => (r.ok ? r.json() : null)).catch(() => null);
-  if (!same()) return;
-  PASTMAP.edges = d ? d.edges : 'fail'; renderTopology();
-}
-function renderTopology() {
-  if (!showing('app-map')) return;
-  const past = RANGE || FIXED, now = A().topology || [], hour = !past && !now.length && Array.isArray(PASTMAP.edges) && PASTMAP.edges.length > 0, edges = past || hour ? PASTMAP.edges : now, svg = $('topo');
-  $('topoN').textContent = `서버맵 · ${past ? periodText() : hour ? '최근 60초에는 요청이 없어 최근 1시간 것을 보여 줍니다' : '최근 60초'} · 상자 안은 호출 수와 평균 시간`;
-  const say = (t, t2 = '') => { svg.setAttribute('viewBox', '0 0 760 250'); svg.style.height = '250px'; svg.innerHTML = `<text x="380" y="120" text-anchor="middle" class="el">${t}</text><text x="380" y="142" text-anchor="middle" class="el">${t2}</text>`; };
-  if (!edges) return say('불러오는 중…');
-  if (edges === 'fail') return say('불러오지 못했습니다', '기간을 다시 눌러 보세요');
-  if (!edges.length) return past ? say('고른 기간에 들어온 요청이 없습니다') : say('최근 1시간 동안 들어온 요청이 없습니다', '더 지난 관계는 위쪽 "기간"에서 고르면 보입니다');
-  const LIM = 14, me = cur.name, rate = (e) => (e.perSec >= 1 ? `초당 ${e.perSec.toFixed(1)}건` : e.perSec * 60 >= 1 ? `분당 ${Math.round(e.perSec * 60)}건` : `모두 ${e.calls.toLocaleString('ko-KR')}건`);
-  const side = (list) => { const top = list.slice(0, LIM), rest = list.slice(LIM); return { top, more: rest.length }; };
-  const L = side(edges.filter((e) => e.to === me)), R = side(edges.filter((e) => e.from === me && e.to !== me));
-  const W = 760, NW = 200, MW = 170, NH = 58, ROW = 70, H = Math.max(200, Math.max(L.top.length, R.top.length) * ROW + 24);
-  svg.setAttribute('viewBox', `0 0 ${W} ${H}`); svg.style.height = Math.min(900, Math.round(H * 1.15)) + 'px';
-  const cut = (t, n) => (t.length > n ? t.slice(0, n - 1) + '…' : t), y = (i, n) => H / 2 + (i - (n - 1) / 2) * ROW;
-  const bad = (e) => e.errRate >= 10, tone = (e) => (bad(e) ? C.crit : C.axis), wide = (e) => Math.min(4, 1.5 + e.perSec / 8);
-  const line = (x1, y1, x2, y2, e) => `<path d="M${x1} ${y1} C${(x1 + x2) / 2} ${y1} ${(x1 + x2) / 2} ${y2} ${x2 - 7} ${y2}" fill="none" stroke="${tone(e)}" stroke-width="${wide(e)}"/><path d="M${x2} ${y2} l-8 -4 v8 z" fill="${tone(e)}"/>`;
-  const node = (x, yy, who, e) => {
-    const jump = e.kind === 'app' && D.targets.has('app:' + who), t = `${who}\n${MAPK[e.kind] || ''} · 모두 ${e.calls.toLocaleString('ko-KR')}번 · 평균 ${fmtMs(e.avg)}${e.errRate ? ` · 실패 ${e.errRate.toFixed(1)}%` : ''}${jump ? '\n누르면 이 애플리케이션의 관계도로 갑니다' : ''}`;
-    return `<g${jump ? ` data-mapapp="${esc(who)}" tabindex="0" role="link" class="jump"` : ''}><title>${esc(t)}</title><rect x="${x}" y="${yy - NH / 2}" width="${NW}" height="${NH}" rx="8" fill="${C.surface2}" stroke="${bad(e) ? C.crit : C.axis}"/>` +
-      `<text x="${x + 10}" y="${yy - 12}" font-weight="600">${esc(cut(who, 26))}${jump ? ' →' : ''}</text><text x="${x + 10}" y="${yy + 4}" class="el">${MAPK[e.kind] || ''}</text>` +
-      `<text x="${x + 10}" y="${yy + 20}" class="el">${rate(e)} · ${fmtMs(e.avg)}${e.errRate >= 0.05 ? `<tspan style="fill:${bad(e) ? C.crit : C.ink2}"> · ${bad(e) ? '✕ ' : ''}실패 ${e.errRate.toFixed(1)}%</tspan>` : ''}</text></g>`;
-  };
-  const cx = (W - MW) / 2, lx = 10, rx = W - NW - 10;
-  let out = L.top.map((e, i) => line(lx + NW, y(i, L.top.length), cx, H / 2, e)).join('') + R.top.map((e, i) => line(cx + MW, H / 2, rx, y(i, R.top.length), e)).join('');
-  out += `<rect x="${cx}" y="${H / 2 - 24}" width="${MW}" height="48" rx="8" fill="${C.surface2}" stroke="${C.blue || C.axis}" stroke-width="1.5"/><text x="${W / 2}" y="${H / 2 - 3}" text-anchor="middle" font-weight="600">${esc(cut(me, 22))}</text><text x="${W / 2}" y="${H / 2 + 14}" text-anchor="middle" class="el">이 애플리케이션</text>`;
-  out += L.top.map((e, i) => node(lx, y(i, L.top.length), e.from, e)).join('') + R.top.map((e, i) => node(rx, y(i, R.top.length), e.to, e)).join('');
-  if (!R.top.length) out += `<text x="${rx + NW / 2}" y="${H / 2 + 4}" text-anchor="middle" class="el">부른 DB · 외부 서비스 없음</text>`;
-  svg.innerHTML = out;
-  $('topoMore').textContent = L.more || R.more ? `많이 부른 순서로 한쪽에 ${LIM}곳까지만 그렸습니다. ${[L.more && `부른 쪽 ${L.more}곳`, R.more && `부른 상대 ${R.more}곳`].filter(Boolean).join(' · ')}이 더 있고, 전체는 "통계" 메뉴의 외부 호출 · 부른 쪽에서 볼 수 있습니다.` : '';
-}
-$('topo').addEventListener('click', (e) => { const g = e.target.closest('[data-mapapp]'); if (g) go('app', g.dataset.mapapp, 'map'); });
-$('topo').addEventListener('keydown', (e) => { const g = e.target.closest('[data-mapapp]'); if (g && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); go('app', g.dataset.mapapp, 'map'); } });
-
 // ====================================================================
 // 서버
 // ====================================================================
@@ -2591,7 +2548,7 @@ document.addEventListener('keydown', (e) => {
   e.target.dispatchEvent(new MouseEvent('mousedown', { bubbles: true }));
 });
 
-const NO_RANGE = new Set(['agents', 'home', 'wall', 'events', 'add', 'report', 'alerts', 'users', 'api', 'ai', 'system', 'usage', 'audit', 'roadmap', 'none', 'app-rel', 'server-proc', 'server-watch', 'server-conns', 'game-dash', 'game-spike', 'game-span', 'game-log', 'mw-rules', 'mw-conf', 'mw-file', 'web-settings', 'job-dash', 'job-conf']);
+const NO_RANGE = new Set(['agents', 'home', 'wall', 'events', 'add', 'report', 'alerts', 'users', 'api', 'ai', 'system', 'usage', 'audit', 'roadmap', 'none', 'app-rel', 'app-conf', 'db-conf', 'server-proc', 'server-watch', 'server-conns', 'game-dash', 'game-spike', 'game-span', 'game-log', 'mw-rules', 'mw-conf', 'mw-file', 'web-settings', 'job-dash', 'job-conf']);
 // 데이터가 끊긴 대상에서 무엇을 확인할지. 쓰는 사람이 "연결 안 됨"을 보고 멈춰 서지 않게 한다
 let offKey = '';
 function offHelp(t) {
@@ -2748,7 +2705,7 @@ function go(kind, name, page) {
   if (id === 'users') loadUsers();
   if (id === 'app-tx') { fillServices(); lastSearch = []; $('txCount').textContent = ''; runSearch(); }
   if (id === 'app-stats' || id === 'app-err') loadStats();
-  if (id === 'app-map') loadMap();
+  if (id === 'app-map' && window.mapView) window.mapView.load();
   if (id === 'app-dash' && window.appRun) window.appRun.load();
   if (id === 'app-dash') { $('aTop').innerHTML = ''; topAt.key = ''; loadDashTop(); }
   if (cur.kind === 'web' && typeof loadWeb === 'function') loadWeb(true);
@@ -2907,7 +2864,7 @@ setInterval(loadStorage, 10000);
 
 // 지금 보이는 화면의 내용을 다시 그린다 (각 함수가 자기 화면일 때만 동작)
 function renderPage() {
-  renderAppKpis(); renderActive(); renderErrList(); renderTopology();
+  renderAppKpis(); renderActive(); renderErrList(); if (window.mapView) window.mapView.render();
   renderServer(); renderProcs(); renderWatch();
   renderGameKpis(); renderGameLists();
   renderEvents(); if (window.renderAdd) window.renderAdd(); renderHome(); if (window.renderWall) window.renderWall(); renderUrl(); if (window.renderJob) window.renderJob();
@@ -3149,7 +3106,7 @@ function connect() {
   on('tx', (d) => { seen('app', d.agent); bucket('app', d.agent).tx.push(...d.points); if (isCur('app', d.agent)) renderErrList(); });
   on('active', (d) => { seen('app', d.agent); bucket('app', d.agent).active = d; if (isCur('app', d.agent)) { renderActive(); window.activeView.draw(); } });
   on('stat', (d) => { bucket('app', d.agent).stats.push(d); if (isCur('app', d.agent)) renderAppKpis(); });
-  on('topology', (d) => { bucket('app', d.agent).topology = d.edges; if (isCur('app', d.agent)) renderTopology(); });
+  on('topology', (d) => { Object.assign(bucket('app', d.agent), { topology: d.edges, home: d.home }); if (window.mapView) window.mapView.soon(); });
   on('game', (d) => {
     seen('game', d.agent);
     const gm = bucket('game', d.agent);

@@ -63,7 +63,27 @@ async function toCollector(path, opt) {
 const KEY = process.env.WATCHING_KEY || conf.key || '';
 const SLOW_MS = Math.max(100, Number(process.env.WATCHING_DB_SLOW_MS || conf.dbSlowMs || 1000));
 const CONTROL = process.env.WATCHING_DB_CONTROL !== '0';
-const hostOf = (u) => { try { return new URL(u).hostname.slice(0, 120); } catch { return ''; } }; // 접속한 주소. 계정 · 비밀번호는 보내지 않는다
+const EVERY = 5; // 전체를 모아 보내는 간격(초)
+// 화면의 "설정" 탭: 어디에 어떤 계정으로 붙었나. 비밀번호는 넣지 않고(있다는 것만), 접속 옵션은 아래에 적힌 것만 보낸다.
+// 주소의 경로나 ? 뒤에 @ 나 :// 가 있으면 비밀번호 속의 / ? # 를 그대로 적어 주소가 엉뚱하게 나뉜 것일 수 있다. 그때는 아무것도 보내지 않는다.
+const LINK_OPTS = ['ssl', 'sslmode', 'encrypt', 'trustServerCertificate', 'instanceName', 'sid'], PORTS = { postgres: 5432, postgresql: 5432, mysql: 3306, mariadb: 3306, oracle: 1521, mssql: 1433, sqlserver: 1433 };
+function parted(u) { const x = new URL(u), rest = x.pathname + x.search + x.hash; let un = rest; try { un = decodeURIComponent(rest); } catch { /* 그대로 본다 */ } return !x.hostname || /@|:\/\//.test(rest + un) ? null : x; }
+const hostOf = (u) => { try { const x = parted(u); return x ? x.hostname.slice(0, 120) : ''; } catch { return ''; } }; // 접속한 주소. 계정 · 비밀번호는 보내지 않는다
+function linkOf(u) {
+  try {
+    const x = parted(u), q = x && x.searchParams;
+    if (!x) return null;
+    const opts = [];
+    for (const k of LINK_OPTS) {
+      let v = q.get(k);
+      if (!v) continue;
+      if (v.trim()[0] === '{') { try { const o = JSON.parse(v); v = typeof o.rejectUnauthorized === 'boolean' ? `rejectUnauthorized=${o.rejectUnauthorized}` : 'true'; } catch { continue; } } // 인증서 · 키가 들어 있을 수 있어 검사 여부만 보낸다
+      if (/^[\w .$=-]{1,60}$/.test(v)) opts.push([k, v]);
+    }
+    const un = (v) => { try { return decodeURIComponent(v); } catch { return ''; } };
+    return { port: q.get('instanceName') ? 0 : Number(x.port) || PORTS[x.protocol.slice(0, -1).toLowerCase()] || 0, user: un(x.username).slice(0, 80), db: un(x.pathname.slice(1)).slice(0, 80), pw: !!(x.password || q.get('password')), opts };
+  } catch { return null; }
+}
 const LIST = (process.env.WATCHING_DBS ? process.env.WATCHING_DBS.split(/,(?=[^,=:/@]+=\s*\w+:\/\/)/) : Array.isArray(conf.dbs) ? conf.dbs : [])
   .map((s) => String(s).trim()).filter(Boolean)
   .map((s) => { const i = s.indexOf('='); return i > 0 ? { name: s.slice(0, i).trim(), url: s.slice(i + 1).trim() } : null; })
@@ -1121,7 +1141,7 @@ for (const db of LIST) {
     if (busy) return;
     busy = true;
     // 1초마다 세션만 가볍게 살피고, 5초마다 전체를 모아 보낸다. (횟수가 아니라 시간으로 센다: DB 가 응답이 없어 한 번이 오래 걸려도 보고가 밀리지 않게)
-    const light = Date.now() - heavyAt < 4500;
+    const light = Date.now() - heavyAt < EVERY * 1000 - 500;
     if (!light) heavyAt = Date.now();
     try { await step(light); } finally { busy = false; }
   };
@@ -1159,7 +1179,7 @@ for (const db of LIST) {
         statsAt = Date.now();
         try { stats = await driver.stats(); } catch (e) { if (e && e.lost) throw e; stats = { error: cut(e.message || String(e), 200) }; }
       }
-      body = { type: 'db', agent: db.name, agentV: AGENT_V, host: require('node:os').hostname(), node: process.version, engine: driver.engine, dbhost: hostOf(db.url), control: CONTROL, slowMs: SLOW_MS, ...d, stats, slow: slow.splice(0, 50), waits: { ticks: waitTicks, list: [...waitAgg].sort((a, b) => b[1] - a[1]).slice(0, 30) } };
+      body = { type: 'db', agent: db.name, agentV: AGENT_V, host: require('node:os').hostname(), node: process.version, engine: driver.engine, dbhost: hostOf(db.url), link: linkOf(db.url), every: EVERY, control: CONTROL, slowMs: SLOW_MS, ...d, stats, slow: slow.splice(0, 50), waits: { ticks: waitTicks, list: [...waitAgg].sort((a, b) => b[1] - a[1]).slice(0, 30) } };
       waitAgg = new Map();
       waitTicks = 0;
     } catch (e) {
@@ -1185,7 +1205,7 @@ for (const db of LIST) {
       const msg = why ? `${why} — ${raw}` : raw;
       if (failed !== msg) { console.error(`[watching] ${db.name}: DB 에 접속하지 못했습니다 — ${msg}`); failed = msg; }
       heavyAt = Date.now(); // 가볍게 살피다 실패했어도 바로 알린다 (다음 5초 차례까지 기다리지 않는다)
-      body = { type: 'db', agent: db.name, engine: driver.engine, down: msg.slice(0, 300) };
+      body = { type: 'db', agent: db.name, agentV: AGENT_V, host: require('node:os').hostname(), node: process.version, engine: driver.engine, dbhost: hostOf(db.url), link: linkOf(db.url), every: EVERY, control: CONTROL, slowMs: SLOW_MS, down: msg.slice(0, 300) };
       // 비밀번호가 틀린 채 자꾸 두드리면 DB 가 계정을 잠근다 (Oracle 은 기본 10번). 세 번 뒤에는 한 시간에 한 번만 해 본다
       const login = /password authentication failed|Access denied for user|ER_ACCESS_DENIED|ORA-01017|ORA-28000|ORA-28001|ELOGIN/i.test(`${e.code} ${raw}`), times = login ? ((resting && resting.times) || 0) + 1 : 0;
       resting = { until: Date.now() + (login ? (times > 3 ? 3600000 : 60000) : 4000), body, times };

@@ -23,7 +23,7 @@ module.exports = function createReadRoutes(S) {
     const out = { now, full: cut.all, open: open || '', mute: S.muteState(), meta: S.meta.view(me), targets: [...targets.values()], events, servers: {}, apps: {}, games: {}, urls: {}, webs: rum.snapshot(), dbs: dbmon.snapshot(), nets: netmon.snapshot(), mws: S.mwmon.snapshot(), jobs: S.jobmon.snapshot() };
     for (const u of S.urls) out.urls[u.name] = { url: u.url, interval: u.interval, slowMs: u.slow || 0, expect: u.expect || '', off: !!u.off, checks: urlChecks.get(u.name) || [] };
     for (const [n, s] of servers) if (can(me, 'server', n)) out.servers[n] = { ...s, samples: cut.samplesOf(n, s) };
-    for (const [n, a] of apps) if (can(me, 'app', n)) out.apps[n] = { tx: cut.txOf(n, a).map(txPoint), stats: a.stats, active: a.active, topology: S.seeEdges(me, topology(n, a)) };
+    for (const [n, a] of apps) if (can(me, 'app', n)) out.apps[n] = { tx: cut.txOf(n, a).map(txPoint), stats: a.stats, active: a.active, topology: S.seeEdges(me, topology(n, a)), home: S.homeOf(n) };
     for (const [n, g] of games) out.games[n] = { series: g.series, frames: g.frames, spikes: g.spikes, logs: g.logs, spans: g.spans, notes: g.notes };
     if (scoped(me)) {
       out.targets = out.targets.filter((t) => can(me, t.kind, t.name));
@@ -83,6 +83,14 @@ module.exports = function createReadRoutes(S) {
     }
     const stq = req.method === 'GET' && /^\/api\/db\/([^/]+)\/stmt$/.exec(url.pathname);
     if (stq) { const to = Number(url.searchParams.get('to')) || Date.now(); return sendJson(res, 200, dbmon.stmtTrend(dec(stq[1]), String(url.searchParams.get('k') || '').slice(0, 20), Number(url.searchParams.get('from')) || to - 3600000, to)); }
+    // "설정" 탭: 저장돼 있는 값 (읽기만 한다). 볼 수 있는 대상인지는 http-access 의 gate 가 먼저 본다
+    const cfg = req.method === 'GET' && /^\/api\/(app|db)\/([^/]+)\/conf$/.exec(url.pathname);
+    if (cfg) {
+      const kind = cfg[1], name = dec(cfg[2]), t = targets.get(`${kind}:${name}`);
+      if (!t) return sendJson(res, 404, { error: '없는 대상입니다' });
+      return sendJson(res, 200, { ...S.keepconf.view(kind, name), first: t.first || 0, base: S.baseRulesOf(kind, name), rules: S.customRulesOf(kind, name), metrics: require('../alert/custom-metrics')[kind],
+        ...(kind === 'app' ? { logs: S.logs.rulesOf(kind, name), control: S.control.saved(name), rel: S.releases.current(name), skew: t.os === 'otel' ? 0 : S.SKEW_SEC } : { limits: S.dbmon.limits }) });
+    }
     if (url.pathname.startsWith('/api/db/') && req.method === 'GET') {
       const to = Number(url.searchParams.get('to')) || Date.now();
       return sendJson(res, 200, dbmon.view(dec(url.pathname.slice(8)), Number(url.searchParams.get('from')) || to - 600000, to));
@@ -328,7 +336,7 @@ module.exports = function createReadRoutes(S) {
         return t ? sendJson(res, 200, t) : sendJson(res, 400, { error: '모르는 통계 종류입니다' });
       }
       if (m[2] === 'users') return sendJson(res, 200, S.stats.users(name, q.get('dim') || '', q.get('k') || '', from, to));
-      if (m[2] === 'map') return sendJson(res, 200, { edges: S.seeEdges(me, S.stats.pastMap(name, from, to)) });
+      if (m[2] === 'map') return sendJson(res, 200, { home: S.homeOf(name), edges: S.seeEdges(me, S.stats.pastMap(name, from, to)) });
       if (m[2] === 'insts') return sendJson(res, 200, storage.insts(name, from, to));
       if (m[2] === 'services') return sendJson(res, 200, storage.services(name, from, to));
       if (m[2] === 'range') return sendJson(res, 200, storage.appRange(name, from, to, Math.max(50, Math.min(60000, Number(q.get('apdex')) || 500))));

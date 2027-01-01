@@ -384,6 +384,13 @@
   .dbBars i b { display: block; }
   .dbBars .dbAt { position: absolute; top: -4px; bottom: 0; width: 2px; margin-left: -1px; background: var(--ink); }
   .dbSlide { width: 100%; margin: 4px 0 0; accent-color: var(--blue); }
+  /* 대상의 "설정" 탭 */
+  .cf2 { columns: 2 420px; column-gap: 12px; padding-top: 10px; }
+  .cfP { margin-bottom: 10px; overflow-x: auto; } .cf2 .cfP { break-inside: avoid; }
+  .page table.cfT { table-layout: fixed; width: 100%; min-width: 0; }
+  .page .cfT td, .page .cfT th { white-space: normal; overflow-wrap: anywhere; vertical-align: top; } .cfT td:first-child { width: 36%; }
+  .cfA th:first-child { width: 46%; }
+  .cfH { font-size: 15px; margin: 18px 0 8px; }
   .stbar { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
   #statsBox td.r, #statsBox th.r { text-align: right; }
   .facts { display: grid; grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); gap: 8px; }
@@ -677,7 +684,7 @@
   .meter .fill { height: 100%; background: var(--blue); border-radius: 0 4px 4px 0; }
   .meter .t { color: var(--ink-2); font-variant-numeric: tabular-nums; }
 
-  .topow { overflow-x: auto; } /* 휴대폰에서는 글자를 줄이지 않고 옆으로 민다 */
+  .topow { overflow: auto; max-height: max(460px, 78vh); } /* 좁은 화면이나 큰 그림에서는 글자를 줄이지 않고 그림 안에서 민다 */
   #topo { width: 100%; min-width: 660px; height: 320px; display: block; }
   #topo .jump { cursor: pointer; } #topo .jump:hover rect, #topo .jump:focus-visible rect { stroke: var(--blue); }
   #topo text { fill: var(--ink); font-size: 12px; }
@@ -1322,6 +1329,7 @@
     <section class="page" data-page="app-logs"><div class="logsBox"></div></section>
     <section class="page" data-page="server-logs"><div class="logsBox"></div></section>
     <section class="page" data-page="mw-logs"><div class="logsBox"></div></section>
+    <section class="page" data-page="app-conf"><div id="appConfBox"></div></section>
     <section class="page" data-page="app-rel"><div id="appRelBox"></div></section>
     <section class="page" data-page="app-prof"><div id="profBox"></div></section>
     <section class="page" data-page="app-runtime">
@@ -1352,7 +1360,7 @@
     </section>
     <section class="page" data-page="app-map">
       <div class="panel">
-        <h2 data-help="이 애플리케이션이 누구에게서 요청을 받고, 어느 DB와 외부 서비스를 호출하는지 그린 그림입니다. 상자 안의 숫자는 호출 수와 평균 시간이며, 열에 하나 넘게 실패한 곳은 빨갛게 표시됩니다. 에이전트가 붙은 애플리케이션은 누르면 그쪽 관계도로 넘어갑니다.">호출 관계도 <span class="note" id="topoN">서버맵</span></h2>
+        <h2 data-help="이 애플리케이션이 누구에게서 요청을 받고, 어느 DB와 외부 서비스를 호출하는지 그린 그림입니다. 부른 상대도 에이전트가 붙은 애플리케이션이면 그쪽이 부른 곳까지 이어서 그립니다. 여러 애플리케이션이 같은 DB를 부르면 상자는 하나이고, 부른 쪽마다 숫자를 따로 적습니다. 상자 안의 숫자는 호출 수와 평균 시간이며, 열에 하나 넘게 실패한 곳은 빨갛게 표시됩니다. 에이전트가 붙은 애플리케이션은 누르면 그쪽 관계도로 넘어갑니다.">호출 관계도 <span class="note" id="topoN">서버맵</span></h2>
         <div class="topow"><svg id="topo" viewBox="0 0 760 250" preserveAspectRatio="xMidYMid meet"></svg></div>
         <div class="note" id="topoMore"></div>
       </div>
@@ -1845,6 +1853,7 @@
 <script src="views/app/request-view.js"></script>
 <script src="views/app/tx-view.js"></script>
 <script src="views/app/active-view.js"></script>
+<script src="views/app/map-view.js"></script>
 <script src="views/app/stats-view.js"></script>
 <script src="views/app/control-view.js"></script>
 <script src="views/admin/add-guide.js"></script>
@@ -1859,6 +1868,7 @@
 <script src="views/app/runtime-view.js"></script>
 <script src="views/app/app-more.js"></script>
 <script src="views/app/release-view.js"></script>
+<script src="views/app/conf-view.js"></script>
 <script src="views/app/otel-view.js"></script>
 <script src="views/app/logs-view.js"></script>
 <script src="views/db/db-engines.js"></script>
