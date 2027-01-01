@@ -1,4 +1,5 @@
 // 운영 기록: 감사 기록(누가 언제 무엇을 바꿨는지)과 사용량(대상별로 얼마나 받았는지, 예상 요금).
+const { hide } = require('../core/secrets');
 const KEEP_MS = 180 * 24 * 3600 * 1000; // 감사 기록은 6개월 보관
 
 const dec = (s) => { try { return decodeURIComponent(s); } catch { return ''; } }; // 잘못된 % 표기가 와도 예외를 내지 않는다
@@ -54,7 +55,7 @@ module.exports = function createOps({ storage }) {
     '/api/custom-rules': (b) => b.add ? ['직접 만든 알림 조건 추가', `${(b.add && b.add.name) || ''} ${(b.add && b.add.target) || '모든 대상'}`] : b.del ? ['직접 만든 알림 조건 삭제', String(b.name || b.del)] : ['직접 만든 알림 조건 변경', `${(b.rules || []).length}개: ${names(b.rules, (r) => r && r.name)}`],
     '/api/log-rules': (b) => ['로그 패턴 알림 변경', `${(b.rules || []).length}개: ${names(b.rules, (r) => r && r.pattern)}`],
     '/api/diag': (b) => ['원격 진단 실행', `${b.app} · ${b.kind}`],
-    '/api/db-cmd': (b) => [b.kind === 'explain' ? 'DB 실행 계획 조회' : b.kind === 'terminate' ? 'DB 세션 끊기' : 'DB 쿼리 취소', `${b.name}${b.pid ? ' · 세션 ' + b.pid : ''}${b.sql ? ' · ' + clean(b.sql, 120) : ''}`],
+    '/api/db-cmd': (b) => [b.kind === 'explain' ? 'DB 실행 계획 조회' : b.kind === 'terminate' ? 'DB 세션 끊기' : 'DB 쿼리 취소', `${b.name}${b.pid ? ' · 세션 ' + b.pid : ''}${b.sql ? ' · ' + clean(hide(b.sql), 120) : ''}`],
     '/api/rum-error': (b) => ['화면 에러 표시', `${clean(b.app, 60)} · ${clean(b.name, 100)} · ${{ done: '해결함', hide: '무시' }[b.state] || '표시 풀기'}`],
     '/api/keep': (b) => ['보관 기간 변경', clean(JSON.stringify(b), 120)],
     '/api/mail-test': () => ['시험 메일 보내기', ''],

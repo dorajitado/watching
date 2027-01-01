@@ -104,6 +104,8 @@ location / {
 | `WATCHING_HTTP_BODY=1` | 보낸 본문(폼 · JSON)의 값도 가려서 남깁니다. 개인정보가 들어 있기 쉬워 기본은 끔입니다. Java 는 폼으로 보낸 값만 남깁니다 |
 | `WATCHING_HTTP_MASK=nickname,memo` | 더 가릴 값의 이름 |
 
+로그의 줄 · 에러 문구 · 실행 명령 · SQL · 정기 작업의 출력에 적힌 비밀번호와 토큰은 수집 서버가 **저장하기 전에** 가립니다. `password=…`, `--password …`, `mysql -p…`, `curl -u 계정:…`, `IDENTIFIED BY '…'` 처럼 이름이나 명령으로 비밀임을 알 수 있는 값입니다. 가린 원문은 남지 않습니다. 이름 없이 값만 적힌 것은 비밀인지 알 수 없어 가리지 못하니, 애플리케이션이 로그에 찍지 않게 하는 것이 가장 안전합니다.
+
 ### 요청 하나를 보는 화면
 
 요청 목록에서 줄을 누르면 열립니다. 분포도에서 여러 건을 고르면 위에 목록, 아래에 상세가 나오고, 그 사이 경계선을 위아래로 끌어 크기를 나눕니다 (두 번 누르면 처음 크기). 여러 서비스를 거친 요청만 보려면 **요청 찾기**에서 **⇄ 멀티 트랜잭션**을 누릅니다. 상세는 탭으로 나눠 봅니다.
@@ -235,7 +237,7 @@ node collector/reset-password.js <이름>   # 임시 비밀번호 만들기
 | `join.js`, `restore.js`, `reset-password.js`, `make-cert.js` | 명령: 예비 서버로 연결 / 백업으로 되살리기 / 잊은 비밀번호 재설정 / HTTPS 인증서 만들기 |
 | `templates/*.json` | 미들웨어 제품별 템플릿. 제품마다 파일 하나. 직접 만든 것은 `collector/data/templates/` 에 넣는다 |
 | `project.json`, `data/` | 프로젝트 키와 수집 데이터 (처음 실행할 때 생기고 저장소에 올리지 않음) |
-| `core/` | 바탕: 시작 설정(`config`), 폴더와 설치 파일의 위치(`paths`), 대상 목록 · 권한 · 실시간 연결(`core`), 밖에서 온 값 다듬기(`clean`), 최근 기록 줄이기(`live`), 별칭 · 묶음 · 메모(`meta`), 에이전트 버전(`agents`) |
+| `core/` | 바탕: 시작 설정(`config`), 폴더와 설치 파일의 위치(`paths`), 대상 목록 · 권한 · 실시간 연결(`core`), 밖에서 온 값 다듬기(`clean`), 글 속의 비밀번호 · 토큰 · 키 가리기(`secrets`), 최근 기록 줄이기(`live`), 별칭 · 묶음 · 메모(`meta`), 에이전트 버전(`agents`) |
 | `http/` | 주소별 처리: 로그인(`auth`)과 권한 검사(`http-access`, 한 곳에서만 한다), 에이전트용(`http-agent`), 조회(`http-read`), 설정 변경(`http-admin`), 압축해 보내기(`send`) |
 | `store/` | 저장 파일(`storage`), 알림을 "언제 나서 언제 풀렸나"로 묶기(`incidents`) |
 | `ingest/` | 받기: 에이전트 데이터(`ingest`), OpenTelemetry(`otel`, `otel-more`, `otlp-proto`), 로그(`logs`, `logfields`) |

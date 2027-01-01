@@ -1,6 +1,7 @@
 // 서버의 프로세스 하나하나: 지금의 목록과, 1분마다 남기는 지난 기록 ("그때 CPU 를 쓴 게 무엇이었나").
 //  - 에이전트는 바뀌지 않는 것(이름 · 명령 · 사용자 …)을 새로 뜬 것만 보내고, 바뀌는 것(CPU · 메모리 …)은 10초마다 보낸다. 여기서 합친다.
 //  - 지난 기록은 1분에 한 번, CPU · 메모리를 많이 쓴 것만 그 1분의 평균으로 남긴다.
+const { hideSame } = require('../core/secrets');
 const MAX = 600, TOP_CPU = 20, TOP_MEM = 12, MINUTE = 60000;
 
 module.exports = function createProcs({ storage }) {
@@ -17,12 +18,13 @@ module.exports = function createProcs({ storage }) {
   const str = (v, max) => (typeof v === 'string' && v ? v.replace(/[\u0000-\u001f]/g, ' ').slice(0, max) : undefined);
   const pid = (v) => { const n = Math.round(Number(v)); return n > 0 && n < 4294967296 ? n : 0; };
 
+  const safe = (d) => (d.cmd ? { ...d, cmd: hideSame(d.cmd) } : d); // 예전에 적어 둔 명령
   function cleanDef(d) {
     if (!d || typeof d !== 'object' || Array.isArray(d)) return null;
     const id = pid(d.pid);
     if (!id) return null;
     return {
-      pid: id, start: Math.round(num(d.start, 1e14)), ppid: pid(d.ppid), name: str(d.name, 200) || '?', user: typeof d.user === 'string' ? d.user.slice(0, 120) : undefined, cmd: str(d.cmd, 2000), exe: str(d.exe, 300), cwd: str(d.cwd, 300),
+      pid: id, start: Math.round(num(d.start, 1e14)), ppid: pid(d.ppid), name: str(d.name, 200) || '?', user: typeof d.user === 'string' ? d.user.slice(0, 120) : undefined, cmd: hideSame(str(d.cmd, 2000)) || undefined, exe: str(d.exe, 300), cwd: str(d.cwd, 300),
       svc: str(d.svc, 300), ctr: str(d.ctr, 64), ports: Array.isArray(d.ports) ? d.ports.map((p) => Math.round(num(p, 65535))).filter(Boolean).slice(0, 20) : undefined,
     };
   }
@@ -75,7 +77,7 @@ module.exports = function createProcs({ storage }) {
     const s = now.get(name), d = s && s.defs.get(p);
     if (d && d.start <= t + 5000) return d;
     const r = oldDef.get(name, p, t + 5000, t - 5 * MINUTE);
-    return r ? JSON.parse(r.json) : null;
+    return r ? safe(JSON.parse(r.json)) : null;
   }
   // 고른 시각에 가장 가까운 기록 (앞뒤 5분 안). 없으면 그 앞 · 뒤의 기록이 언제인지 알려 준다
   function at(name, t) {
@@ -84,7 +86,7 @@ module.exports = function createProcs({ storage }) {
     const first = db.prepare('SELECT min(t) AS t FROM proc_hist WHERE name = ?').get(name).t;
     if (!near || Math.abs(near.t - t) > 5 * MINUTE) return { t: 0, rows: [], first, prev: a ? a.t : 0, next: b ? b.t : 0 };
     const def = db.prepare('SELECT json FROM proc_defs WHERE name = ? AND pid = ? AND start = ?');
-    const rows = JSON.parse(near.json).map(([p, start, cpu, mem, io]) => { const d = def.get(name, p, start); return { pid: p, start, name: '?', ...(d ? JSON.parse(d.json) : {}), cpu, mem: mem * 1024, io }; });
+    const rows = JSON.parse(near.json).map(([p, start, cpu, mem, io]) => { const d = def.get(name, p, start); return { pid: p, start, name: '?', ...(d ? safe(JSON.parse(d.json)) : {}), cpu, mem: mem * 1024, io }; });
     return { t: near.t, n: near.n, rows, first, prev: (db.prepare('SELECT max(t) AS t FROM proc_hist WHERE name = ? AND t < ?').get(name, near.t) || {}).t || 0, next: (db.prepare('SELECT min(t) AS t FROM proc_hist WHERE name = ? AND t > ?').get(name, near.t) || {}).t || 0 };
   }
   // 프로세스 하나의 흐름: 많이 쓴 1분만 남아 있으므로 빈 곳은 "적게 썼다"는 뜻이다

@@ -9,7 +9,9 @@ module.exports = function createOtelMore({ storage, logs, touch, skip = null, tx
   // inst: 같은 이름으로 도는 여러 대를 구분하는 값,  agg: 여러 대의 값을 합치는 방법 (sum 더하기 · avg 평균)
   for (const c of ['inst', 'agg']) { try { db.exec(`ALTER TABLE otel_metric ADD COLUMN ${c} TEXT`); } catch { /* 이미 있다 */ } }
   const ins = db.prepare('INSERT INTO otel_metric (name, metric, t, v, unit, inst, agg) VALUES (?, ?, ?, ?, ?, ?, ?)');
-  const val = (v) => (v == null ? undefined : v.stringValue ?? v.intValue ?? v.doubleValue ?? v.boolValue ?? (v.arrayValue || v.kvlistValue ? JSON.stringify(v.arrayValue || v.kvlistValue) : undefined));
+  // 묶음 값은 { 이름: 값 } 으로 편다: 이름과 값이 붙어 있어야 읽기 쉽고, 비밀번호 같은 이름의 값을 가릴 수 있다
+  const open = (v, d = 0) => (v == null || d > 8 ? undefined : v.stringValue ?? v.intValue ?? v.doubleValue ?? v.boolValue ?? (v.arrayValue ? arr(v.arrayValue.values).map((x) => open(x, d + 1)) : v.kvlistValue ? Object.fromEntries(arr(v.kvlistValue.values).filter((x) => x && x.key != null).map((x) => [String(x.key), open(x.value, d + 1)])) : undefined));
+  const val = (v) => { const x = open(v); return x && typeof x === 'object' ? JSON.stringify(x) : x; };
   const attrs = (list) => { const o = {}; for (const a of Array.isArray(list) ? list : []) if (a && a.key != null) o[a.key] = val(a.value); return o; };
   const ms = (v) => { try { return Number(BigInt(String(v || 0)) / 1000000n); } catch { return 0; } };
   const hex = (id) => { const s = String(id || ''); return /^[0-9a-f]+$/i.test(s) ? s.toLowerCase() : Buffer.from(s, 'base64').toString('hex'); };

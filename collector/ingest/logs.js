@@ -7,6 +7,7 @@ const crypto = require('node:crypto');
 
 const F = require('./logfields');
 const W = require('./access');
+const { hide, hideDeep } = require('../core/secrets');
 const MAX_ROWS = 1000000;
 const MAX_LINE = 8000; // 여러 줄로 묶인 예외 스택까지 담는다
 const LEVELS = ['error', 'warn', 'info', 'debug'];
@@ -180,7 +181,7 @@ module.exports = function createLogs({ storage, setAlert, txFind }) {
           src: String(l.src || '').slice(0, 200),
           lv: LEVELS.includes(l.lv) ? l.lv : 'info',
           tx: typeof l.tx === 'string' && /^[a-f0-9]{6,32}$/.test(l.tx) ? l.tx : findTx(l.msg),
-          msg: l.msg.replace(/\u0000/g, '').slice(0, MAX_LINE),
+          msg: hide(l.msg.replace(/\u0000/g, '').slice(0, MAX_LINE)).slice(0, MAX_LINE), // 저장하기 전에 가린다: 화면 · 알림 · AI 가 모두 이 글을 본다
         };
         const plan = planOf(kind, name, line.src), web = webOf(line.msg, plan.how);
         line.lv = lvOf(kind, web, line.lv);
@@ -241,14 +242,14 @@ module.exports = function createLogs({ storage, setAlert, txFind }) {
     const before = Math.max(0, Math.round(Number(p.before)) || 0);
     const rows = db.prepare(`SELECT id, t, src, lv, tx, msg, kind, name FROM logs WHERE ${Q}${before ? ' AND id < ?' : ''} ORDER BY id DESC LIMIT ?`).all(...args, ...(before ? [before] : []), limit);
     if (p.tx) return { rows: rows.reverse(), total: rows.length };
-    for (const r of rows) { const { f, a } = W.read(r.msg, planOf(r.kind, r.name, r.src).how); if (a && a.route === a.path) delete f.route; if (Object.keys(f).length) r.f = f; if (a) r.web = 1; }
+    for (const r of rows) { r.msg = hide(r.msg); const { f, a } = W.read(r.msg, planOf(r.kind, r.name, r.src).how); if (a && a.route === a.path) delete f.route; if (Object.keys(f).length) r.f = f; if (a) r.web = 1; }
     const [from, to] = range;
     // by: 이 항목의 값이 무엇이 많은지 (조건에 맞는 최근 2만 줄에서)
     if (p.by) {
       const by = new Map(); let n = 0, num = 0, sum = 0, max = -Infinity;
       for (const r of db.prepare(`SELECT kind, name, src, msg FROM logs WHERE ${Q} ORDER BY id DESC LIMIT 20000`).iterate(...args)) {
         n++;
-        const v = F.pick(W.read(r.msg, planOf(r.kind, r.name, r.src).how).f, String(p.by)); if (v == null) continue;
+        const v = F.pick(W.read(hide(r.msg), planOf(r.kind, r.name, r.src).how).f, String(p.by)); if (v == null) continue;
         by.set(v, (by.get(v) || 0) + 1);
         if (typeof v === 'number') { num++; sum += v; if (v > max) max = v; }
       }
@@ -325,10 +326,12 @@ module.exports = function createLogs({ storage, setAlert, txFind }) {
     ingest,
     setLinks: (list) => reread(setLinks(list)),
     startLinks: setLinks, // 켤 때: 이미 읽어 둔 것이므로 다시 읽지 않는다
-    sources, web, webRate, tryFormat, cleanLink, one,
+    // 가리기 전에 저장한 줄이 있을 수 있어 읽을 때 한 번 더 가린다
+    web: (...a) => hideDeep(web(...a), false), tryFormat: (...a) => hideDeep(tryFormat(...a), false), one: (id) => hideDeep(one(id), false),
+    sources, webRate, cleanLink,
     forget: () => { seen = null; },
-    around,
-    search,
+    around: (...a) => hideDeep(around(...a), false),
+    search: (p) => hideDeep(search(p), false),
     rulesOf: (kind, name) => rules.filter((r) => fits(r, kind, name)).map((r) => ({ name: r.name, pattern: r.pattern, regex: r.regex, level: r.level, on: r.on, own: !!r.target })),
     rules: () => rules.map((r) => ({ ...r, firing: [...hits.entries()].filter(([k]) => k.startsWith(`log:${r.id}:`)).map(([, h]) => ({ kind: h.kind, name: h.name, n: h.n, sample: h.sample })) })),
     setRules(list) {

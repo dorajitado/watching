@@ -4,6 +4,7 @@ const crypto = require('node:crypto');
 const path = require('node:path');
 const { READ, CMP, compute, wanted, discover, unitOf, rowFits } = require('./prom');
 const { badName, oneLine } = require('../core/clean');
+const { hide } = require('../core/secrets');
 
 const TIMEOUT = 5000, MAX_BYTES = 20e6, MAX_ROWS = 100;
 const LEVELS = ['warning', 'serious', 'critical'];
@@ -84,7 +85,7 @@ module.exports = function createMwmon(S) {
       return { text: Buffer.concat(parts).toString('utf8'), bytes };
     } catch (e) {
       const code = (e.cause && (e.cause.code || (e.cause.errors && e.cause.errors[0] && e.cause.errors[0].code))) || e.code;
-      return { slow: e.name === 'TimeoutError', error: e.name === 'TimeoutError' ? `${TIMEOUT / 1000}초 안에 답하지 않았습니다 (방화벽이나 주소를 확인하세요)` : WHY[code] || String(code || e.message).slice(0, 120) };
+      return { slow: e.name === 'TimeoutError', error: e.name === 'TimeoutError' ? `${TIMEOUT / 1000}초 안에 답하지 않았습니다 (방화벽이나 주소를 확인하세요)` : WHY[code] || hide(String(code || e.message)).slice(0, 120) };
     }
   }
   // 상태 페이지를 읽어 지표로 바꾼다 → { data, bytes, partial } 또는 { error }

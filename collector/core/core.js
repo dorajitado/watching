@@ -1,6 +1,7 @@
 // 함께 쓰는 상태: 대상 목록과 대상별 최근 데이터(메모리), 프로젝트, 계정별 권한, 화면으로 보내는 실시간 연결.
 const crypto = require('node:crypto');
 const { badName, slimSample } = require('./clean');
+const { hide } = require('./secrets');
 
 module.exports = function createCore(S) {
   const { project, RETENTION_MS, storage } = S;
@@ -135,6 +136,8 @@ module.exports = function createCore(S) {
   const seeEdges = (me, edges) => (!scoped(me) ? edges : edges.map((e) => (e.kind !== 'app' || (can(me, 'app', e.from) && can(me, 'app', e.to)) ? e : { ...e, kind: 'hidden', [can(me, 'app', e.from) ? 'to' : 'from']: '볼 수 없는 애플리케이션' })));
   function broadcast(event, data) {
     const msg = `event: ${event}\ndata: ${JSON.stringify(data)}\n\n`;
+    // URL 모니터와 미들웨어의 주소에는 비밀번호나 토큰이 들어 있을 수 있다. 그대로 보는 것은 고칠 수 있는 관리자만이다
+    const shut = /^(?:url|url-conf|mw-conf)$/.test(event) && data.url ? hide(data.url) : '', covered = shut && shut !== data.url ? `event: ${event}\ndata: ${JSON.stringify({ ...data, url: shut })}\n\n` : msg;
     for (const res of clients) {
       if (scoped(res.me)) {
         const d = data || {};
@@ -144,7 +147,7 @@ module.exports = function createCore(S) {
       }
       // 받는 쪽이 멈춰 있으면(잠든 노트북 등) 보낼 것이 끝없이 쌓인다. 8MB 를 넘으면 끊는다. 화면은 스스로 다시 연결해 처음부터 받는다
       if (res.backlog() > 8e6) { clients.delete(res); res.destroy(); continue; }
-      res.send(msg);
+      res.send(res.me && res.me.role === 'admin' ? msg : covered);
     }
   }
 

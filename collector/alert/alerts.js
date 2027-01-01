@@ -4,6 +4,7 @@ const { mergeRules } = require('./rules');
 const { sendWebhook, sendMail } = require('./mailer');
 const { mailAddrs } = require('../core/clean');
 const { buildMail } = require('./mail-template');
+const { hide } = require('../core/secrets');
 
 module.exports = function createAlerts(S) {
   const INC = S.storage.incidents;
@@ -213,6 +214,7 @@ module.exports = function createAlerts(S) {
   let eventSeq = Math.max(storage.maxEventId(), INC.maxId());
   // key: 이어지는 문제(setAlert)의 이름표. 없으면 한 번뿐인 일(설정이 바뀜 · 교착 상태 등)로 남긴다
   function pushEvent(level, title, detail, target, key) {
+    title = hide(title); if (detail) detail = hide(detail); // 에러 문구나 로그의 줄이 들어온다
     const ev = { id: ++eventSeq, t: Date.now(), level, title, detail, target };
     if (muted(target)) { ev.muted = true; ev.detail = `${detail || ''}${detail ? ' · ' : ''}점검 중이라 보내지 않음`; } // 점검 중: 기록만 하고 보내지 않는다
     events.push(ev);
@@ -260,6 +262,7 @@ module.exports = function createAlerts(S) {
   }, 600000).unref();
   // calm: 수치로 판단하는 알림. 정상으로 돌아온 것이 이어질 때만 해소한다
   function setAlert(key, on, level, title, detail, target, calm) {
+    if (detail && (on || alertState.get(key))) detail = hide(detail);
     // 앱과 웹사이트는 최근 1분을 모아 판단하므로, 켠 직후의 빈 1분을 보고 "해소"라고 하지 않는다
     if (!on && unchecked.has(key) && target && (target.kind === 'app' || target.kind === 'web') && Date.now() - START_AT < 65000) return;
     if (unchecked.size) unchecked.delete(key);
