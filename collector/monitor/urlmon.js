@@ -49,7 +49,7 @@ module.exports = function createUrlmon(S) {
     if (c.error) c.error = hide(c.error); // 주소에 적힌 비밀번호가 에러 문구에 나올 수 있다
     if (!S.urls.some((x) => x.name === u.name)) return; // 확인하는 사이에 삭제됨
     if (u.off) return; // 확인하는 사이에 멈춤
-    touch('url', u.name, { url: u.url });
+    touch('url', u.name, { url: hide(u.url) });
     getOr(urlChecks, u.name, () => []).push(c);
     storage.urlCheck(u.name, c);
     ops.usage('url', u.name, 0); // URL 은 받은 양이 없으므로 확인 횟수만 센다

@@ -11,7 +11,7 @@ const STRONG = /(?<!com|by|tres|sur)pass$|passphrase|passcode|passwd|passwort|pa
 const JOINED = /password|passwd|passphrase|passcode|apikey|secretkey|accesskey|privatekey/; // passWord · pass_word 처럼 가운데를 나눠 적은 것
 const WEAK = /^(?:set-)?cookies?$|^(?:j?sess(?:ion)?-?(?:id|key)?|phpsessid|asp-net-sessionid|connect-sid)$|^x?-?auth$|^-?auth$|signature$|^sig$|(?:^|-)otp$|^pin$|jwt|csrf|xsrf|authoriz/;
 // 비밀 그 자체가 아니라 비밀에 관한 값: token_count, password_policy, tokenType …
-const ABOUT = /-(?:count|limit|length|len|size|name|type|ttl|expir\w*|exp|age|max|min|at|time|date|days|policy|ur[li]|link|path|file|dir|stdin|prompt|resets?|changed?|valid\w*|required|enabled|disabled|status|state|format|encoding|encryption|method|algo\w*|strength|hint|field|column|label|errors?|failures?|attempts?|retries|index|version|issuer|provider|endpoint|used|usage|left|remaining|total|budget|rate|lock-time)$|^(?:no|max|min|num|total|unexpected|invalid|next|count)-|(?:token|key)-ids?$|-(?:java|kt|scala|groovy|m?js|[jt]sx?|py|go|rb|cs|php|html?|sql|service|provider|encoder|filter|manager|handler|controller|utils?|factory|store|repository|validator|generator|helper|client|exception|parser|resolver|interceptor|cache|request|response|refresher|listener|module|impl|test|spec|table|page|form|screen)$/;
+const ABOUT = /-(?:count|limit|length|len|size|name|type|ttl|expir\w*|exp|age|max|min|at|time|date|days|policy|ur[li]|link|path|file|dir|stdin|prompt|resets?|changed?|valid\w*|required|enabled|disabled|status|state|format|encoding|encryption|method|algo\w*|strength|hint|field|column|label|errors?|failures?|attempts?|retries|index|version|issuer|provider|endpoint|latency|duration|seconds|checks?|requests|calls|hits|misses|loaded|rotat\w*|refreshes|validations?|verifications?|avg|sum|used|usage|left|remaining|total|budget|rate|lock-time)$|^(?:no|max|min|num|total|unexpected|invalid|next|count)-|(?:token|key)-ids?$|-(?:java|kt|scala|groovy|m?js|[jt]sx?|py|go|rb|cs|php|html?|sql|service|provider|encoder|filter|manager|handler|controller|utils?|factory|store|repository|validator|generator|helper|client|exception|parser|resolver|interceptor|cache|request|response|refresher|listener|module|impl|test|spec|table|page|form|screen)$/;
 const memo = new Map();
 function kind(k) {
   let v = memo.get(k);
@@ -57,6 +57,10 @@ function pair(how, k, kq, eq, n, v) {
   if (/^[{[]/.test(v) && !/^\[\\?["']/.test(v) && (/:/.test(eq) || /^[{[]+\s*(?:$|\\?["'])/.test(v))) return null; // 값이 묶음이다: 안에서 다시 찾는다
   const bare = tidy(v), spoken = /:\s/.test(eq) && bare === v;
   if (spoken && /\[\d+\]$/.test(k)) return null; // 프로그램 이름: passwd[22]: …
+  if (/token$/i.test(k) && /^\d{1,3}$/.test(bare)) return null; // 개수
+  if (/^\[/.test(v) && /\s(?:must|required|should|invalid|incorrect|too|cannot|characters?|field)\b/i.test(v)) return null; // 입력 검사의 설명
+  if (eq === ':' && !kq && /^v?\d+(?:\.\d+)+[\w.-]*$/.test(bare)) return null; // 이미지의 버전: auth-token:v1.2.3
+  if (spoken && /^(?:status|code|result|reason|user|error|err|msg)=/.test(bare)) return null;
   if (/^pw$/i.test(k) && /^\d{1,4}(?:px)?$/.test(bare)) return null; // 너비
   if (!bare || EMPTY.test(bare) || (KOREAN.test(bare) && bare === v) || /^[|>][+-]?$/.test(bare)) return null;
   if (how === 'weak') {
@@ -88,6 +92,9 @@ function pairs(s) {
 }
 
 // ---------- 모양만으로 아는 것 ----------
+// 명령과 문장에서 띄어쓰기로 나뉜 한 낱말. JSON 속의 글이면 그 글을 닫는 따옴표에서 멈춘다
+const T = `(?:[^\\s"'\`\\\\]|["'\`](?=\\w)|\\\\(?!["nrt]))+`;
+const word = (head, tail = '', flags = 'g') => new RegExp(head + T + tail, flags);
 const PEM = /-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z ]*PRIVATE KEY-----|$)/g;
 const KEYS = /\b(?:sk|rk|pk)[-_][\w-]{16,}|\bwhsec_\w{16,}|\b(?:AKIA|ASIA)[0-9A-Z]{16}\b|\bgh[pousr]_\w{20,}|\bgithub_pat_\w{20,}|\bglpat-[\w-]{16,}|\bnpm_\w{30,}|\bhf_\w{20,}|\bxox[a-z]-[\w-]{10,}|\bAIza[\w-]{30,}|\bya29\.[\w-]{20,}|\bGOCSPX-[\w-]{16,}|\bSG\.[\w-]{16,}\.[\w-]{16,}|\bw[kp]_[0-9a-f]{20,}|\b\d{8,10}:AA[\w-]{30,}|\beyJ[\w-]{8,}\.[\w-]{8,}(?:\.[\w-]*)?/g;
 const HOOK = /(hooks\.slack\.com\/(?:services|workflows|triggers)\/|discord(?:app)?\.com\/api\/webhooks\/\d+\/)[\w\/-]+/gi;
@@ -110,41 +117,52 @@ const WEB = /(?:^|[^\w.\/-])(?:curl|wget|xh|https?|ab|wrk|hey|https?ie)(?:\.exe)
 const LOGIN = /([\s"'](?:-[a-zA-Z]{0,8}[uUaA]|--(?:proxy-)?user|--auth|--proxy-auth)(?:["'],?)?[\s=]*["']?)([^\s:"'\/]{1,80}):("[^"\n]*"|'[^'\n]*'|[^\s"']+)/g;
 // 한 줄에서, 그 명령이 나온 뒤쪽만 본다 (파이프 뒤는 다른 명령이다)
 const after = (s, cmd, f) => s.split(/(\n|\s\|\s|\s&&\s|;\s)/).map((part) => { const m = cmd.exec(part); if (!m) return part; const i = m.index + m[0].length; return part.slice(0, i) + f(part.slice(i)); }).join('');
+const HTPASSWD = word('(\\bhtpasswd\\s+-\\w*b\\w*\\s+(?:\\S+\\s+){1,2})'), PASSIN = word('(\\s-pass(?:in|out)?\\s+pass:)');
+const ADDUSER = new RegExp(`(\\b(?:add_user|change_password|authenticate_user)\\s+(?:-\\S+\\s+)*[^\\s"']+\\s+)('[^']*'|"[^"]*"|(?!-)${T})`, 'g');
+const NETUSER = word('(\\bnet1?\\s+user\\s+[^\\s\\/"\']+\\s+)(?![*\\/])', '', 'gi'), NETUSE = word('(\\bnet\\s+use\\s+(?:\\S+\\s+)?\\\\\\\\\\S+\\s+)(?![\\/*])', '', 'gi');
+const VAULT = word('(\\bvault\\s+login\\s+(?:-\\S+\\s+)*(?:token=)?)(?![=-]|\\w+=)'), AWSSET = word('(\\baws\\s+configure\\s+set\\s+\\S*(?:secret|token)\\S*\\s+)');
 function commands(s) {
   s = s.replace(FLAG, (all, a, dash, k, gap, v) => {
     const bare = tidy(v);
     return kind(k) === 'strong' && !/^no-/.test(k) && !EMPTY.test(bare) && !PROSE.test(bare) && !/^[가-힣[(]/.test(bare) ? `${a}${dash}${k}${gap}${star(v)}` : all;
   });
-  for (const c of CLI) if (c.cmd.test(s)) s = after(s, c.cmd, (t) => t.replace(c.flag, (all, a, gap, v) => (EMPTY.test(tidy(v)) || PORTS.test(tidy(v)) || (/^-/.test(v) && /\s$/.test(gap)) || PROSE.test(tidy(v)) ? all : `${a}${gap}${star(v)}`)));
+  for (const c of CLI) if (c.cmd.test(s)) s = after(s, c.cmd, (t) => t.replace(c.flag, (all, a, gap, v) => (EMPTY.test(tidy(v)) || PORTS.test(tidy(v)) || (/^-/.test(v) && /\s$/.test(gap)) || (!gap && /^["'](?:[\s,}\]]|$)/.test(v)) || PROSE.test(tidy(v)) ? all : `${a}${gap}${star(v)}`)));
   if (WEB.test(s)) s = after(s, WEB, (t) => t.replace(LOGIN, (all, a, u, v) => (EMPTY.test(tidy(v)) ? all : `${a}${u}:${star(v)}`)));
   return s
-    .replace(/(\b(?:add_user|change_password|authenticate_user)\s+(?:-\S+\s+)*\S+\s+)('[^']*'|"[^"]*"|[^\s-]\S*)/g, (all, a, v) => a + star(v))
-    .replace(/(\bhtpasswd\s+-\w*b\w*\s+(?:\S+\s+){1,2})(\S+)/g, `$1${M}`)
-    .replace(/(\s-pass(?:in|out)?\s+pass:)\S+/g, `$1${M}`)
-    .replace(/(\b(?:net\s+user|net1\s+user)\s+[^\s\/]+\s+)(?!\*)([^\s\/]\S*)/gi, `$1${M}`)
+    .replace(ADDUSER, (all, a, v) => a + star(v))
+    .replace(HTPASSWD, `$1${M}`)
+    .replace(PASSIN, `$1${M}`)
+    .replace(NETUSER, `$1${M}`)
     .replace(/(\b(?:smbclient|rpcclient|smbmap|net)\b[^\n|]*?\s-U\s*["']?[^\s%"']+%)[^\s"']+/g, `$1${M}`)
     .replace(/(\blftp\b[^\n|]*?\s-u\s*["']?[^\s,"']+,)[^\s"']+/g, `$1${M}`)
     .replace(/(\becho\s+(?:-\w\s+)?["']?[\w.-]+:)[^\s"']+(?=["']?\s*\|\s*(?:sudo\s+)?chpasswd)/g, `$1${M}`)
-    .replace(/(\bvault\s+login\s+(?:-\S+\s+)*(?:token=)?)([^\s=-][^\s=]*)(?=\s|$)/g, `$1${M}`)
-    .replace(/(\bsetx\s+(\w+)\s+)("[^"]*"|\S+)/gi, (all, a, k, v) => (kind(k) === 'strong' ? a + star(v) : all))
-    .replace(/(\bnet\s+use\s+(?:\S+\s+)?\\\\\S+\s+)(?![\/*])\S+/gi, `$1${M}`)
+    .replace(VAULT, `$1${M}`)
+    .replace(/(\bsetx\s+(\w+)\s+)("[^"]*"|[^\s"']+)/gi, (all, a, k, v) => (kind(k) === 'strong' ? a + star(v) : all))
+    .replace(NETUSE, `$1${M}`)
     .replace(/(\becho\s+(?:-\w\s+)?["']?)[^\s"'|]+(?=["']?\s*\|\s*(?:sudo\s+-S|[^|\n]*--?(?:password-)?stdin))/g, `$1${M}`)
-    .replace(/(\s\/p:)("[^"]*"|\S+)/g, `$1${M}`)
-    .replace(/(\baws\s+configure\s+set\s+\S*(?:secret|token)\S*\s+)\S+/g, `$1${M}`)
+    .replace(/(\s\/p:)(?![A-Z]\w+=)("[^"]*"|[^\s"']+)/g, `$1${M}`)
+    .replace(AWSSET, `$1${M}`)
     .replace(/(\b(?:sqlplus|expdp|impdp|exp|imp|rman|sqlldr)\s+(?:-\w+\s+|target\s+|userid=)*["']?[\w$#]+\/|\bjdbc:oracle:\w+:[\w$#]+\/)("[^"]*"|[^\s@"']+)/gi, `$1${M}`);
 }
 
 // ---------- 설정 파일 · SQL · 문장 ----------
-const WORD = 'password|passwd|passphrase|passcode|pwd|api[ _-]?key|secret[ _-]?key|access[ _-]?(?:key|token)|token|비밀번호|비번|암호|패스워드|토큰|비밀키';
-const SAID = new RegExp(`((?:^|[^\\w가-힣/.\\-]|[가-힣])(?<!(?:unexpected|unrecognized|illegal|invalid|unknown|next) )(${WORD})(?:입니다|는|은|이|가|를|을)?(?:\\s+(?:(?:(?:was|is|has been)\\s+)?(?:(?:re)?set|changed) to|is|was|to|값은|as)\\s*:?)?\\s+)("[^"\\n]{1,200}"|'[^'\\n]{1,200}'|\`[^\`\\n]{1,200}\`|[!-~]+)`, 'gi');
+const WORD = 'api[ -]?키|password|passwd|passphrase|passcode|pwd|api[ _-]?key|secret[ _-]?key|access[ _-]?(?:key|token)|token|비밀번호|비번|암호|패스워드|토큰|비밀키';
+const SAID = new RegExp(`((?:^|[^\\w가-힣/.\\-]|[가-힣])(?<!(?:unexpected|unrecognized|illegal|invalid|unknown|next) )(${WORD})(?:입니다|는|은|이|가|를|을)?(?:\\s+(?:(?:(?:was|is|has been)\\s+)?(?:(?:re)?set|changed) to|is|was|to|값은|as)\\s*:?)?\\s+)("[^"\\n]{1,200}"|'[^'\\n]{1,200}'|\`[^\`\\n]{1,200}\`|(?:[!#-&(-\\[\\]-_a-~]|["'\`](?=\\w)|\\\\(?!["nrt]))+)`, 'gi');
 const CONF = new RegExp(`((?:^|[\\s"'])(?:requirepass|masterauth|primaryauth|auth[-_]pass(?:\\s+\\S+(?=\\s+\\S))?|authpass)["']?\\s+)(${V})`, 'gi');
 const SQLPW = /(\bIDENTIFIED\s+(?:WITH\s+\S+\s+)?(?:BY|AS)\s+(?:PASSWORD\s+|VALUES\s+)?|\bPASSWORD(?:\s*=\s*|\s*\(\s*|\s+))(N?)('(?:[^'\\]|\\.|'')*(?:'|$)|"(?:[^"\\]|\\.)*(?:"|$))/gi;
 const SQLBARE = /(\bIDENTIFIED\s+(?:WITH\s+\S+\s+)?BY\s+)(?!VALUES\b|PASSWORD\b|RANDOM\b)([^\s"'<*;]+)/gi;
 const INSERT = /(\b(?:INSERT|REPLACE)\s+(?:IGNORE\s+)?INTO\s+[^\s(]{1,200}\s*\()([^()]{1,4000})(\)\s*VALUES\s*)([\s\S]*)/i;
 // 이름과 값을 따로 적은 것: { "name": "DB_PASSWORD", "value": "…" } · YAML 의 name / value · <add key="…" value="…">
 const NAMED = new RegExp(`((?:\\b|\\\\?["'])(?:name|key)(?:\\\\?["'])?\\s*[:=]\\s*(?:\\\\?["'])?)([\\w.\\- ]{2,80}?)((?:\\\\?["'])?\\s*,?\\s*(?:\\\\?["'])?value(?:\\\\?["'])?\\s*[:=]\\s*(?:\\{\\s*\\\\?["']\\w+\\\\?["']\\s*:\\s*)?)(${V})`, 'gi');
+const named = (all, a, k, mid, v) => { const b = tidy(v); return kind(k) === 'strong' && b && !EMPTY.test(b) && !(b === v && (/value\\?["']\s*:/i.test(mid) ? /^-?\d+(?:\.\d+)?(?:e[+-]?\d+)?$/i : /^-?(?:\d{1,3}|\d+\.\d+)$/).test(b)) ? a + k + mid + star(v) : all; }; // 따옴표 없는 숫자는 지표의 값이다
+// 묶음으로 적은 것: { "password": { "old": "…", "new": "…" } }
+const NESTED = /(["']([\w.-]{2,60})["']\s*:\s*\{)([^{}]{1,1000})(?=\})/g;
+const nested = (all, a, k, body) => (kind(k) === 'strong' || /^(?:tokens|passwords|secrets|credentials)$/i.test(k) ? a + body.replace(/(["'](?:old|new|value|current|previous|plain|raw|access|refresh)["']\s*:\s*)("(?:[^"\\]|\\.)*"|'[^']*')/gi, (x, b, v) => (!tidy(v) || EMPTY.test(tidy(v)) ? x : b + star(v))) : all);
 function phrases(s) {
   return s
+    .replace(/(\bdefine\(\s*["'](\w{2,60})["']\s*,\s*)("[^"]*"|'[^']*')/gi, (all, a, k, v) => (kind(k) === 'strong' && !EMPTY.test(tidy(v)) ? a + star(v) : all))
+    .replace(/(\bHASHBYTES\s*\(\s*'[^']*'\s*,\s*N?)('(?:[^']|'')*')/gi, (all, a, v) => a + star(v))
+    .replace(NESTED, nested)
     .replace(CONF, (all, a, v) => (EMPTY.test(tidy(v)) || PROSE.test(tidy(v)) || KOREAN.test(tidy(v)) ? all : a + star(v)))
     .replace(SQLPW, (all, a, n, v) => { const b = tidy(v); return !b || EMPTY.test(b) ? all : a + n + star(v); })
     .replace(SQLBARE, (all, a, v) => (EMPTY.test(v) ? all : a + M))
@@ -160,15 +178,15 @@ function phrases(s) {
       return quoted ? a + v[0] + M + v.at(-1) : a + M + (/[.,:;!?)\]]+$/.exec(v) || [''])[0];
     })
     .replace(/((?:인증\s?번호|인증\s?코드|(?:verification|one[- ]time|login|otp)\s(?:code|password)|\botp)(?:는|은|가|이|\s+is)?\s?[\s:=\[(]{1,3})(\d{4,8})(?!\d)/gi, `$1${M}`)
-    .replace(/(<([\w:.-]{0,40}(?:password|passwd|secret|token|api-?key)[\w.-]{0,20})(?:\s[^<>]{0,200})?>(?:<!\[CDATA\[)?)([^<\s][^<]{0,400})(?=<\/|$)/gi, (all, a, k, v) => (kind(k) && !EMPTY.test(v.trim()) ? a + M : all))
+    .replace(/(<([\w:.-]{0,40}(?:password|passwd|secret|token|api-?key)[\w.-]{0,20})(?:\s[^<>]{0,200})?>(?:<!\[CDATA\[)?)([^<\s"'][^<]{0,400})(?=<\/|$)/gi, (all, a, k, v) => (kind(k) && !EMPTY.test(v.trim()) ? a + M : all))
     .replace(/(<(?:property|entry|param|constructor-arg)\s[^<>]*(?:name|key)\s*=\s*"([^"]{1,80})"[^<>]*>\s*<value>)([^<]{1,400})/gi, (all, a, k, v) => (kind(k) === 'strong' && !EMPTY.test(v.trim()) ? a + M : all))
     .replace(/(^[ \t-]*([\w.-]{2,60}):[ \t]*[|>][+-]?[ \t]*\n[ \t]+)([^\n]+)/gm, (all, a, k, v) => (kind(k) === 'strong' ? a + M : all))
     .replace(/(\bfield '([\w.\[\]]{1,80})': rejected value \[)([^\n]*?)(?=\]; |\]$)/g, (all, a, k, v) => (kind(k) === 'strong' && v && v !== 'null' ? a + M : all)) // Spring 의 입력 검사
-    .replace(NAMED, (all, a, k, mid, v) => { const b = tidy(v); return kind(k) === 'strong' && b && !EMPTY.test(b) ? a + k + mid + star(v) : all; })
+    .replace(NAMED, named)
     .replace(/((?:key|name)\s*=\s*"([^"]{1,80})"\s*>)([^"<]{1,400})/gi, (all, a, k, v) => (kind(k) === 'strong' && !EMPTY.test(v.trim()) ? a + M : all))
     .replace(/(\b(?:with|set)?BasicAuth(?:entication)?\(\s*(?:"[^"]*"|'[^']*'|[\w.]+)\s*,\s*)("[^"]*"|'[^']*')/gi, (all, a, v) => a + star(v))
     .replace(/(^|\s)("auth")((?:\s+"(?:[^"\\]|\\.)*"){1,2})/gi, `$1$2 "${M}"`) // redis MONITOR
-    .replace(/(\bAUTH\s+(?:default\s+)?)([!-~]{6,})/g, (all, a, v) => (random(v) ? a + M : all))
+    .replace(/(\bAUTH\s+(?:default\s+)?)([^\s"'\\]{6,})/g, (all, a, v) => (random(v) ? a + M : all))
     .replace(/((?:\bSETUSER|^\s*user\s+\S+\s+(?:on|off))\s[^\n]*?[\s"]>|^\s*user\s+\S+\s+(?:on|off)\s+>)([^\s"]+)/gi, `$1${M}`)
     .replace(INSERT, (all, a, cols, mid, rest) => (cols.split(',').some((c) => kind(c.replace(/[`"\[\]\s]/g, '')) === 'strong') ? a + cols + mid + rest.replace(/'(?:[^'\\]|\\.|'')*(?:'|$)/g, (v) => (v.length > 2 && v !== "'?'" ? `'${M}'` : v)) : all));
 }
@@ -183,15 +201,13 @@ function links(s) {
 }
 
 // 아래 글자가 하나도 없으면 볼 것이 없다 (대부분의 줄)
-const MAYBE = /pass|pw|secret|token|key|auth|cred|cookie|sess|sig|otp|pin|identified|setuser|basic|bearer|jwt|[cx]srf|비밀|비번|암호|패스|토큰|인증|:\/\/|@(?:tcp|unix)\(|hooks\.|[srp]k[-_]|whsec|AKIA|ASIA|gh[pousr]_|glpat|npm_|hf_|xox|AIza|ya29|GOCSPX|SG\.|w[kp]_|:AA|eyJ|-----BEGIN|jdbc|sqlplus|expdp|impdp|rman|sqlldr|_user|net1?\s+user|smb|rpcclient|lftp|code|BasicAuth|AUTH|키|schtasks|sp_|\/p:|vault\s+login|net\s+use|stdin|sudo\s+-S|(?:on|off)\s.*>|\s["']?--?[a-z]/i;
+const MAYBE = /hashbytes|pass|pw|secret|token|key|auth|cred|cookie|sess|sig|otp|pin|identified|setuser|basic|bearer|jwt|[cx]srf|비밀|비번|암호|패스|토큰|인증|:\/\/|@(?:tcp|unix)\(|hooks\.|[srp]k[-_]|whsec|AKIA|ASIA|gh[pousr]_|glpat|npm_|hf_|xox|AIza|ya29|GOCSPX|SG\.|w[kp]_|:AA|eyJ|-----BEGIN|jdbc|sqlplus|expdp|impdp|rman|sqlldr|_user|net1?\s+user|smb|rpcclient|lftp|code|BasicAuth|AUTH|키|schtasks|sp_|\/p:|vault\s+login|net\s+use|stdin|sudo\s+-S|(?:on|off)\s.*>|\s["']?--?[a-z]/i;
 
 // 규칙의 묶음마다, 그 묶음이 볼 것이 있는 줄인가
 const CMD = /\s["']?-|\s\/[pr]|jdbc|sqlplus|expdp|impdp|\bexp\b|\bimp\b|rman|sqlldr|add_user|_password|authenticate_user|net1?\s|setx|vault|\becho\b|\baws\b|["']-|^-|[=`(,[]--?\w/i;
-const TALK = /pass|pwd|secret|token|key|키|auth|비밀|비번|암호|패스|토큰|인증|otp|code|identified|setuser|^\s*user\s|credential|sp_/im;
+const TALK = /hashbytes|pass|pw|secret|token|key|키|auth|비밀|비번|암호|패스|토큰|인증|otp|code|identified|setuser|^\s*user\s|credential|sp_/im;
 
-function hide(v) {
-  const s = String(v == null ? '' : v);
-  if (s.length < 6 || !MAYBE.test(s)) return s;
+function text(s) {
   let o = s.replace(PEM, M).replace(KEYS, M);
   o = o.replace(/\b(Bearer\s+)(?!\w+=[^\s=])([\w.~+\/=-]{8,})/gi, (all, a, t) => (/\d/.test(t) || t.length >= 24 ? a + M : all))
     .replace(/\b(Basic\s+)([A-Za-z0-9+\/]{6,}={0,2})/gi, (all, a, t) => (basic(t) ? a + M : all))
@@ -202,6 +218,42 @@ function hide(v) {
   if (CMD.test(o)) o = commands(o);
   if (/[:=]|%3[DA]|->|\blike\b/i.test(o)) o = pairs(o);
   return TALK.test(o) ? phrases(o) : o;
+}
+
+// JSON 은 글마다 풀어서 본다: 한 글에 걸린 규칙이 그 글을 닫는 따옴표를 넘어 뒤의 항목까지 지우지 않고, \" 나 \n 이 든 글도 제대로 읽는다
+const STR = '"(?:[^"\\\\]|\\\\.)*"', ARR = `\\[\\s*${STR}\\s*(?:,\\s*${STR}\\s*)*\\]`;
+const ITEM = new RegExp(`(${ARR})|(${STR})(?:(\\s*:\\s*)(?:(${STR})|(-?\\d[\\d.eE+-]*)|(${ARR}))?)?`, 'g');
+const readable = (t) => { try { JSON.parse(t); return true; } catch { return false; } };
+function json(body) {
+  const one = (q, k) => {
+    const t = JSON.parse(q), head = k && /cookie|authoriz/i.test(k) ? `${k}: ` : '', h = hide(head + t);
+    return h === head + t ? q : JSON.stringify(h.startsWith(head) ? h.slice(head.length) : h);
+  };
+  const many = (a) => { const c = CMD.test(a) ? commands(a) : a; return (readable(c) ? c : a).replace(new RegExp(STR, 'g'), (q) => one(q)); }; // ["app","--password","…"]
+  return body.replace(ITEM, (all, arr, k, colon, str, num, list) => {
+    if (arr) return many(arr);
+    if (!colon) return one(k);
+    const v = str || num || list;
+    if (!v) return all;
+    const name = JSON.parse(k), how = kind(name), r = how ? pair(how, name, '"', colon, '', v) : null;
+    if (r !== null) return k + colon + r.slice(name.length + 1 + colon.length);
+    return k + colon + (str ? one(str, name) : list ? many(list) : num);
+  }).replace(NESTED, nested).replace(NAMED, named);
+}
+
+const HOLE = '{"\uE000":0}'; // 글 속에 든 JSON 의 자리
+function hide(v) {
+  const s = String(v == null ? '' : v);
+  if (s.length < 6 || !MAYBE.test(s)) return s;
+  const m = /\{\s*"|^\s*\[\s*["{]/.exec(s), end = m ? s.lastIndexOf(m[0].includes('{') && m[0].trim()[0] !== '[' ? '}' : ']') + 1 : 0;
+  if (end > (m ? m.index : 0)) {
+    const body = s.slice(m.index, end);
+    if (readable(body)) {
+      const o = text(s.slice(0, m.index) + HOLE + s.slice(end)), at = o.indexOf(HOLE);
+      if (at >= 0) return o.slice(0, at) + json(body) + o.slice(at + HOLE.length);
+    }
+  }
+  return text(s);
 }
 // 같은 글이 되풀이되는 곳(SQL · 주소 · 실행 명령)
 const seen = new Map();
@@ -224,7 +276,7 @@ function hideDeep(v, names = true, depth = 0) {
 // SQL 에 따로 실어 보낸 값: "password = ?" 의 그 자리와, INSERT 의 비밀 칸. 자리를 확실히 알 수 없으면 글자 값을 모두 가린다
 const MARK = /\?|\$(\d{1,3})\b|%s|%\((\w+)\)s|:(\w+)|@(\w+)/g;
 function hideParams(sql, list) {
-  if (!Array.isArray(list) || !list.length || !/pass|pw|secret|token|key|cred|비밀|암호/i.test(sql)) return list;
+  if (!Array.isArray(list) || !list.length || !/identified|pass|pw|secret|token|key|cred|비밀|암호/i.test(sql)) return list;
   // 글자 값과 주석, ::형식 은 자리 표시가 아니다 (길이는 그대로 둔다)
   const q = String(sql).replace(/'(?:[^'\\]|\\.|'')*'|--[^\n]*|\/\*[\s\S]*?\*\/|::\w+|@@\w+|:=/g, (x) => ' '.repeat(x.length));
   const marks = [...q.matchAll(MARK)], named = marks.some((m) => m[2] || m[3] || m[4]), numbered = marks.some((m) => m[1]);
@@ -236,8 +288,10 @@ function hideParams(sql, list) {
     if (before && col(before[1])) { any = true; at.add(m[1] ? Number(m[1]) - 1 : i); }
   });
   const ins = INSERT.exec(q), cols = ins ? ins[2].split(',').map(col) : [];
-  if (!any && !cols.includes(true)) return list;
-  const sure = !named && (numbered || marks.length === list.length) && (!cols.includes(true) || (!numbered && list.length % cols.length === 0 && !/[\w)]\s*\(|\bON\b|\bSELECT\b/i.test(ins[4]) && (ins[4].match(MARK) || []).length === list.length));
+  // INSERT … SELECT ?, ? · (id, password) = (?, ?) · IDENTIFIED BY ? : 어느 자리인지 모른다
+  const loose = /\bIDENTIFIED\b[^;]*\bBY\b/i.test(q) || [...q.matchAll(/\(([^()]{1,4000})\)\s*(?:SELECT\b|=|(?:NOT\s+)?IN\b)/gi)].some((m) => m[1].split(',').some(col));
+  if (!any && !cols.includes(true) && !loose) return list;
+  const sure = !loose && !named && (numbered || marks.length === list.length) && (!cols.includes(true) || (!numbered && list.length % cols.length === 0 && !/[\w)]\s*\(|\bON\b|\bSELECT\b/i.test(ins[4]) && (ins[4].match(MARK) || []).length === list.length));
   return list.map((v, i) => (v != null && v !== '' && (sure ? at.has(i) || cols[i % cols.length] : typeof v === 'string') ? M : v));
 }
 // 요청의 한 구간 (SQL · 외부 호출). 받을 때와 예전 기록을 읽을 때

@@ -23,6 +23,7 @@ module.exports = function createReadRoutes(S) {
     const now = Date.now(), cut = live.pick(servers, apps, open, now);
     const out = { now, full: cut.all, open: open || '', mute: S.muteState(), meta: S.meta.view(me), targets: [...targets.values()], events, servers: {}, apps: {}, games: {}, urls: {}, webs: rum.snapshot(), dbs: dbmon.snapshot(), nets: netmon.snapshot(), mws: S.mwmon.snapshot(), jobs: S.jobmon.snapshot() };
     for (const u of S.urls) out.urls[u.name] = { url: me.role === 'admin' ? u.url : hide(u.url), interval: u.interval, slowMs: u.slow || 0, expect: u.expect || '', off: !!u.off, checks: urlChecks.get(u.name) || [] };
+    if (me.role !== 'admin') for (const n of Object.keys(out.mws)) if (out.mws[n].url) out.mws[n] = { ...out.mws[n], url: hide(out.mws[n].url) };
     for (const [n, s] of servers) if (can(me, 'server', n)) out.servers[n] = { ...s, samples: cut.samplesOf(n, s) };
     for (const [n, a] of apps) if (can(me, 'app', n)) out.apps[n] = { tx: cut.txOf(n, a).map(txPoint), stats: a.stats, active: a.active, topology: S.seeEdges(me, topology(n, a)), home: S.homeOf(n) };
     for (const [n, g] of games) out.games[n] = { series: g.series, frames: g.frames, spikes: g.spikes, logs: g.logs, spans: g.spans, notes: g.notes };
@@ -125,6 +126,7 @@ module.exports = function createReadRoutes(S) {
     if (url.pathname.startsWith('/api/mw/') && req.method === 'GET') {
       const to = Number(url.searchParams.get('to')) || Date.now();
       const v = S.mwmon.view(dec(url.pathname.slice(8)), Number(url.searchParams.get('from')) || to - 1800000, to);
+      if (v && v.url && me.role !== 'admin') v.url = hide(v.url);
       if (v) v.logs = v.logs.filter((l) => can(me, l.kind, l.name));
       return v ? sendJson(res, 200, v) : sendJson(res, 404, { error: '없는 대상입니다' });
     }
