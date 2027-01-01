@@ -319,7 +319,7 @@ module.exports = function createReadRoutes(S) {
         return sendJson(res, 200, { ...d, ...more, admin: me.role === 'admin' });
       }
       if (m[2] === 'errors') { // 에러 화면: 언제 · 무엇이 · 어느 기능에서
-        const e = storage.appErrors(name, from, to), all = new Map(S.stats.services(name, from, to).map((x) => [x.service, x.count]));
+        const e = storage.appErrors(name, from, to), all = storage.serviceCounts(name, from, to);
         return sendJson(res, 200, { ...e, services: e.services.map((x) => ({ ...x, all: Math.max(x.n, all.get(x.service) || 0) })) });
       }
       if (m[2] === 'control') return sendJson(res, 200, { ...S.control.view(name, from, to), admin: me.role === 'admin' });
