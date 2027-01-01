@@ -11,7 +11,7 @@ const STRONG = /(?<!com|by|tres|sur)pass$|passphrase|passcode|passwd|passwort|pa
 const JOINED = /password|passwd|passphrase|passcode|apikey|secretkey|accesskey|privatekey/; // passWord · pass_word 처럼 가운데를 나눠 적은 것
 const WEAK = /^(?:set-)?cookies?$|^(?:j?sess(?:ion)?-?(?:id|key)?|phpsessid|asp-net-sessionid|connect-sid)$|^x?-?auth$|^-?auth$|signature$|^sig$|(?:^|-)otp$|^pin$|jwt|csrf|xsrf|authoriz/;
 // 비밀 그 자체가 아니라 비밀에 관한 값: token_count, password_policy, tokenType …
-const ABOUT = /-(?:count|limit|length|len|size|name|type|ttl|expir\w*|exp|age|max|min|at|time|date|days|policy|ur[li]|link|path|file|dir|stdin|prompt|resets?|changed?|valid\w*|required|enabled|disabled|status|state|format|encoding|encryption|method|algo\w*|strength|hint|field|column|label|errors?|failures?|attempts?|retries|index|version|issuer|provider|endpoint|latency|duration|seconds|checks?|requests|calls|hits|misses|loaded|rotat\w*|refreshes|validations?|verifications?|avg|sum|used|usage|left|remaining|total|budget|rate|lock-time)$|^(?:no|max|min|num|total|unexpected|invalid|next|count)-|(?:token|key)-ids?$|-(?:java|kt|scala|groovy|m?js|[jt]sx?|py|go|rb|cs|php|html?|sql|service|provider|encoder|filter|manager|handler|controller|utils?|factory|store|repository|validator|generator|helper|client|exception|parser|resolver|interceptor|cache|request|response|refresher|listener|module|impl|test|spec|table|page|form|screen)$/;
+const ABOUT = /-(?:count|limit|length|len|size|name|type|ttl|expir\w*|exp|age|max|min|at|time|date|days|policy|ur[li]|link|path|file|dir|stdin|prompt|resets?|changed?|valid\w*|required|enabled|disabled|status|state|format|encoding|encryption|method|algo\w*|strength|hint|field|column|label|errors?|failures?|attempts?|retries|index|version|issuer|provider|endpoint|latency|duration|seconds|checks?|requests|fail(?:ed|s)?|calls|hits|misses|loaded|rotat\w*|refreshes|validations?|verifications?|avg|sum|used|usage|left|remaining|total|budget|rate|lock-time)$|^(?:no|max|min|num|total|unexpected|invalid|next|count)-|(?:token|key)-ids?$|-(?:java|kt|scala|groovy|m?js|[jt]sx?|py|go|rb|cs|php|html?|sql|service|provider|encoder|filter|manager|handler|controller|utils?|factory|store|repository|validator|generator|helper|client|exception|parser|resolver|interceptor|cache|request|response|refresher|listener|module|impl|test|spec|table|page|form|screen)$/;
 const memo = new Map();
 function kind(k) {
   let v = memo.get(k);
@@ -58,7 +58,7 @@ function pair(how, k, kq, eq, n, v) {
   const bare = tidy(v), spoken = /:\s/.test(eq) && bare === v;
   if (spoken && /\[\d+\]$/.test(k)) return null; // 프로그램 이름: passwd[22]: …
   if (/token$/i.test(k) && /^\d{1,3}$/.test(bare)) return null; // 개수
-  if (/^\[/.test(v) && /\s(?:must|required|should|invalid|incorrect|too|cannot|characters?|field)\b/i.test(v)) return null; // 입력 검사의 설명
+  if (/^[\["']/.test(v) && (/[가-힣] .*(?:니다|세요|[하되]오)[.!]?["'\]]*$/.test(v) || (/(?:\s\S+){3}/.test(v)) && /\s(?:must|required|should|invalid|incorrect|too|cannot|characters?|field)\b/i.test(v))) return null; // 입력 검사의 설명
   if (eq === ':' && !kq && /^v?\d+(?:\.\d+)+[\w.-]*$/.test(bare)) return null; // 이미지의 버전: auth-token:v1.2.3
   if (spoken && /^(?:status|code|result|reason|user|error|err|msg)=/.test(bare)) return null;
   if (/^pw$/i.test(k) && /^\d{1,4}(?:px)?$/.test(bare)) return null; // 너비
@@ -77,11 +77,29 @@ function pair(how, k, kq, eq, n, v) {
   return `${k}${kq || ''}${eq}${n || ''}${star(v, !!kq && /["']/.test(kq) && !/=/.test(eq))}`;
 }
 // 찾은 자리의 이름이 비밀이 아니면 그 이름 바로 뒤에서 다시 찾는다 ("user:\n pass: x", "error: password=x" 의 뒤쪽을 놓치지 않게)
+// password = HASHBYTES('SHA2_256', '…') 처럼 함수로 감싼 값: 괄호 안의 글자 값을 가린다. 방식의 이름과, data.get("password") 처럼 이름을 적은 것은 둔다
+const CALL = /[A-Za-z_][\w.]{0,60}\s?\(/y, ALGO = /^(?:sha|md|aes|des|rc|bf|blowfish|hmac|bcrypt|scrypt|argon|pbkdf|utf|hex|base64|latin|ascii|raw|varchar|binary)[\w./:-]{0,24}$/i;
+const args = (t) => t.replace(/'(?:[^'\\]|\\.|'')*(?:'|$)|\\"(?:[^"\\]|\\(?!"))*(?:\\"|$)|"(?:[^"\\]|\\.)*(?:"|$)/g, (q) => { const b = tidy(q); return !b || EMPTY.test(b) || ALGO.test(b) || (/^[a-z][a-z_.-]*$/i.test(b) && kind(b)) ? q : star(q); });
+// i 에서 시작하는 함수 부르기가 끝나는 자리 (아니면 -1)
+function callEnd(s, i) {
+  CALL.lastIndex = i;
+  if (!CALL.test(s)) return -1;
+  let depth = 1, quoted = false;
+  const tok = /'(?:[^'\\]|\\.|'')*(?:'|$)|\\"(?:[^"\\]|\\(?!"))*(?:\\"|$)|"(?:[^"\\]|\\.)*(?:"|$)|[()\n]/g;
+  tok.lastIndex = CALL.lastIndex;
+  for (let m, n = 0; n < 60 && (m = tok.exec(s)); n++) {
+    if (m[0] === '(') depth++;
+    else if (m[0] === ')') { if (!--depth) return quoted ? tok.lastIndex : -1; } else if (m[0] !== '\n') quoted = true;
+  }
+  return quoted && tok.lastIndex === 0 ? s.length : -1; // 잘린 글
+}
 function pairs(s) {
   let out = '', last = 0, m;
   PAIR.lastIndex = 0;
   while ((m = PAIR.exec(s))) {
     const how = kind(m[1]);
+    const end = how === 'strong' && /=|<>|like/i.test(m[3]) ? callEnd(s, PAIR.lastIndex) : -1;
+    if (end > 0) { const from = PAIR.lastIndex; out += s.slice(last, from) + args(s.slice(from, end)); last = PAIR.lastIndex = end; continue; }
     VALUE.lastIndex = PAIR.lastIndex; // 값은 이름이 비밀일 때만 읽는다
     const v = how && VALUE.exec(s), r = v ? pair(how, m[1], m[2], m[3], m[4], v[0]) : null;
     if (r === null) { PAIR.lastIndex = m.index + m[1].length + (m[2] || '').length + 1; continue; }
@@ -161,7 +179,7 @@ const nested = (all, a, k, body) => (kind(k) === 'strong' || /^(?:tokens|passwor
 function phrases(s) {
   return s
     .replace(/(\bdefine\(\s*["'](\w{2,60})["']\s*,\s*)("[^"]*"|'[^']*')/gi, (all, a, k, v) => (kind(k) === 'strong' && !EMPTY.test(tidy(v)) ? a + star(v) : all))
-    .replace(/(\bHASHBYTES\s*\(\s*'[^']*'\s*,\s*N?)('(?:[^']|'')*')/gi, (all, a, v) => a + star(v))
+    .replace(/\b(?:HASHBYTES|ENCRYPTBY\w+|DECRYPTBY\w+|PWDCOMPARE|PWDENCRYPT|AES_(?:EN|DE)CRYPT|pgp_sym_\w+)\s*\((?:'(?:[^']|'')*'|[^'()]){1,400}/gi, args)
     .replace(NESTED, nested)
     .replace(CONF, (all, a, v) => (EMPTY.test(tidy(v)) || PROSE.test(tidy(v)) || KOREAN.test(tidy(v)) ? all : a + star(v)))
     .replace(SQLPW, (all, a, n, v) => { const b = tidy(v); return !b || EMPTY.test(b) ? all : a + n + star(v); })
@@ -201,11 +219,11 @@ function links(s) {
 }
 
 // 아래 글자가 하나도 없으면 볼 것이 없다 (대부분의 줄)
-const MAYBE = /hashbytes|pass|pw|secret|token|key|auth|cred|cookie|sess|sig|otp|pin|identified|setuser|basic|bearer|jwt|[cx]srf|비밀|비번|암호|패스|토큰|인증|:\/\/|@(?:tcp|unix)\(|hooks\.|[srp]k[-_]|whsec|AKIA|ASIA|gh[pousr]_|glpat|npm_|hf_|xox|AIza|ya29|GOCSPX|SG\.|w[kp]_|:AA|eyJ|-----BEGIN|jdbc|sqlplus|expdp|impdp|rman|sqlldr|_user|net1?\s+user|smb|rpcclient|lftp|code|BasicAuth|AUTH|키|schtasks|sp_|\/p:|vault\s+login|net\s+use|stdin|sudo\s+-S|(?:on|off)\s.*>|\s["']?--?[a-z]/i;
+const MAYBE = /hashbytes|cryptby|_(?:en|de)crypt|pass|pw|secret|token|key|auth|cred|cookie|sess|sig|otp|pin|identified|setuser|basic|bearer|jwt|[cx]srf|비밀|비번|암호|패스|토큰|인증|:\/\/|@(?:tcp|unix)\(|hooks\.|[srp]k[-_]|whsec|AKIA|ASIA|gh[pousr]_|glpat|npm_|hf_|xox|AIza|ya29|GOCSPX|SG\.|w[kp]_|:AA|eyJ|-----BEGIN|jdbc|sqlplus|expdp|impdp|rman|sqlldr|_user|net1?\s+user|smb|rpcclient|lftp|code|BasicAuth|AUTH|키|schtasks|sp_|\/p:|vault\s+login|net\s+use|stdin|sudo\s+-S|(?:on|off)\s.*>|\s["']?--?[a-z]/i;
 
 // 규칙의 묶음마다, 그 묶음이 볼 것이 있는 줄인가
 const CMD = /\s["']?-|\s\/[pr]|jdbc|sqlplus|expdp|impdp|\bexp\b|\bimp\b|rman|sqlldr|add_user|_password|authenticate_user|net1?\s|setx|vault|\becho\b|\baws\b|["']-|^-|[=`(,[]--?\w/i;
-const TALK = /hashbytes|pass|pw|secret|token|key|키|auth|비밀|비번|암호|패스|토큰|인증|otp|code|identified|setuser|^\s*user\s|credential|sp_/im;
+const TALK = /hashbytes|cryptby|_(?:en|de)crypt|pass|pw|secret|token|key|키|auth|비밀|비번|암호|패스|토큰|인증|otp|code|identified|setuser|^\s*user\s|credential|sp_/im;
 
 function text(s) {
   let o = s.replace(PEM, M).replace(KEYS, M);
@@ -216,13 +234,14 @@ function text(s) {
     .replace(/(\b(?:set-)?cookie["']?\s*:\s*["']?)(?=[^\s=;"']{1,80}=)[^\n"']+/gi, `$1${M}`);
   if (/:\/\/|@|hooks\.|webhooks/.test(o)) o = links(o);
   if (CMD.test(o)) o = commands(o);
-  if (/[:=]|%3[DA]|->|\blike\b/i.test(o)) o = pairs(o);
+  if (/[:=]|<>|%3[DA]|->|\blike\b/i.test(o)) o = pairs(o);
   return TALK.test(o) ? phrases(o) : o;
 }
 
 // JSON 은 글마다 풀어서 본다: 한 글에 걸린 규칙이 그 글을 닫는 따옴표를 넘어 뒤의 항목까지 지우지 않고, \" 나 \n 이 든 글도 제대로 읽는다
 const STR = '"(?:[^"\\\\]|\\\\.)*"', ARR = `\\[\\s*${STR}\\s*(?:,\\s*${STR}\\s*)*\\]`;
 const ITEM = new RegExp(`(${ARR})|(${STR})(?:(\\s*:\\s*)(?:(${STR})|(-?\\d[\\d.eE+-]*)|(${ARR}))?)?`, 'g');
+const FLAT = new RegExp(`(${STR}\\s*:\\s*)?\\{(?:[^{}"]|${STR})*\\}|${STR}`, 'g');
 const readable = (t) => { try { JSON.parse(t); return true; } catch { return false; } };
 function json(body) {
   const one = (q, k) => {
@@ -238,22 +257,42 @@ function json(body) {
     const name = JSON.parse(k), how = kind(name), r = how ? pair(how, name, '"', colon, '', v) : null;
     if (r !== null) return k + colon + r.slice(name.length + 1 + colon.length);
     return k + colon + (str ? one(str, name) : list ? many(list) : num);
-  }).replace(NESTED, nested).replace(NAMED, named);
+  }).replace(FLAT, (o, head) => {
+    if (!head && o[0] === '"') return o; // 글 속의 { } 를 묶음으로 잘못 보지 않게 글은 통째로 건너뛴다
+    const v = JSON.parse(o.slice(head ? head.length : 0)), n = typeof v.name === 'string' ? v.name : v.key, up = head ? JSON.parse(/"(?:[^"\\]|\\.)*"/.exec(head)[0]) : '';
+    const deep = head && (kind(up) === 'strong' || /^(?:tokens|passwords|secrets|credentials)$/i.test(up)), pick = typeof n === 'string' && kind(n) === 'strong' ? /^value$/i : deep ? /^(?:old|new|value|current|previous|plain|raw|access|refresh)$/i : null;
+    return !pick ? o : (head || '') + o.slice(head ? head.length : 0).replace(new RegExp(`(${STR})(\\s*:\\s*)(${STR})`, 'g'), (x, k, c, q) => { const b = JSON.parse(q); return !pick.test(JSON.parse(k)) || !b || EMPTY.test(b) ? x : `${k}${c}"${M}"`; });
+  }).replace(NAMED, named);
 }
 
-const HOLE = '{"\uE000":0}'; // 글 속에 든 JSON 의 자리
+// 글 속에 든 JSON 을 모두 찾아, 그 자리를 비우고 나머지 글을 본 다음 다시 넣는다
+const START = /\{\s*"|^\s*\[\s*["{]/g, TOKEN = /"(?:[^"\\]|\\.)*"|[{}\[\]]/g;
+function jsonEnd(s, i) {
+  let depth = 0, m;
+  TOKEN.lastIndex = i;
+  while ((m = TOKEN.exec(s))) { if (/^[{[]$/.test(m[0])) depth++; else if (/^[}\]]$/.test(m[0]) && !--depth) return TOKEN.lastIndex; }
+  return -1;
+}
 function hide(v) {
   const s = String(v == null ? '' : v);
   if (s.length < 6 || !MAYBE.test(s)) return s;
-  const m = /\{\s*"|^\s*\[\s*["{]/.exec(s), end = m ? s.lastIndexOf(m[0].includes('{') && m[0].trim()[0] !== '[' ? '}' : ']') + 1 : 0;
-  if (end > (m ? m.index : 0)) {
-    const body = s.slice(m.index, end);
-    if (readable(body)) {
-      const o = text(s.slice(0, m.index) + HOLE + s.slice(end)), at = o.indexOf(HOLE);
-      if (at >= 0) return o.slice(0, at) + json(body) + o.slice(at + HOLE.length);
-    }
+  const parts = [];
+  let rest = '', last = 0;
+  START.lastIndex = 0;
+  for (let m, n = 0; n < 40 && (m = START.exec(s)); n++) {
+    const from = m.index + m[0].search(/\S/), end = jsonEnd(s, from), body = end > 0 ? s.slice(from, end) : '';
+    if (!body || !readable(body)) { START.lastIndex = from + 1; continue; }
+    rest += `${s.slice(last, from)}{"\uE000${parts.length}":0}`; parts.push(body); last = START.lastIndex = end;
   }
-  return text(s);
+  if (!parts.length) return text(s);
+  let o = text(rest + s.slice(last)), at = 0, done = '';
+  const inner = parts.map((b) => json(b));
+  for (let i = 0; i < parts.length; i++) {
+    const hole = `{"\uE000${i}":0}`, k = o.indexOf(hole, at);
+    if (k < 0) return text(s); // 나머지 글의 규칙이 그 자리까지 가렸다
+    done += o.slice(at, k) + inner[i]; at = k + hole.length;
+  }
+  return done + o.slice(at);
 }
 // 같은 글이 되풀이되는 곳(SQL · 주소 · 실행 명령)
 const seen = new Map();

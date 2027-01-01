@@ -341,7 +341,7 @@ module.exports = function createAi(S) {
   }
 
   // ---------- 주소 ----------
-  const view = (me, c) => ({ id: c.id, title: c.title, updated: c.updated, turns: c.turns.map(({ detail, ...t }) => ({ ...t, q: hide(t.q), ...(t.answer ? { answer: hide(t.answer) } : {}), ...(me.role === 'admin' && detail ? { detail } : {}), ...(t.state === 'run' ? { ago: Date.now() - t.t } : {}) })) });
+  const view = (me, c) => ({ id: c.id, title: hide(c.title), updated: c.updated, turns: c.turns.map(({ detail, ...t }) => ({ ...t, q: hide(t.q), ...(t.answer ? { answer: hide(t.answer) } : {}), ...(me.role === 'admin' && detail ? { detail } : {}), ...(t.state === 'run' ? { ago: Date.now() - t.t } : {}) })) });
   // GET /api/ai · /api/ai/chats · /api/ai/chats/<번호>
   function read(me, path) {
     if (me.api) return [403, { error: 'API 키로는 AI 조사를 쓸 수 없습니다' }];
