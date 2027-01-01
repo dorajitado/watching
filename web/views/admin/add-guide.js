@@ -4,11 +4,11 @@
 // 화면(DOM)을 직접 만지지 않는다. 서버에서도 읽히기 때문이다.
 ((root, make) => { if (typeof module === 'object' && module.exports) module.exports = make(); else root.AddGuide = make(); })(typeof self === 'undefined' ? this : self, () => {
   const KINDS = [
-    ['server', '서버', 'CPU · 메모리 · 디스크 · 프로세스', '명령 한 줄', '리눅스 윈도우 linux windows ubuntu centos 우분투 pc 호스트 gpu'],
+    ['server', '서버', 'CPU · 메모리 · 디스크 · 프로세스', '명령 한 줄', '리눅스 윈도우 linux windows ubuntu centos 우분투 pc 호스트 gpu server machine host'],
     ['app', '애플리케이션', '요청별 응답시간 · SQL · 에러', '명령 두 줄 · 코드 수정 없음', 'java 자바 spring boot 스프링 jsp tomcat 톰캣 was node nodejs 노드 express nest python 파이썬 flask django fastapi gunicorn apm jar 앱 어플 어플리케이션 웹앱 api 서비스'],
     ['db', '데이터베이스', '접속 수 · 락 · 느린 쿼리', 'DB 에 설치할 것 없음', 'postgresql postgres mysql mariadb oracle 오라클 mssql ms-sql sqlserver sql server 디비 db sql'],
-    ['url', 'URL · 포트', '사이트가 열리는지 · 포트가 열려 있는지', '주소만 입력', 'tcp port 포트 열림 접속 메일 smtp ftp ssh 웹사이트 홈페이지 http https 사이트 인증서 핑'],
-    ['web', '브라우저', '방문자가 겪는 로딩 속도 · 화면 에러', '스크립트 한 줄', '프론트 프론트엔드 웹페이지 rum 자바스크립트 react vue 방문자'],
+    ['url', 'URL · 포트', '사이트가 열리는지 · 포트가 열려 있는지', '주소만 입력', 'tcp port 포트 열림 메일 smtp ftp ssh 웹사이트 홈페이지 http https 사이트 인증서 핑'],
+    ['web', '브라우저', '방문자가 겪는 로딩 속도 · 화면 에러', '스크립트 한 줄', '프론트 프론트엔드 웹페이지 rum 자바스크립트 react vue 리액트 앵귤러 방문자'],
     ['job', '정기 작업', '백업 · 배치가 제때 끝났는지', '명령 한 줄', 'cron 크론 백업 backup 배치 batch 정산 스케줄 schedule 작업 스케줄러'],
     ['net', '네트워크 장비', '스위치 · 라우터의 포트와 통신량', '장비에 설치할 것 없음', 'snmp 스위치 라우터 방화벽 공유기 cisco'],
     ['game', '게임', '프레임 · 끊김 위치', 'Unity 프로젝트', 'unity 유니티'],
@@ -69,6 +69,12 @@
       <div class="two"><label>끝날 때까지 기다려 줄 시간 (분)<input class="inp" type="number" min="0" max="1440" name="grace" value="${j.grace == null ? 30 : j.grace}"><span class="note">작업이 걸리는 시간보다 넉넉하게. 이만큼 지나도 신호가 없으면 알립니다</span></label>
         <label>너무 오래 돌면 알리기 (분) · 선택<input class="inp" type="number" min="0" max="10080" name="max" value="${j.max || 0}"><span class="note">0 = 보지 않음. 시작 신호를 보낼 때만 잴 수 있습니다</span></label></div>`;
   }
+
+  // URL 을 볼 때와 포트를 볼 때 다른 글
+  const URL_HOW = {
+    web: { how: '웹페이지나 API 가 제대로 응답하는지 봅니다.', addr: 'https://example.com', name: 'example.com', fail: '응답 코드가 400 이상이거나 8초 안에 응답이 없으면 실패로 봅니다. https 주소는 인증서 만료일도 함께 지켜봅니다.' },
+    tcp: { how: 'DB · 메일 서버처럼 웹이 아닌 것의 포트에 연결되는지만 봅니다. 아무 내용도 보내지 않습니다.', addr: '192.168.0.10:5432', name: '192.168.0.10:5432', fail: '8초 안에 연결되지 않으면 실패로 봅니다.' },
+  };
 
   // 제품을 부르는 다른 말. 목록에서 찾을 때도 쓴다
   const MW_WORDS = { nginx: '엔진엑스 엔진x', apache: '아파치 httpd', haproxy: '에이치에이프록시', iis: 'internet information services', kafka: '카프카', rabbitmq: '래빗엠큐 래빗 rabbit', redis: '레디스', mongodb: '몽고디비 몽고 mongo', elasticsearch: '엘라스틱서치 엘라스틱 elastic', docker: '도커 컨테이너', tomcat: '톰캣' };
@@ -286,5 +292,5 @@
     }
     return { CODES, VIEWS, appName, expected, warn };
   }
-  return { KINDS, LOCAL, DB, SAMPLES, DAY, JOB_HOW, JOB_NOTE, MW_WORDS, jobCode, jobFields, mwAddr, mwNote, create };
+  return { KINDS, URL_HOW, LOCAL, DB, SAMPLES, DAY, JOB_HOW, JOB_NOTE, MW_WORDS, jobCode, jobFields, mwAddr, mwNote, create };
 });

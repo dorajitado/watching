@@ -5,9 +5,9 @@
 // 프로젝트 키 · 비밀번호는 여기에 들어오지 않는다: 빈칸 표시로 명령을 만들고, 키가 든 명령은 화면에서 복사하게 한다.
 const fs = require('node:fs'), path = require('node:path');
 const AddGuide = require('../../web/views/admin/add-guide.js');
-const { AGENT_UPDATE, ADMIN_SAY, MENUS, MORE_TABS, MORE_SAY, DO, ASKED, MENU_HINT, ADMIN_MENU, PAGE_DESC, PAGES, ALSO, ADMIN_ALSO } = require('../../web/menu.js');
+const { AGENT_UPDATE, ADMIN_SAY, MENUS, MORE_TABS, MORE_SAY, DO, ASKED, HOW_MORE, ADMIN_DOES, MENU_HINT, ADMIN_MENU, PAGE_DESC, PAGES, ALSO, ADMIN_ALSO } = require('../../web/menu.js');
 
-const { KINDS, DB, SAMPLES, MW_WORDS, JOB_HOW, JOB_NOTE, jobCode } = AddGuide;
+const { KINDS, URL_HOW, DB, SAMPLES, MW_WORDS, JOB_HOW, JOB_NOTE, jobCode } = AddGuide;
 const ROOT = path.join(__dirname, '..', '..');
 const KEY = '<프로젝트 키>', PW = '<비밀번호>', ADDR = '<수집 서버 주소>';
 // 답에 그대로 옮겨 적어도 말이 되게, 표시가 아니라 문장으로 적는다
@@ -47,11 +47,13 @@ const osOf = (q) => last(low(q), [['windows', /윈도우|윈도|windows|powershe
 const placeOf = (q) => last(low(q), [['docker', /도커|컨테이너|docker|container/g], ['same', /같은\s?(?:pc|피시|컴퓨터|서버|곳)|이\s?pc|이\s?컴퓨터|내\s?(?:pc|컴퓨터)|same (?:pc|server|machine)/g], ['other', /다른\s?(?:pc|피시|컴퓨터|서버|곳)|원격|another (?:pc|server|machine)/g]]);
 // 이름이 분명한 것(제품 · 언어)이 먼저고, "서버" · "사이트" 같은 넓은 말은 나중이다. 도커는 다른 제품을 띄운 곳일 때가 많아 맨 나중에 본다
 function pick(text, list) {
-  const q = low(text), hits = [];
+  // 어디에서 도는지 말한 것은 무엇을 추가하는지가 아니다
+  const q = low(text).replace(/ms sql/g, 'mssql').replace(/(?:같은|다른)\s?서버(?!\s?(?:도|를)?\s?(?:추가|등록|연결))|수집\s?서버|서버\s?실|same server|another server/g, ' '), hits = [];
   for (const [k, d] of Object.entries(DB)) for (const w of [low(d.name), ...d.words.split(' ')]) if (w !== 'sql' && w !== 'server' && has(q, w)) hits.push({ kind: 'db', db: k, name: d.name, w: 400 + w.length });
   for (const t of list) for (const w of [low(t.name), t.id, ...(MW_WORDS[t.id] || '').split(' ')].filter((x) => x.length > 1)) if (has(q, w)) hits.push(t.guide && t.guide.go === 'app' ? { kind: 'app', sample: SAMPLES[t.id] ? t.id : undefined, name: t.name, w: 300 + w.length } : { tpl: t.id, name: t.name, w: (t.id === 'docker' ? 60 : 300) + w.length });
   for (const [k, words] of Object.entries(LANG)) for (const w of words) if (has(q, w)) hits.push({ kind: 'app', sample: k, name: SAMPLES[k][0], w: 200 + w.length });
-  for (const [k, name, , , words] of KINDS) for (const w of [low(name), k, ...words.split(' ')]) if (w.length && has(q, w)) hits.push({ kind: k, name, w: (w === low(name) ? 100 : 50) + (k === 'server' ? 0 : 10) + w.length });
+  for (const [k, name, , , words] of KINDS) for (const w of [low(name), k, ...words.split(' ')]) if (w.length && !(k === 'db' && (w === 'server' || w === 'sql')) && has(q, w)) hits.push({ kind: k, name, w: k === 'server' ? 30 + w.length : (w === low(name) ? 100 : ['서비스', 'api', '사이트'].includes(w) ? 20 : 50) + 10 + w.length }); // "서버"는 어디에나 붙는 말이라 다른 것이 있으면 그것이 먼저다
+  if (/(?:게임|웹|web|game|메일|파일|개발|운영|test|테스트)\s?(?:서버|server)(?!에서)/.test(q)) hits.push({ kind: 'server', name: '서버', w: 150 });
   const other = NOT_YET.exec(q);
   if (other) hits.push({ kind: 'app', name: '애플리케이션', no: other[0], w: 250 });
   if (/백업|배치|크론|(?<![a-z])cron|정기\s?작업|스케줄/.test(q)) hits.push({ kind: 'job', name: '정기 작업', w: 450 }); // "MySQL 백업 작업"은 MySQL 이 아니라 그 작업이다
@@ -137,6 +139,7 @@ function add(what, { list, os, place, project, admin }) {
     out.되물을_것 = '어떤 DB 인지 적혀 있지 않습니다. 순서를 먼저 짧게 보여 준 뒤 어떤 DB 인지 물어보세요';
     r.단계 = r.단계.map((s) => s.replace(`\n${DB.pg.sql(PW)}\n`, ' DB 마다 다릅니다. 계정_만드는_SQL 을 보세요 ').replace(DB.pg.sql(PW), 'DB 마다 다릅니다. 계정_만드는_SQL 을 보세요'));
   }
+  if (hit.kind === 'url') out.포트를_볼_때 = `1번에서 "포트 (TCP)"를 고릅니다. ${URL_HOW.tcp.how} 주소는 ${URL_HOW.tcp.addr} 처럼 적고, "들어 있어야 할 글자" 칸은 없습니다. ${URL_HOW.tcp.fail}`;
   if (hit.kind === 'job') out.추가한_뒤_작업에_붙일_명령 = Object.fromEntries(JOB_HOW.map(([k, n]) => [n, `${jobCode(k, '<추가하면 화면에 나오는 주소>', {})}\n(${JOB_NOTE[k]})`]));
   const text = r.단계.join('\n') + r.내용;
   return { ref: { kind: 'add', name: '', add: { kind: hit.kind, db: hit.db, sample: hit.sample }, label: `대상 추가 · ${hit.name}`, go, tell }, say: `${hit.name} 추가 방법`, data: {
@@ -170,12 +173,12 @@ const PLACES = [
   ...DO.map(([n, where, body, asked, page, adminOnly]) => ({ id: '', page, title: n, where, body, asked, adminOnly, also: '' })),
   ...PAGES.map(([id, n, also]) => ({ id, page: id, title: n, where: `왼쪽 메뉴 > ${n}`, body: PAGE_DESC[id] || ADMIN_SAY[id] || '', also })),
   ...ADMIN_MENU.map(([id, n]) => ({ id, page: id, title: n, where: `왼쪽 아래 관리 > ${n}`, body: [PAGE_DESC[id], ADMIN_SAY[id], id === 'agents' ? `바꾸는 방법: ${Object.entries(AGENT_UPDATE).map(([k, x]) => `${{ server: '서버', node: 'Node.js 애플리케이션', java: 'Java 애플리케이션', python: 'Python 애플리케이션', db: 'DB', net: '네트워크 장비' }[k]}: ${x}`).join(' / ')} 등록 명령은 "대상 추가" 화면에 있습니다.` : ''].filter(Boolean).join(' '), also: ADMIN_ALSO[id] || '' })),
-  ...Object.entries(MENUS).flatMap(([k, l]) => l.map(([id, n]) => ({ id: `${k}.${id}`, kind: k, title: `${KIND_KO[k]} ${n}`, name: n, where: `왼쪽 목록에서 ${KIND_KO[k]} 하나를 고른 뒤 > ${(MORE_TABS[k] || []).includes(id) ? '더 보기 > ' : ''}${n}`, body: (MENU_HINT[k] || {})[id] || MORE_SAY[id] || '', also: ALSO[id] || '' }))),
+  ...Object.entries(MENUS).flatMap(([k, l]) => l.map(([id, n]) => ({ id: `${k}.${id}`, kind: k, title: `${KIND_KO[k]} ${n}`, name: n, where: `왼쪽 목록에서 ${KIND_KO[k]} 하나를 고른 뒤 > ${(MORE_TABS[k] || []).includes(id) ? '더 보기 > ' : ''}${n}`, body: [(MENU_HINT[k] || {})[id] || MORE_SAY[id] || '', HOW_MORE[`${k}.${id}`]].filter(Boolean).join(' '), also: ALSO[id] || '' }))),
 ];
 for (const p of PLACES) if (p.id) p.asked = ASKED[p.id] || '';
 
 // 같은 뜻의 다른 말을 화면에 적힌 말로 바꾼다
-const SAME = [[/어플리케이션|어플|(?<![가-힣])앱/g, '애플리케이션'], [/알람|노티/g, '알림'], [/임계치|임계값|기준값/g, '기준'], [/슬랙/g, 'slack'], [/이메일|이멜/g, '메일'], [/비번|패스워드/g, '비밀번호'], [/디비/g, 'db'], [/올라마/g, 'ollama'], [/에스에스엘/g, 'https'], [/업뎃|버전업/g, '업데이트'], [/바꿀|바꿔/g, '바꾸'], [/리포트/g, '보고서'], [/투팩터|2fa|two.?factor/g, '2단계'], [/피시|컴퓨터/g, 'pc'], [/(?:꺼|닫히|죽|내려가)(?:지|졌|질|진|으|었|을|은|면)/g, '다운'], [/ssl/g, 'https'], [/텔레그람/g, '텔레그램'],
+const SAME = [[/(알림|메일|slack|슬랙)(?:이|은|가|도)?\s?(?:안|못)\s?(?:와|오(?!게|도록)|옴|왔|옵|받)/g, '$1 미수신'], [/어플리케이션|어플|(?<![가-힣])앱/g, '애플리케이션'], [/알람|노티/g, '알림'], [/임계치|임계값|기준값/g, '기준'], [/슬랙/g, 'slack'], [/이메일|이멜/g, '메일'], [/비번|패스워드/g, '비밀번호'], [/디비/g, 'db'], [/올라마/g, 'ollama'], [/에스에스엘/g, 'https'], [/업뎃|버전업/g, '업데이트'], [/바꿀|바꿔/g, '바꾸'], [/만드(?=는|려|나)/g, '만들'], [/리포트/g, '보고서'], [/투팩터|2fa|two.?factor/g, '2단계'], [/피시|컴퓨터/g, 'pc'], [/(?:꺼|닫히|죽|내려가)(?:지|졌|질|진|으|었|을|은|면)/g, '다운'], [/ssl/g, 'https'], [/텔레그람/g, '텔레그램'],
   // 영어로 물어도 찾는다
   [/alerts?|notifications?/g, '알림'], [/thresholds?/g, '기준'], [/passwords?/g, '비밀번호'], [/backups?/g, '백업'], [/reports?/g, '보고서'], [/dashboards?/g, '대시보드'], [/retention/g, '보관 기간'], [/slow quer(?:y|ies)/g, '느린 쿼리'], [/(?:delete|remove)/g, '삭제'], [/targets?/g, '대상'], [/(?:change|edit)/g, '바꾸'], [/users?|accounts?/g, '사용자'], [/updates?|upgrades?/g, '업데이트'], [/agents?/g, '에이전트'], [/e-?mails?/g, '메일'], [/dark mode/g, '다크'], [/reset/g, '재설정'], [/back(?:ing)? up/g, '백업'], [/servers?/g, '서버'], [/process(?:es)?/g, '프로세스'], [/logs?(?![a-z])/g, '로그']];
 const STOP = /^(?:방법|알려|알려줘|알려주세요|어떻게|어디|어디서|어디에|어디에서|무엇|뭐야|하는|하려면|하고|싶어|해줘|해야|있어|있나요|되나요|돼|이거|그거|watching|는|은|를|을|the|how|to|좀|제발|수|할|does|what|where|can|you|my|설정|설정하는|바꾸|바꾸는|바꾸려면|켜는|만드는|보는|보려면|가능|가능해|주세요|무슨|어떤)$/;
@@ -190,21 +193,21 @@ function find(q, list, n) {
   const s = same(q), want = [...new Set(words(q).flatMap(parts))].filter((g) => !COMMON.has(g)), said = s.replace(/[^0-9a-z가-힣]/g, ''), text = list.map((d) => [low(`${d.title} ${d.also || ''}`), low(d.body)]);
   const rare = new Map(want.map((g) => [g, Math.log(1 + list.length / (1 + text.filter(([t, b]) => t.includes(g) || b.includes(g)).length))])), kinds = Object.keys(KIND_SAID).filter((k) => KIND_SAID[k].test(s));
   // 사람들이 묻는 말이 모두 들어 있으면 낱말이 몇 개 겹친 것보다 확실하다. 길게 맞은 것이 먼저다
-  const asked = (d) => Math.max(0, ...(d.asked || '').split('|').filter((p) => p && (p[0] !== '!' || kinds.includes(d.kind)) && p.replace(/^[+!]/, '').split(' ').every((w) => s.includes(w))).map((p) => (p[0] === '+' ? 100 : 20) + p.length));
+  const asked = (d) => Math.max(0, ...(d.asked || '').split('|').filter((p) => p && (p[0] !== '!' || kinds.includes(d.kind)) && p.replace(/^[+!]/, '').split(' ').every((w) => s.includes(w.replace(/_/g, ' ')))).map((p) => (p[0] === '+' ? 100 : 20) + p.length));
   return list.map((d, i) => {
     const title = low(d.name || d.title).replace(/[^0-9a-z가-힣]/g, ''), hit = asked(d);
     let p = want.reduce((x, g) => x + rare.get(g) * ((text[i][0].includes(g) ? 3 : 0) + Math.min(3, text[i][1].split(g).length - 1) * 0.6), 0) + (title.length > 1 && said.includes(title) ? 6 : 0); // 화면의 이름을 그대로 말했으면 그 화면이 먼저다
     if (d.kind) p *= kinds.includes(d.kind) ? 1.4 : hit ? 1 : 0.5;
-    return [p + hit, d, hit];
+    return [p + hit, d, hit, !!p && title.length > 1 && said.includes(title) && (!d.kind || title.length > 2 || kinds.includes(d.kind)) && title !== '대상추가'];
   }).filter(([p]) => p > 4).sort((a, b) => b[0] - a[0]).slice(0, n);
 }
 function howTo(q, open, admin = true) {
   const places = PLACES.filter((p) => (!p.page || open(p.page)) && (admin || !p.adminOnly)), got = find(q, places, 4), doc = find(q, docs(), 3).map(([, d]) => d);
   // 맞다고 볼 근거가 약하면 그 화면이라고 말하지 않는다
-  const sure = got.length && (got[0][2] || got[0][0] > 9), at = got.map(([, d]) => d), first = sure ? at[0] : null;
+  const sure = got.length && (got[0][2] || got[0][3]), at = got.map(([, d]) => d), first = sure ? at[0] : null;
   const shut = !admin && PLACES.find((p) => p.adminOnly && find(q, [p], 1).some(([, , hit]) => hit)); // 관리자만 하는 일을 보기 전용인 사람이 물었다
   const hidden = !shut && PLACES.find((p) => p.page && !open(p.page) && find(q, [p], 1).some(([, , hit]) => hit)); // 이 계정에는 없는 화면의 일이다
-  const change = !admin && first && ADMIN_MENU.some(([k]) => k === first.id); // 볼 수는 있어도 바꾸지는 못한다
+  const change = !admin && first && (ADMIN_MENU.some(([k]) => k === first.id) || ADMIN_DOES.includes(first.id) || (first.id === 'report' && /메일|매일|매주|매월|정기/.test(q)) || (first.id === 'db.sessions' && /취소|끊|중지|종료|죽|강제|푸는/.test(q))); // 볼 수는 있어도 바꾸지는 못한다
   const page = first && !shut && !hidden && first.page && !(first.page === 'add' && !admin) ? first.page : '', tell = shut || (first && first.page === 'add' && !admin) ? '이 일은 관리자만 할 수 있습니다. 관리자에게 부탁하세요.' : hidden ? '이 계정으로는 이 일을 하는 화면을 열 수 없습니다. 관리자에게 부탁하세요.' : change ? '바꾸는 일은 관리자만 할 수 있습니다. 관리자에게 부탁하세요.' : undefined;
   return { ref: page ? { kind: page, name: '', label: (PLACES.find((p) => p.id === page) || first).title, go: `${(PLACES.find((p) => p.id === page) || first).title} 화면 열기`, tell } : { kind: 'home', name: '', label: '전체 현황', tell }, say: `사용법 "${clip(q, 40)}"`, data: {
     여는_곳: shut ? shut.where : hidden ? '' : first ? first.where : '', 권한: tell || '', 화면: (shut ? [shut, ...at] : at).map((p) => `${p.where}${p.body ? `: ${p.body}` : ''}`), 설명서: doc.map((d) => ({ 제목: d.title, 내용: d.body })),
@@ -261,39 +264,48 @@ const unmix = (text) => text.replace(/^```([^\n`]*)\n([\s\S]*?)\n?```$/gm, (all,
 
 // ---------- 어떤 질문인가 ----------
 // 로컬 모델은 어느 조회를 쓸지 고르는 힘이 약해, 사용법 질문인지 여기서 먼저 가려 필요한 안내를 챙겨 준다
-const LOST = /(?:데이터|값|기록|수치|목록|화면|연결|수집|로그|아무것도|대시보드).{0,14}(?:안|못)\s?(?:와|오|온|옴|떠|뜨|뜬|나|보|들어|되|돼|됨|잡|받)|(?:안|못)\s?(?:떠|뜨|나와|나오|보여|보이|들어와|잡혀)|연결.{0,5}(?:안|끊|실패|거부)|(?:오지|뜨지|나오지|보이지|들어오지|나타나지|되지)\s?않|no data|refused|시간 초과/;
-const ADD = /추가(?!된|됐|되|한|로\s?확인)|붙이|붙여|붙일|설치(?!된|됐|되)|등록(?!된|됐|되)|연동|모니터링\s?(?:하|할|가능|방법|되)|감시\s?(?:하|할|방법)|지켜보(?:려|고|는|게)|지원(?:해|하|되|돼)|연결\s?(?:방법|하려|하고|하는\s?(?:방법|법)|해|은|을|할)|어떻게.{0,12}(?:연결|모니터링)|모니터링\s*$|깔(?:고|아|려|면)|도\s?볼 수 있|install|set ?up|monitor|\badd\b/;
-const ADDED = /추가|깔았|붙였|붙인|설치|등록|연동|연결|added|installed/, DID = /(?:추가|설치|등록|연동|연결)\s?(?:했|한|하고)|붙였|붙인|깔았|added|installed/;
+const LOST = /(?:데이터|값|기록|수치|목록|화면|연결|수집|로그|아무것도|대시보드).{0,14}(?:안|못)\s?(?:와|오|온|옴|떠|뜨|뜬|나|보|들어|되|돼|됨|잡|받)|(?:안|못)\s?(?:떠|뜨|나와|나오|보여|보이|들어와|잡혀)|연결.{0,5}(?:안|끊|실패|거부)|(?:오지|뜨지|나오지|보이지|들어오지|나타나지|되지)\s?않|(?:데이터|연결).{0,5}끊|목록에\s?(?:없|사라)|안\s?보임|반응이?\s?없|no data|nothing|refused|시간 초과/;
+const ADD = /추가(?!된|됐|되|한|로\s?확인)|붙이|붙여|붙일|설치(?!된|됐|되)|등록(?!된|됐|되)|연동|모니터링\s?(?:하|할|가능|방법|되)|감시\s?(?:하|할|방법)|지켜보(?:려|고|는|게)|지원(?:해|하|되|돼)|연결\s?(?:방법|하려|하고|하는\s?(?:방법|법)|해|은|을|할)|어떻게.{0,12}(?:연결|모니터링)|모니터링\s*$|깔(?:고|아|려|면)|도\s?(?:볼 수 있|되나|돼|될까|됩니까|가능)|까는\s?법|install|set ?up|monitor|\badd\b/;
+const ADDED = /추가|깔았|붙였|붙인|설치|등록|연동|연결|added|installed/, DID = /(?:추가|설치|등록|연동|연결)\s?(?:했|한|하고(?!\s?싶))|붙였|붙인|깔았|added|installed/;
 // 까닭을 묻는 말. 뒤의 것은 "느려지면 알려 줘"처럼 설정을 말할 때도 쓰여, 사용법의 낱말이 있으면 사용법으로 본다
-const WHY = /왜|원인|이유|고치|고쳐|해결|why/, TROUBLE = /느려|느린|느리|장애|급증|죽었|멈췄|높아|올라갔|에러|오류|넘었|처리해|slow/;
+const WHY = /왜|원인|이유|고치|고쳐|해결|why/, TROUBLE = /느려|느린|느리|장애|급증|죽었|멈췄|높아|올라갔|에러|오류|넘었|처리해|다운(?!면|되면)|slow/;
 // 지금의 값을 묻는 말: 사용법이 아니라 조사다
 const STATE = /어때|얼마나|얼마야|몇\s?(?:건|개|명|번|초|퍼센트|%)|보여\s?(?:줘|주)|정리해|알아봐|봐\s?줘|확인해|(?<!수\s?)있(?:어|나|니|었|습)|how (?:many|much)/;
-const WAY = /방법|사용법|하는\s?법|[가-힣]는\s?법|어디서|어디에서|어디에|어디로|어떻게|how (?:do|can|to)|where/;
+const WAY = /방법|어디\s?있|사용법|하는\s?법|[가-힣]는\s?법|어디서|어디에서|어디에|어디로|어떻게|how (?:do|can|to)|where/;
 // 사용법에 나오는 것과, 그것으로 하려는 일
-const THING = /알림|알려\s?(?:주게|주도록|줘)|기준|점검 (?:시간|예약)|보고서|대시보드|위젯|보관|백업|이중화|에이전트|사용자|계정|비밀번호|권한|2단계|인증서|https|소스맵|프로젝트|api 키|감사|템플릿|slack|웹훅|메일|텔레그램|(?<!(?:메모리|cpu|디스크|gpu)\s?)사용량|요금|다크|어두운|테마|글자|다시 보기|리플레이|상황판|느린 쿼리|쿼리 취소|실행 계획|프로세스|포트 감시|몰림|프로파일|대상|이름|ai |llm|ollama|모델/;
-const DO_IT = /바꾸|변경|올리|올려|내리|낮추|늘리|늘려|줄이|켜|끄|꺼|끌|멈추|중지|설정|만들|추가|등록|지우|지워|삭제|없애|받(?:고|으|을|게|는)|보내|잊|까먹|초기화|재설정|업데이트|공유|하려면|려면|싶|할 수|수 있|되나|가능|바뀌|누가/;
-const SEEK = /(?:어디서|어디에서|어디에|어디로).{0,14}(?:설정|바꾸|켜|끄|꺼|봐|보|하|만들|확인|있)|어떻게\s?(?:봐|보[나는면]|써|쓰|설정|바꾸|만들|켜|끄)|무엇을 할 수|뭘 할 수|뭐 할 수|where/;
+const THING = /알림|인증 애플|토큰|그룹|로그.{0,4}오래|watching.{0,4}데이터|데이터.{0,3}watching|접속하|로그 (?:파일|연결|추가|보관)|로그는|녹화|gpt|클로드|제미나이|동시 접속|락 걸린|password|알려\s?(?:주게|주도록)|면.{0,12}알려\s?줘|휴대폰|핸드폰|기준|점검 (?:시간|예약)|보고서|대시보드|위젯|보관|백업|이중화|에이전트|사용자|계정|비밀번호|권한|2단계|인증서|https|소스맵|프로젝트|api 키|감사|템플릿|slack|웹훅|메일|텔레그램|(?<!(?:메모리|cpu|디스크|gpu)\s?)사용량|요금|다크|어두운|테마|글자|다시 보기|리플레이|상황판|느린 쿼리|보이게|쿼리 취소|실행 계획|프로세스|포트 감시|몰림|프로파일|대상|이름|ai |llm|ollama|모델/;
+const DO_IT = /바꾸|잃어|묶|보관하|변경|올리|올려|내리|낮추|늘리|늘려|줄이|켜|끄|꺼|끌|멈추|중지|설정|만들|추가|등록|지우|지워|삭제|없애|받(?:고|으|을|게|는)|보내|잊|까먹|초기화|재설정|업데이트|공유|하려면|려면|싶|할 수|수 있|되나|가능|바뀌|누가|보이게/;
+const SEEK = /(?:어디서|어디에서|어디에|어디로).{0,14}(?:설정|바꾸|켜|끄|꺼|봐|보|하|만들|확인|있|넣|고치|고쳐|정해)|어떻게\s?(?:봐|보[나는면]|써|쓰|설정|바꾸|만들|켜|끄)|무엇을 할 수|뭘 할 수|뭐 할 수|where/;
 // prev: 바로 앞에서 대상 추가를 안내했으면 { name, q }. 이어서 "윈도우야", "도커로 돌고 있어"라고만 답해도 그 대상의 안내를 다시 준다
 function intent(q, list, prev) {
-  const s = same(q), hit = pick(low(q), list), os = osOf(q), place = placeOf(q);
+  const s = same(q), hit = pick(q, list), os = osOf(q), place = placeOf(q);
   const add = (more) => ({ add: true, what: q, ...more });
-  const carry = () => ({ what: !hit || hit.w < 200 ? `${prev.name} ${q}` : q, os: os || osOf(prev.q), place: place || placeOf(prev.q) });
-  const why = WHY.test(s), state = STATE.test(s) && !/방법|[가-힣]는\s?법|어디/.test(s), thing = THING.test(s);
-  if (/알림|메일|slack/.test(s) && /안\s?(?:와|오|옴|나|떠)|못\s?받/.test(s) && !/데이터/.test(s)) return { how: true }; // 알림이 안 온다: 받을 곳을 정했는지가 먼저다
-  const lost = LOST.test(s) && !/느려|느린|느리|로그인|로그에/.test(s) && (hit ? !/^(?!.*(?:추가|설치|등록|붙였|연결)).*에러/.test(s) : ADDED.test(s) || /목록|수집/.test(s) || /(?:^|까지|부터|갑자기|이제|지금)\s*(?:\S*[a-z0-9]\S*\s*)?데이터|데이터.{0,6}안\s?(?:들어|와|오|올)/.test(s));
-  if (lost) return { lost: true, ...(hit ? add() : prev ? add(carry()) : {}) };
-  if (prev && s.length < 60 && !why && !STATE.test(s.replace(/(?:돌고|쓰고|있는 데|서버에|에|안에)\s?있(?:어|습)\S*/g, '')) && !(thing && !hit)) {
-    if (/안\s?(?:되|돼|됨)/.test(s)) return { lost: true, ...add(carry()) };
-    if (hit || os || place) return add(carry());
+  const thing = THING.test(s), way = WAY.test(s), why = WHY.test(s) && !(thing && /어디|방법/.test(s)), state = STATE.test(s) && !/방법|[가-힣]는\s?법|어디/.test(s), trouble = TROUBLE.test(s);
+  if (/미수신/.test(s) && !/데이터/.test(s)) return { how: true }; // 알림이 안 온다: 받을 곳을 정했는지가 먼저다
+  // 데이터가 안 온다: 우리 서비스의 화면이나 기능이 안 된다는 말("상품 목록이 안 나와요")과 가린다
+  const gone = LOST.test(s) && !/느려|느린|느리|로그인|로그에|원인/.test(s), ours = /^(?:아무것도|데이터|목록)|(?:대상|에이전트|모니터링|수집|대시보드|watching|목록에|화면에|아무것도)|(?:까지|부터|갑자기|이제|지금|왜)\s*데이터|데이터.{0,6}(?:안\s?(?:들어|와|오|올)|끊)/.test(s);
+  const lost = gone && (DID.test(s) || ours || (hit && hit.w > 50 && /데이터|값|연결.{0,4}안|안\s?(?:보|떠|잡)/.test(s) && !/에러|화면/.test(s)) || (hit && /연결\s?(?:실패|거부)(?:라고|로)/.test(s)));
+  // 바로 앞의 안내에 이어서 물은 것. 다른 대상의 이름을 말했으면 새 질문이다
+  const rest = low(q).replace(/윈도우|윈도|windows|리눅스|linux|우분투|ubuntu|macos|맥북|도커|컨테이너|docker|(?:다른|같은|이|내)\s?(?:pc|컴퓨터|서버)|원격/g, ' '), other = pick(rest, list), fresh = other && !(other.kind === 'server' && (os || place) && !ADD.test(s));
+  const carry = () => { const was = pick(prev.name, list) || {}, near = !fresh || (other.kind && other.kind === was.kind); return { what: fresh ? q : `${prev.name} ${q}`, os: os || (near ? osOf(prev.q) : undefined), place: place || (near ? placeOf(prev.q) : undefined) }; };
+  if (lost) return { lost: true, ...(hit && (fresh || !prev) ? add() : prev ? add(carry()) : {}) };
+  const asks = STATE.test(s.replace(/(?:돌고|쓰고|있는 데|서버에|에|안에)\s?있(?:어|습)\S*/g, ''));
+  if (prev && s.length < 60 && !why && !asks && !trouble && !(thing && !(ADD.test(s) && other))) {
+    if (/^(?:그래도|아직도?|여전히|근데|그런데|해\s?봤는데|했는데)?\s*(?:연결이?\s?)?안\s?(?:되|돼|됨)/.test(s)) return { lost: true, ...add(carry()) };
+    if (fresh ? ADD.test(s) || s.length < 20 : os || place) return add(carry());
   }
   if (why || /로그에.*보이/.test(s)) return null;
-  if (thing && !(hit && ADD.test(s) && !/알림|기준|사용자|계정|조건|프로세스|포트 감시|보고서|대시보드|소스맵|템플릿|프로젝트|업데이트|api 키|점검|이름|권한|삭제|지우/.test(s)) && !(ADD.test(s) && /대상|에이전트/.test(s) && !DO_IT.test(s.replace(/추가|등록|설치|하려면|려면|싶|할 수|수 있/g, ''))) && (WAY.test(s) || (DO_IT.test(s) && !state)) && !(state && !WAY.test(s))) return { how: true };
+  if (trouble && !way && !/알림|기준|느린 쿼리|되면|싶|려면|수 있/.test(s)) return null; // "사용자 추가 API 에서 에러가 나"
+  // "장바구니 추가가 안 돼요": 우리 서비스의 기능이다
+  if (/안\s?(?:돼|되|됨)|(?:하|누르)면.{0,8}(?:에러|느려)/.test(s) && !thing) return null;
+  const setting = /알림|기준|사용자|계정|조건|프로세스|포트 감시|보고서|대시보드|소스맵|템플릿|프로젝트|업데이트|api 키|점검|이름|권한|삭제|지우|로그|비밀번호.{0,8}(?:바꾸|바뀌|변경|잊|잃|재설정|초기화)/.test(s);
+  if (thing && !(hit && ADD.test(s) && !setting) && !(ADD.test(s) && /대상|에이전트/.test(s) && !DO_IT.test(s.replace(/추가|등록|설치|하려면|려면|싶|할 수|수 있/g, ''))) && (way || (DO_IT.test(s) && !state) || /(?:있나요?|있어요?|있습니까|되나요?)\??$/.test(s) && /다크|테마|글자|이중화|보고서|백업|2단계|상황판|리플레이|텔레그램|웹훅/.test(s)) && !(state && !way && !/있나|있어|있습/.test(s))) return { how: true };
   if (state && !/수\s?있|가능|지원/.test(s)) return null;
-  if (TROUBLE.test(s) && !WAY.test(s)) return null;
-  if (ADD.test(s) && !DID.test(s) && (hit || /대상|에이전트|무엇|무얼|뭐|뭘/.test(s) || words(s).every((w) => ADD.test(w)))) return add();
-  if (TROUBLE.test(s) && !SEEK.test(s)) return null;
+  if (trouble && !way && !(hit && ADD.test(s) && /수\s?있/.test(s))) return null;
+  if (ADD.test(s) && !DID.test(s) && (hit || /대상|에이전트|무엇|무얼|뭐|뭘|추가할 수 있|지원(?:해|하|되)/.test(s) || words(s).every((w) => ADD.test(w)))) return add();
+  if (trouble && !SEEK.test(s)) return null;
   if (/방법|사용법|[가-힣]는\s?법|how (?:do|can|to)/.test(s) ? !/줄이/.test(s) : SEEK.test(s) && !/refused|에러가 보|보이는데/.test(s)) return { how: true };
-  return ADD.test(s) && !DID.test(s) && !/줄이/.test(s) ? add() : null;
+  return null;
 }
 
 // ---------- 연결 상태 ----------

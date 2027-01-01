@@ -162,16 +162,16 @@
   $('addGuide').addEventListener('change', (e) => { const k = e.target.dataset.ck; if (k && S) { S[k] = e.target.checked; fill(); } });
   $('addGuide').addEventListener('input', (e) => { if (e.target.id === 'urlAddr') $('urlName').placeholder = hostOf(e.target.value) || 'example.com'; });
   // http:// 를 빼고 적었으면 채운다. 숫자 주소 · 포트가 붙은 주소 · localhost 는 사내 주소일 때가 많아 http 로 본다
-  const URL_FAIL = '응답 코드가 400 이상이거나 8초 안에 응답이 없으면 실패로 봅니다. https 주소는 인증서 만료일도 함께 지켜봅니다.';
   const tcpMode = () => { const b = document.querySelector('#urlForm [data-uhow=tcp]'); return !!b && b.getAttribute('aria-pressed') === 'true'; };
   $('addGuide').addEventListener('click', (e) => {
     const b = e.target.closest('[data-uhow]');
     if (!b) return;
     for (const x of b.parentNode.children) x.setAttribute('aria-pressed', x === b);
     const tcp = tcpMode();
-    $('urlHow').textContent = tcp ? 'DB · 메일 서버처럼 웹이 아닌 것의 포트에 연결되는지만 봅니다. 아무 내용도 보내지 않습니다.' : '웹페이지나 API 가 제대로 응답하는지 봅니다.';
-    $('urlAddr').placeholder = tcp ? '192.168.0.10:5432' : 'https://example.com';
-    $('urlFail').textContent = tcp ? '8초 안에 연결되지 않으면 실패로 봅니다.' : URL_FAIL;
+    const w = AddGuide.URL_HOW[tcp ? 'tcp' : 'web'];
+    $('urlHow').textContent = w.how;
+    $('urlAddr').placeholder = w.addr;
+    $('urlFail').textContent = w.fail;
     $('urlExpect').closest('label').hidden = tcp;
     $('urlName').placeholder = hostOf($('urlAddr').value) || (tcp ? '192.168.0.10:5432' : 'example.com');
   });
