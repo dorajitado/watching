@@ -40,9 +40,9 @@ location / {
 
 ## 문서
 
-- [설치 및 서버 모니터링 안내 (PDF)](docs/watching-guide.pdf)
+- **사용자 가이드**: 대시보드 왼쪽 아래 "사용자 가이드". 설치, 화면 읽는 법, 상황별로 찾는 순서를 화면 사진과 함께 적었습니다. 각 화면의 "? 사용법"은 그 화면의 설명을 엽니다. 켜기 전에는 [PDF](docs/watching-guide.pdf)로 봅니다
 - 대상별 붙이는 방법: 대시보드의 "＋ 대상 추가"
-- 웹서버 · 메시지 큐 · 캐시 · 컨테이너(미들웨어)와 템플릿 만드는 법: [안내](docs/watching-guide.pdf)의 8장
+- 웹서버 · 메시지 큐 · 캐시 · 컨테이너(미들웨어)와 템플릿 만드는 법: 사용자 가이드의 "미들웨어" 장
 - 만든 기능과 남은 기능: 대시보드 주소 뒤에 `#/roadmap` 을 붙여 엽니다 (개발용 목록이라 메뉴에는 없습니다)
 - OpenTelemetry 에이전트: `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT=<수집 서버>/v1/traces`, `OTEL_EXPORTER_OTLP_PROTOCOL=http/json`, `OTEL_EXPORTER_OTLP_HEADERS=x-watching-key=<프로젝트 키>`
 
@@ -71,7 +71,7 @@ location / {
 
 코드는 고치지 않습니다. 그만두려면 앞에 붙인 것을 빼고 `watching` 폴더를 지웁니다. `watching/watching.env`(윈도우는 `env.cmd`)에는 프로젝트 키가 들어 있습니다. git 에는 저절로 제외되지만, 다른 방법으로 폴더를 나눠 줄 때는 빼고 주세요.
 
-- **Java**: 11 이상에서 기록합니다. 그보다 낮은 버전에서는 안내 한 줄만 남기고 애플리케이션은 평소처럼 뜹니다. Tomcat 은 `bin/setenv.sh`, JBoss(WildFly)는 `bin/standalone.conf` 로 붙입니다(화면에 나옵니다).
+- **Java**: 11~23 에서 기록합니다. 11 보다 낮은 버전에서는 안내 한 줄만 남기고 애플리케이션은 평소처럼 뜹니다. Tomcat 은 `bin/setenv.sh`, JBoss(WildFly)는 `bin/standalone.conf` 로 붙입니다(화면에 나옵니다).
 - **브라우저 화면과 잇기**: 웹페이지에 브라우저 스크립트를 넣어 두면, 화면에서 부른 요청이 서버 쪽 기록과 저절로 이어집니다. 서버의 에이전트가 응답의 `Server-Timing` 에 요청 번호를 적는 방식입니다. 끄기: `WATCHING_RUM_LINK=0`.
 - **로그**: 콘솔에 찍는 로그를 저절로 모으고, 그 줄을 남긴 요청과 이어 줍니다 (Java 의 Logback · Log4j2 · java.util.logging, Node.js 의 console · pino · winston · morgan, Python 의 logging · print). 파일에만 남기는 로그는 서버 에이전트가 읽게 합니다. 끄기: `WATCHING_LOGS=0`
 - **실제로 돌려 확인한 것**: Spring Boot 3.3(JDK 21) · 2.7(JDK 11, systemd 서비스), Tomcat 10.1(JSP · 서블릿), WildFly 42(서블릿 · JAX-RS · EJB), Express(CommonJS · ESM), Flask · Django(gunicorn), FastAPI(uvicorn). DB 드라이버: PostgreSQL JDBC, pg, mysql2, psycopg(비동기 포함), asyncpg(SQLAlchemy 포함), PyMySQL, aiomysql
@@ -90,7 +90,7 @@ location / {
 | `WATCHING_METHODS=com.shop.*` | 적어 준 것만 기록합니다 (Java 는 패키지 · 클래스, Node.js · Python 은 파일이나 함수 이름). 쉼표로 여러 개 |
 | `WATCHING_METHODS_IGNORE=...` | 적어 준 것은 뺍니다 |
 
-한계: Python 3.11 이하와 JDK 24 이상에서는 함수 흐름이 나오지 않습니다. Node.js 의 ESM(`import`) 앱은 22.15 이상이 필요합니다. Java 에서 다른 스레드로 넘긴 일(@Async, CompletableFuture)은 그 요청에 이어지지 않습니다. JDK 에 들어 있는 간이 서버(`com.sun.net.httpserver`)에서 답을 다른 스레드로 미루는 요청은 처음 스레드가 돌아온 때까지만 잽니다 (Tomcat · Jetty · Undertow 같은 서블릿 서버는 답이 나갈 때까지 잽니다).
+한계: Python 3.11 이하에서는 함수 흐름이 나오지 않습니다. JDK 24 이상에서는 요청과 SQL 을 추적하지 못하고 런타임 지표를 보냅니다 (추적은 JDK 11~23). Node.js 의 ESM(`import`) 앱은 22.15 이상이 필요합니다. Java 에서 다른 스레드로 넘긴 일(@Async, CompletableFuture)은 그 요청에 이어지지 않습니다. JDK 에 들어 있는 간이 서버(`com.sun.net.httpserver`)에서 답을 다른 스레드로 미루는 요청은 처음 스레드가 돌아온 때까지만 잽니다 (Tomcat · Jetty · Undertow 같은 서블릿 서버는 답이 나갈 때까지 잽니다).
 
 ### 요청 정보: 어떤 요청이 어떻게 왔나
 
@@ -209,10 +209,10 @@ node collector/reset-password.js <이름>   # 임시 비밀번호 만들기
 
 ## 수집 서버 두 대로 운영하기 (이중화)
 
-한 대가 죽어도 모니터링이 이어지게 하려면 컴퓨터를 한 대 더 준비합니다.
+한 대가 죽어도 모니터링이 이어지게 하려면 컴퓨터를 한 대 더 준비합니다. 두 서버 모두 다른 컴퓨터의 접속을 받아야 합니다 (`"host": "0.0.0.0"`).
 
 1. 대시보드의 **관리 → 수집 서버 → 이중화** 에서 **예비 서버 연결하기** 를 누릅니다.
-2. 두 번째 컴퓨터에 이 폴더를 복사하고, 화면에 나온 명령을 실행합니다. (`node collector/join.js <주 서버 주소> <한 번 쓰는 코드>`)
+2. 두 번째 컴퓨터에 이 폴더를 복사하고(`collector/data` 와 `collector/project.json` 은 빼고), 화면에 나온 명령을 실행합니다. (`node collector/join.js <주 서버 주소> <한 번 쓰는 코드>`)
 3. 화면이 "따라오는 중"으로 바뀌면 끝입니다. 두 번째 컴퓨터에서도 다음부터는 평소처럼 `node collector/server.js` 로 켭니다.
 
 - 주 서버가 죽으면 10~15초 뒤 예비 서버가 이어받습니다. 에이전트는 예비 서버의 주소를 저절로 배우므로 고칠 것이 없습니다.
@@ -243,7 +243,7 @@ node collector/reset-password.js <이름>   # 임시 비밀번호 만들기
 | `browser/` | 브라우저: 수신(`rum`), 소스맵(`sourcemap`), 접속 지역(`geo`) |
 | `app/` | 애플리케이션: 통계(`stats`), 몰리는 요청 막기(`control`), 프로파일(`profiles`), 배포 비교(`releases`), 추적 다듬기(`trace`), 부른 쪽(`caller`), 같은 예외 묶기(`errkey`) |
 | `alert/` | 알림: 판단(`alerts`), 기준(`rules`), 고를 수 있는 지표(`custom-metrics`), 이상 탐지(`anomaly`), 웹훅 · 메일(`mailer`, `mail-template`) |
-| `ai/` | AI 조사: 질문을 맡아 조사 이끌기 · 설정 · 한도(`agent`), 늘 주는 지시(`prompt`), 쓸 수 있는 조회(`tools`, 읽기만), 사용법과 대상 추가 안내(`guide`. 글은 `web/views/admin/add-guide.js` · `web/menu.js` · 설명서에서 읽음), LLM 마다 다른 통신(`providers`), 보내기 전에 가리기(`mask`), 답의 숫자 견주기(`numbers`) |
+| `ai/` | AI 조사: 질문을 맡아 조사 이끌기 · 설정 · 한도(`agent`), 늘 주는 지시(`prompt`), 쓸 수 있는 조회(`tools`, 읽기만), 사용법과 대상 추가 안내(`guide`. 글은 `web/views/admin/add-guide.js` · `web/menu.js` · 사용자 가이드 `web/guide/` · 이 README 에서 읽음), LLM 마다 다른 통신(`providers`), 보내기 전에 가리기(`mask`), 답의 숫자 견주기(`numbers`) |
 | `report/` | 보고서(`report`, `report-kinds`), 예방 점검(`checkup`) |
 | `ha/` | 이중화: 주 서버 쪽(`ha`), 예비 서버로 돌 때(`standby`), 저장 내용 따라 적기(`ha-log`), 두 서버 사이의 암호화 통신(`ha-net`) |
 | `ops/` | 운영: 감사 기록 · 사용량(`ops`), 상태 확인 주소(`/health`) · 살아 있다는 신호 · 백업 · 인증서 만료 확인(`upkeep`, `backup-worker`) |
@@ -260,7 +260,10 @@ node collector/reset-password.js <이름>   # 임시 비밀번호 만들기
 | `alert/`, `report/` | 알림 기록 · 조건 · 브라우저 알림 / 보고서 · 예방 점검 · 내 대시보드 · 지표 탐색 · 상황판 |
 | `ai/` | AI 에게 묻기(오른쪽 칸), AI 조사 설정 |
 | `admin/` | 대상 추가, 에이전트, 수집 서버, 이중화, 프로젝트, API 키, 빠른 찾기 |
+| `guide/` | 사용자 가이드: 글을 화면으로 바꾸기(`guide-md`, AI 조사와 PDF 도 함께 씀), 차례 · 찾기 · 사진 크게 보기(`guide-view`) |
 | `roadmap/` | 개발 항목, 제품 비교 |
+
+가이드의 글은 `web/guide/*.md`, 사진은 `web/guide/img/` 에 있습니다. 화면을 바꾸면 그 장의 글과 사진도 함께 고치고 `node docs/make-pdf.js` 로 PDF 를 다시 만듭니다. 글 쓰는 법은 `web/views/guide/guide-md.js` 맨 위에 있습니다.
 
 ## 에이전트의 구성
 

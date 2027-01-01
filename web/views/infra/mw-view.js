@@ -315,6 +315,6 @@
   // ---------- 템플릿 ----------
   function renderFile() {
     if (!V) return;
-    $('mwFile').innerHTML = `<div class="panel guide"><h2>${esc(V.product)} 템플릿 <span class="note mono">templates/${esc(V.file)}</span></h2><p class="note">이 화면은 아래 파일 하나로 만들어집니다. 새 프로그램은 이런 파일을 <span class="mono">collector/data/templates</span> 폴더에 하나 더 넣으면 "대상 추가" 목록에 나타나고, 코드는 고치지 않습니다. 적는 방법은 설명서의 "미들웨어" 장에 있습니다.</p><pre>${esc(V.raw || '파일이 없습니다')}</pre></div>`;
+    $('mwFile').innerHTML = `<div class="panel guide"><h2>${esc(V.product)} 템플릿 <span class="note mono">templates/${esc(V.file)}</span></h2><p class="note">이 화면은 아래 파일 하나로 만들어집니다. 새 프로그램은 이런 파일을 <span class="mono">collector/data/templates</span> 폴더에 하나 더 넣으면 "대상 추가" 목록에 나타나고, 코드는 고치지 않습니다. 적는 방법은 <a href="#/guide/mw-file">사용자 가이드의 "템플릿"</a>에 있습니다.</p><pre>${esc(V.raw || '파일이 없습니다')}</pre></div>`;
   }
 })();

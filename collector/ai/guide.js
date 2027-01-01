@@ -1,10 +1,10 @@
 // 사용법 안내: AI 가 "어떻게 추가해?", "알림 기준은 어디서 바꿔?" 같은 질문에 답할 때 읽는 글.
 // 글을 따로 적어 두지 않고 제품이 이미 가진 것을 그대로 읽는다. 그래서 화면이나 문서를 고치면 답도 함께 바뀐다.
 //   대상 추가      web/views/admin/add-guide.js (화면과 같은 파일) · 미들웨어는 템플릿(collector/templates)
-//   그 밖의 사용법  docs/guide.html · README.md · web/menu.js (화면마다의 설명)
+//   그 밖의 사용법  web/guide/*.md (화면의 "사용자 가이드"와 같은 글) · README.md · web/menu.js (화면마다의 설명)
 // 프로젝트 키 · 비밀번호는 여기에 들어오지 않는다: 빈칸 표시로 명령을 만들고, 키가 든 명령은 화면에서 복사하게 한다.
 const fs = require('node:fs'), path = require('node:path');
-const AddGuide = require('../../web/views/admin/add-guide.js');
+const AddGuide = require('../../web/views/admin/add-guide.js'), GuideMd = require('../../web/views/guide/guide-md.js');
 const { AGENT_UPDATE, ADMIN_SAY, MENUS, MORE_TABS, MORE_SAY, DO, ASKED, HOW_MORE, ADMIN_DOES, MENU_HINT, ADMIN_MENU, PAGE_DESC, PAGES, ALSO, ADMIN_ALSO } = require('../../web/menu.js');
 
 const { KINDS, URL_HOW, DB, SAMPLES, MW_WORDS, JOB_HOW, JOB_NOTE, jobCode } = AddGuide;
@@ -161,12 +161,11 @@ const noKey = (s) => s.replace(/\\\n\s*/g, ' ').split('\n').map((l) => (/<(?:키
 let DOCS = null;
 function docs() {
   if (DOCS) return DOCS;
-  const out = [], put = (from, title, body) => { if (body.length > 20 && !/의 구성$|^(폴더|문서|목차)$|아직 확인되지 않은/.test(title)) out.push({ title, body: clip(noKey(body), 1600), from }); };
+  const out = [], put = (from, title, body, head) => { if (body.length > 20 && !/의 구성$|^(폴더|문서|목차)$|아직 확인하지 못한/.test(title)) out.push({ title, body: clip(noKey(body), 1600), from, head, also: head && same(head) }); };
   const file = (f) => { try { return fs.readFileSync(path.join(ROOT, f), 'utf8'); } catch { return ''; } };
-  const h = file('docs/guide.html').replace(/^[\s\S]*?<body[^>]*>/, '').split(/(?=<h[23]\b)/);
-  let top = '';
-  for (const x of h.slice(1)) { const m = /^<h([23])[^>]*>([\s\S]*?)<\/h\1>([\s\S]*)$/.exec(x); if (!m) continue; const t = plain(m[2]).replace(/^\d+\.\s*/, ''); if (m[1] === '2') top = t; put('설치 안내', m[1] === '2' ? t : `${top} > ${t}`, plain(m[3])); }
-  let fence = false, cur = null; top = '';
+  // 장의 짧은 머리글은 답이 되지 못하면서 "서버" 같은 제목만으로 앞자리를 차지한다. 용어 표도 제목으로는 찾지 않는다
+  for (const c of GuideMd.IDS) for (const x of GuideMd.sections(file(`web/guide/${c}.md`), c)) if (x.title !== x.top || x.text.length > 300) put('사용자 가이드', c === 'words' || x.title === x.top ? x.top : `${x.top} > ${x.title}`, x.text, c === 'words' ? '' : x.title);
+  let fence = false, cur = null, top = '';
   for (const l of file('README.md').split('\n')) {
     if (/^```/.test(l)) fence = !fence;
     const m = !fence && /^(#{2,3})\s+(.+)/.exec(l);
@@ -200,7 +199,7 @@ const parts = (w) => (/^[0-9a-z]+$/.test(w) ? [w] : [...w].length < 2 ? [] : [..
 const KIND_SAID = { app: /애플리케이션|자바|java|node|파이썬|python|톰캣|tomcat/, server: /서버(?!\s?(?:호출|맵))/, db: /db|데이터베이스|쿼리|postgres|mysql|maria|oracle|mssql|sql server/, mw: /미들웨어|nginx|apache|아파치|redis|레디스|kafka|카프카|rabbitmq|haproxy|iis|mongo|몽고|elastic|엘라스틱/, web: /브라우저|사이트|방문자|웹페이지|화면 다시/, job: /정기 작업|배치|크론|cron/, net: /네트워크 장비|스위치|라우터/, game: /게임|유니티|unity/, url: /url|주소/ };
 const login = (s) => s.replace(/로그(?=인|아웃)/g, '로긴').replace(/메모리/g, '메머리'); // 로그인은 로그가 아니고, 메모리는 메모가 아니다
 function find(q, list, n) {
-  const s = same(q), want = [...new Set(words(q).flatMap(parts))].filter((g) => !COMMON.has(g)), said = s.replace(/[^0-9a-z가-힣]/g, ''), text = list.map((d) => [low(`${d.title} ${d.also || ''}`), low(d.body)]);
+  const s = same(q), want = [...new Set(words(q).flatMap(parts))].filter((g) => !COMMON.has(g)), said = s.replace(/[^0-9a-z가-힣]/g, ''), raw = low(q).replace(/[^0-9a-z가-힣]/g, ''), text = list.map((d) => [low(`${d.title} ${d.also || ''}`), low(d.body)]);
   const rare = new Map(want.map((g) => [g, Math.log(1 + list.length / (1 + text.filter(([t, b]) => t.includes(g) || b.includes(g)).length))])), kinds = Object.keys(KIND_SAID).filter((k) => KIND_SAID[k].test(s));
   // 사람들이 묻는 말이 모두 들어 있으면 낱말이 몇 개 겹친 것보다 확실하다. 길게 맞은 것이 먼저다
   const asked = (d) => Math.max(0, ...(d.asked || '').split('|').filter(Boolean).map((p) => {
@@ -211,13 +210,28 @@ function find(q, list, n) {
   }));
   return list.map((d, i) => {
     const title = low(d.name || d.title).replace(/[^0-9a-z가-힣]/g, ''), hit = asked(d);
+    const head = low(d.head || '').replace(/[^0-9a-z가-힣]/g, ''), named = head.length > 4 && raw.includes(head); // 가이드의 절 제목을 그대로 물었다 ("알림이 안 와요")
     let p = want.reduce((x, g) => x + rare.get(g) * ((text[i][0].includes(g) ? 3 : 0) + Math.min(3, text[i][1].split(g).length - 1) * 0.6), 0) + (title.length > 1 && said.includes(title) ? 6 : 0); // 화면의 이름을 그대로 말했으면 그 화면이 먼저다
     if (d.kind) p *= kinds.includes(d.kind) ? 1.4 : hit ? 1 : 0.5;
-    return [p + hit, d, hit, !!p && title.length > 1 && said.includes(title) && (!d.kind || (title.length > 2 && d.kind !== 'game') || kinds.includes(d.kind)) && title !== '대상추가' && title !== '사용량'];
+    return [p + hit + (named ? 6 : 0), d, hit, named || !!p && title.length > 1 && said.includes(title) && (!d.kind || (title.length > 2 && d.kind !== 'game') || kinds.includes(d.kind)) && title !== '대상추가' && title !== '사용량'];
   }).filter(([p]) => p > 4).sort((a, b) => !!(b[2] || b[3]) - !!(a[2] || a[3]) || b[2] - a[2] || b[0] - a[0]).slice(0, n); // 묻는 말이나 화면의 이름이 맞은 것이 낱말만 겹친 것보다 먼저다
 }
+// "iowait 가 뭐야?": 가이드의 용어 표에서 그 말의 줄만 준다
+let TERMS = null;
+const ASKS = '(?:\\s*\\))?\\s*(?:은|는|이|가|란|이란|을|를)?\\s*(?:\\?|$|뭐(?:야|예|에|지|냐|죠|\\?|$)|뭔(?:가|지|데)|무엇(?:인|이)|(?:무슨\\s*)?(?:뜻|말(?:이|인))|의미|설명|알려)'; // 말 바로 뒤에서 뜻을 물을 때만. "뭐부터 봐야 해?"는 뜻을 묻는 말이 아니다
+function terms(q) {
+  if (!TERMS) {
+    let md = ''; try { md = fs.readFileSync(path.join(ROOT, 'web/guide/words.md'), 'utf8'); } catch { /* 가이드가 없는 배포 */ }
+    TERMS = [...md.matchAll(/^\|\s*([^|]+?)\s*\|\s*(.+?)\s*\|$/gm)].map((m) => [GuideMd.plain(m[1]), GuideMd.plain(m[2])]).filter(([a]) => a !== '말' && !/^-+$/.test(a)).map(([a, b]) => {
+      const w = low(a).split(/[(),·]/).map((x) => x.trim()).filter(Boolean).map((x) => x.replace(/[.*+?^${}|[\]\\]/g, '\\$&').replace(/[\s_]+/g, '[\\s_]*')).join('|');
+      return [`${a}: ${b}`, new RegExp(`(?<![0-9a-z가-힣])(?:${w})${ASKS}|what(?:'s| is| does)\\s+(?:an? |the )?(?:${w})(?![a-z])`)];
+    });
+  }
+  const hit = TERMS.filter(([, re]) => re.test(low(q).trim())).map(([t]) => t);
+  return hit.length ? [{ title: '용어', body: hit.join('\n') }] : [];
+}
 function howTo(q, open, admin = true) {
-  const places = PLACES.filter((p) => (!p.page || open(p.page)) && (admin || !p.adminOnly)), got = find(q, places, 4), doc = find(q, docs(), 3).map(([, d]) => d);
+  const places = PLACES.filter((p) => (!p.page || open(p.page)) && (admin || !p.adminOnly)), got = find(q, places, 4), doc = [...terms(q), ...find(q, docs(), 4).map(([, d]) => d)];
   // 맞다고 볼 근거가 약하면 그 화면이라고 말하지 않는다
   const sure = got.length && (got[0][2] || got[0][3]), at = got.map(([, d]) => d), first = sure ? at[0] : null;
   const shut = !admin && PLACES.find((p) => p.adminOnly && find(q, [p], 1).some(([, , hit]) => hit)); // 관리자만 하는 일을 보기 전용인 사람이 물었다

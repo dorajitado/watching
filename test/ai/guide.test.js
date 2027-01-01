@@ -160,7 +160,16 @@ test('있던 데이터가 없어졌다는 말은 장애다: 추가 안내를 하
 test('추가 안내 뒤: 이름과 "추가 · 등록"이 나와도 하려는 말이 아니면 조사다', () => {
   ask({ null: ['web-01 에서 회원 등록이 이상해', 'web-01 에 디스크 추가했더니 이상해', 'api-01 에 등록 요청이 몰려'], 'add server': ['web-03 도 추가하려고', 'web-03 도 등록해줘'] }, { name: '서버', q: '서버 추가 방법' });
   assert.ok(guide.intent('서버 등록했는데 데이터가 하나도 없어', list, null).lost);
-  assert.deepEqual(guide.howTo('알림이 안 와요', () => true, true).data.설명서.map((d) => d.제목), ['알림 받기'], '"외부 수신"은 관계없다');
+  // 사용자 가이드의 절 제목을 그대로 묻거나 다른 말로 물으면 그 절이 먼저다
+  for (const [q, t] of [['알림이 안 와요', '상황별로 찾기 > 알림이 안 와요'], ['메일이 안 옴', '상황별로 찾기 > 알림이 안 와요'], ['서비스가 느려요', '상황별로 찾기 > 서비스가 느려요'], ['연결이 안 될 때', '대상 추가하기 > 연결이 안 될 때'], ['데이터 저장 폴더를 바꾸려면?', '운영하기 > 포트, 저장 폴더 같은 설정 바꾸기'], ['지난 시간 데이터는 어떻게 봐?', '화면 기본 사용법 > 기간 고르기: 지난 시간 보기'], ['윈도우 에이전트 옵션 알려줘', '대상 추가하기 > 서버']]) {
+    const l = guide.howTo(q, () => true, true).data.설명서.map((d) => d.제목);
+    assert.equal(l[0], t, q); assert.ok(!l.some((x) => /외부 수신/.test(x)), '"외부 수신"은 관계없다');
+  }
+  for (const [q, re] of [['수집 서버 포트 바꾸는 방법', /WATCHING_PORT/], ['예비 서버 연결하는 방법', /예비 서버 연결하기/], ['에이전트 자동 업데이트 켜는 방법', /--auto-update/]]) assert.match(JSON.stringify(guide.howTo(q, () => true, true).data.설명서), re, q);
+  // 용어를 물으면 그 말의 줄을 준다. 다른 질문에는 끼어들지 않는다
+  for (const [q, re] of [['iowait 가 뭐야?', /^iowait: /], ['TPS 가 뭐야?', /^TPS: /], ['갭이 뭐야?', /^갭: /], ['데드락이 뭐야?', /^교착 상태/], ['apdex 가 뭔가요?', /^Apdex/], ['DB 락이 뭐야?', /^락: /], ['힙이 뭐야?', /^힙 메모리/], ['time wait 무슨 뜻이야?', /^TIME_WAIT/], ['iowait 설명해줘', /^iowait/]]) { const d = guide.howTo(q, () => true, true).data.설명서[0]; assert.equal(d.제목, '용어', q); assert.match(d.내용, re, q); }
+  for (const q of ['로그 어디서 봐?', '응답시간이 느린데 뭐부터 봐야 해?', '대상 추가할 때 무엇이 필요해?', '에러율이 갑자기 올랐는데 무슨 일이야?', '에이전트 설치가 안 되는데 뭐가 문제야?', '수집 서버 백업은 뭐로 해?']) assert.notEqual(guide.howTo(q, () => true, true).data.설명서[0].제목, '용어', q);
+  assert.ok(!JSON.stringify(guide.howTo('이 가이드에서 아직 확인하지 못한 것', () => true, true).data.설명서).includes('아직 확인하지 못한 것'));
 });
 
 test('화면 안내는 읽는 순서를 탭 이름처럼 보이게 적지 않는다', () => {
