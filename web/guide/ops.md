@@ -35,7 +35,7 @@
    ```
    docker compose run --rm collector node collector/make-cert.js monitor.example.com 10.0.0.5
    ```
-2. `WATCHING_ALLOW_HTTP` 줄을 지우고, 포트를 `"7700:7700"` 으로 바꾸고, `WATCHING_TLS` 와 `WATCHING_PUBLIC_URL` 줄을 켭니다.
+2. `WATCHING_ALLOW_HTTP` 줄을 지우고, 포트를 `"7700:7700"` 으로 바꾸고, `WATCHING_TLS` 와 `WATCHING_PUBLIC_URL` 줄을 켭니다. 주소에는 실제 이름이나 IP 를 적습니다.
 3. `docker compose up -d` 로 다시 켭니다.
 
 직접 만든 인증서라 브라우저에는 경고가 먼저 뜹니다. {add}의 설치 명령은 화면에 적힌 확인값과 인증서를 견준 뒤에 연결하도록 저절로 바뀝니다. 공인 인증서가 있으면 `WATCHING_TLS_CERT` 와 `WATCHING_TLS_KEY` 로 파일을 정합니다.
