@@ -174,10 +174,12 @@ async function run(name, a, ctx) {
 
   if (name === 'app_stats' || name === 'app_errors') {
     const n = target('app', text('name')), d = await get(`/api/app/${enc(n)}/stats?${span}`);
-    if (name === 'app_errors') return give(`${n} 에러`, see('app', n, 'err', '에러'), { 기간, 전체_요청: d.total, 에러: d.errors.length ? d.errors.slice(0, 20).map((e) => drop({ 내용: clip(e.message, 400), 횟수: e.count, 처음: at(e.first), 마지막: at(e.last), 기능: e.service, 예: e.id })) : '없음', 기능별: d.services.filter((s) => s.errors).slice(0, 12).map((s) => ({ 기능: s.service, 요청: s.count, 에러: s.errors })) });
+    // 요청 기록은 통계보다 먼저 지워진다. 지워진 때를 "에러가 없었다"고 말하지 않도록 화면과 같이 밝힌다
+    const gone = d.txFrom >= d.to && d.total > 0, 기록이_남은_때 = gone ? '이 기간의 요청 기록은 보관 기간이 지나 지워졌습니다' : d.long ? `${at(d.txFrom)}부터. 그 앞의 에러 내용 · SQL · 외부 호출은 지워져 여기에 없습니다` : '';
+    if (name === 'app_errors') return give(`${n} 에러`, see('app', n, 'err', '에러'), { 기간, 기록이_남은_때, 전체_요청: gone ? d.total : d.seen ?? d.total, 에러: gone ? '알 수 없음 (기록이 지워짐)' : d.errors.length ? d.errors.slice(0, 20).map((e) => drop({ 내용: clip(e.message, 400), 횟수: e.count, 처음: at(e.first), 마지막: at(e.last), 기능: e.service, 예: e.id })) : '없음', 기능별: d.services.filter((s) => s.errors).slice(0, 12).map((s) => ({ 기능: s.service, 요청: s.count, 에러: s.errors })) });
     const by = (x) => (x.count || 0) * (x.avg || 0), sort = (l) => [...(l || [])].sort((x, y) => by(y) - by(x));
     return give(`${n} 통계`, see('app', n, 'stats', '통계'), {
-      기간, 전체_요청: d.total,
+      기간, 기록이_남은_때, 전체_요청: d.total,
       기능: sort(d.services).slice(0, 15).map((s) => drop({ 기능: s.service, 횟수: s.count, 평균_ms: r2(s.avg), p95_ms: r2(s.p95), 최대_ms: r2(s.max), 에러: s.errors, 그중_SQL_평균_ms: r2(s.sqlAvg), 그중_외부호출_평균_ms: r2(s.apiAvg) })),
       SQL: sort(d.sqls).slice(0, 12).map((s) => drop({ SQL: clip(sqlShape(s.sql), 400), 곳: s.target, 횟수: s.count, 평균_ms: r2(s.avg), 최대_ms: r2(s.max), 에러: s.errors })),
       외부_호출: sort(d.apis).slice(0, 8).map((s) => drop({ 호출: clip(s.name || s.api || s.url, 200), 곳: s.target, 횟수: s.count, 평균_ms: r2(s.avg), 최대_ms: r2(s.max), 에러: s.errors })),
