@@ -16,6 +16,7 @@ function slopePerDay(points) {
   return den ? (num / den) * DAY : null;
 }
 
+const { upText } = require('../core/pct');
 module.exports = function createCheckup(S) {
   const { storage, targets, servers } = S;
   const pct = (v) => (v >= 10 ? Math.round(v) : Math.round(v * 10) / 10) + '%';
@@ -52,7 +53,7 @@ module.exports = function createCheckup(S) {
       const avg = (a) => (a.length ? a.reduce((x, y) => x + y, 0) / a.length : 0);
       const high = (a, lim) => (a.length ? (a.filter((v) => v >= lim).length / a.length) * 100 : 0);
       if (mem.length) {
-        const peak = Math.max(...mem), share = high(mem, 90);
+        const peak = Math.max(...mem, ...rows.map((r) => r.memMx).filter(Number.isFinite)), share = high(mem, 90);
         if (share >= 20) add('fail', '서버', tg, `메모리가 7일 중 ${pct(share)} 의 시간 동안 90% 를 넘었습니다`, `평균 ${pct(avg(mem))}, 가장 높았을 때 ${pct(peak)}. 메모리가 모자라면 프로그램이 강제로 종료되거나 서버 전체가 느려집니다.`, '"프로세스" 메뉴에서 메모리를 많이 쓰는 프로그램을 확인하고, 줄일 수 없으면 메모리를 늘리세요.');
         else if (peak >= 90) add('warn', '서버', tg, `메모리가 한때 ${pct(peak)} 까지 올랐습니다`, `평균은 ${pct(avg(mem))} 입니다. 순간적으로 몰릴 때 여유가 거의 없습니다.`, '그 시각에 무엇이 돌았는지 "지표 탐색"에서 확인하세요.');
         else add('ok', '서버', tg, `메모리 여유 충분 (평균 ${pct(avg(mem))}, 최고 ${pct(peak)})`, '');
@@ -108,9 +109,9 @@ module.exports = function createCheckup(S) {
       const tg = { kind: 'url', name: u.name };
       const r = storage.db.prepare('SELECT count(*) AS n, avg(ok) * 100 AS up, avg(CASE WHEN ok THEN ms END) AS ms FROM url_checks WHERE name = ? AND t BETWEEN ? AND ?').get(u.name, from, now) || {};
       if (!r.n) { add('info', 'URL', tg, '아직 확인한 기록이 없습니다', '', ''); continue; }
-      if (r.up < 99) add('fail', 'URL', tg, `7일 동안 접속 성공률 ${r.up.toFixed(2)}%`, `${r.n.toLocaleString()}번 확인한 것 중 ${Math.round(r.n * (100 - r.up) / 100)}번 실패했습니다.`, '실패한 시각을 "알림 기록"에서 확인하세요.');
-      else if (r.up < 99.9) add('warn', 'URL', tg, `7일 동안 접속 성공률 ${r.up.toFixed(2)}%`, '', '');
-      else add('ok', 'URL', tg, `접속 안정적 (성공률 ${r.up.toFixed(2)}%, 평균 ${Math.round(r.ms || 0)}ms)`, '');
+      if (r.up < 99) add('fail', 'URL', tg, `7일 동안 접속 성공률 ${upText(r.up)}`, `${r.n.toLocaleString()}번 확인한 것 중 ${Math.round(r.n * (100 - r.up) / 100)}번 실패했습니다.`, '실패한 시각을 "알림 기록"에서 확인하세요.');
+      else if (r.up < 99.9) add('warn', 'URL', tg, `7일 동안 접속 성공률 ${upText(r.up)}`, '', '');
+      else add('ok', 'URL', tg, `접속 안정적 (성공률 ${upText(r.up)}, 평균 ${Math.round(r.ms || 0)}ms)`, '');
     }
 
     // ---------- 풀리지 않은 알림 ----------

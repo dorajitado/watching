@@ -46,7 +46,7 @@ before(async () => {
     const t = Date.now();
     for (const p of ['/ok', '/ok', '/ok', '/ok', '/bad']) get(port, p).then((s) => seen.push({ t: Date.now(), p, s }));
     if (i === 90) siteUp = false;
-    if (i === 134 && browser) Promise.all([look('app/shop/dash', '#aKpis', '최근 1분 \\d', 'dash-live'), look('app/shop/map', '#topo', '초당', 'map-live'), look('home', '.page.on', '초당 처리[^]*shop', 'home-live'), look('app/shop/dash', '#summary', '최근 5초', 'sum-live')]).then((x) => { live = x; }, (e) => { error = e; });
+    if (i === 134 && browser) Promise.all([look('app/shop/dash', '#aKpis', '최근 1분 \\d', 'dash-live'), look('app/shop/map', '#topo', '초당', 'map-live'), look('home', '.page.on', '초당 처리[^]*shop', 'home-live'), look('app/shop/dash', '#summary', '최근 1분', 'sum-live')]).then((x) => { live = x; }, (e) => { error = e; });
     await sleep(Math.max(0, 500 - (Date.now() - t)));
   }
 }, { timeout: 180000 });
@@ -81,7 +81,7 @@ test('기간을 고르지 않은 화면: 대시보드 · 관계도 · 첫 화면
   about(num(/최근 1분 (\d+)건 중/, d), 600, 20, '최근 1분 건수'); about(num(/에러율[^\d]*([\d.]+) ?%/, d), 20, 0.5, '에러율');
   about(num(/초당 처리량 \(TPS\) ?([\d.]+)/, d), 10, 2.1, 'TPS'); about(num(/초당 ([\d.]+)건/, m), 10, 0.5, '관계도'); about(num(/모두 (\d+)번/, m), 600, 30, '관계도 건수');
   about(num(/초당 처리 \(5초\) ?([\d.]+)/, h), 10, 2.1, '첫 화면'); assert.match(h, /평균 응답 \(5초\)/); assert.match(h, /에러율 \(1분\)/);
-  assert.match(s, /최근 5초 동안 1초에 [\d.]+건을 처리했고/); assert.match(m.length ? d : '', /최근 5초/);
+  assert.match(s, /최근 1분 동안 [\d,]+건을 처리했고\(1초에 (9|10)\./); assert.match(m.length ? d : '', /최근 5초/);
 });
 
 test('디스크: 대시보드 · 목록 · 서버 화면 · 기록 · 보고서가 df 와 같다', { timeout: 60000 }, async () => {

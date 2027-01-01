@@ -76,7 +76,7 @@
     const [lv, lu] = sec(t.load);
     const [av, au] = sec(t.ajaxAvg);
     $('wKpis').innerHTML = kpiTiles([
-      ['지금 접속 중', live.users || 0, '곳', '화면을 열어 두고 있는 브라우저 탭 수'],
+      ['지금 접속 중', live.users || 0, '곳', '화면을 열어 둔 브라우저 탭 수 · 닫은 뒤 90초까지는 세어집니다'],
       ['방문', v.count, '곳', `${period()} · 화면을 ${t.pv}번 엶`],
       ['페이지 로딩 시간', t.loads ? lv : '–', t.loads ? lu : '', t.loads ? `평균 · 4번 중 3번은 ${fmtMs(t.loadP75)} 안에 끝남` : '새로 연 화면이 아직 없음', t.loads ? over(t.load, rule('web', 'load')) : undefined],
       ['화면 에러', t.errors, '건', t.errors ? `방문 ${t.sessions}곳 중 ${t.errSessions}곳에서 발생` : '없음', t.errors ? (live.err >= rule('web', 'jsErr') ? 'warning' : undefined) : 'ok'],
