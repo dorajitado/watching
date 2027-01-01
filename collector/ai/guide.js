@@ -204,7 +204,7 @@ function find(q, list, n) {
   const asked = (d) => Math.max(0, ...(d.asked || '').split('|').filter(Boolean).map((p) => {
     const [, flag, text] = /^([+!?^]*)(.*)$/.exec(p), mine = kinds.includes(d.kind);
     if ((flag.includes('!') && !mine) || (flag.includes('?') && kinds.length && !mine)) return 0;
-    const ok = text.includes('~') ? new RegExp((flag.includes('^') ? '^\\s*' : '') + text.replace(/~/g, '\\S{0,2}\\s?')).test(login(s)) : text.split(' ').every((w) => login(s).includes(login(w.replace(/_/g, ' '))));
+    const ok = text.includes('~') ? new RegExp((flag.includes('^') ? '^\\s*' : '') + login(text).replace(/~/g, '\\S{0,2}\\s?')).test(login(s)) : text.split(' ').every((w) => login(s).includes(login(w.replace(/_/g, ' '))));
     return ok ? (flag.includes('++') ? 200 : flag.includes('+') ? 100 : 20) + text.length + (flag.includes('!') ? 20 : 0) : 0;
   }));
   return list.map((d, i) => {
@@ -262,15 +262,18 @@ function fences(text) {
 const TELL = /(?:화면에서|단추).{0,12}복사|관리자에게만 보입니다|칸을 채웁니다|가운데 고릅니다/;
 // "리눅스: ./watching/run …" 처럼 칸 안에 붙은 이름표도 꺼낸다
 const TAG = /^\s*(?:[-*•]\s+)?((?:[가-힣]|Linux|Windows|macOS|Java|Node\.js|Python|Tomcat)[^:"'`=]{0,30}):(?:\s+(\S.*))?$/i;
-// 모델이 자료의 이름(여는_곳)이나 화면이 그리지 않는 꾸밈(*기울임*, [주소](주소))을 그대로 적기도 한다. 명령과 코드는 건드리지 않는다
-function neat(text, keys) {
-  const fix = (s) => s.split(/(`[^`]*`)/).map((x, i) => (i % 2 ? x : x
-    .replace(/[가-힣]+(?:_[가-힣]+)+/g, (w) => (keys.includes(`"${w}":`) ? w.replace(/_/g, ' ') : w))
+// 모델이 자료의 이름(여는_곳)이나 화면이 그리지 않는 꾸밈(*기울임*, [주소](주소))을 그대로 적기도 한다.
+// 별표는 SQL(ON *.*) · 경로(*.log) · 크론에도 쓰이므로, 앞이 빈칸이고 안이 우리말 글일 때만 꾸밈으로 본다
+function neat(text, seen) {
+  const keys = [...new Set([...seen.matchAll(/"([가-힣]+(?:_[가-힣]+)+)":/g)].map((m) => m[1]))].sort((a, b) => b.length - a.length);
+  const fix = (s) => s.split(/(`[^`]*`)/).map((x, i) => (i % 2 ? x : keys.reduce((y, k) => y.replace(new RegExp(`(?<![가-힣_])${k}(?!_)`, 'g'), k.replace(/_/g, ' ')), x)
     .replace(/\[([^\[\]]+)\]\((https?:\/\/[^\s()]+)\)/g, (_, t, u) => (t === u ? u : `${t} (${u})`))
-    .replace(/(?<![\w*\\])\*(?![\s*/])([^*\n]*[^*\s])\*(?![\w*])/g, '$1'))).join('');
-  let code = false;
-  return text.split('\n').map((l) => { if (/^\s*```/.test(l)) { code = !code; return l; } return code ? l : fix(l); }).join('\n');
+    .replace(/(^|\s)\*(?=[가-힣])([^*\n]*[가-힣.!?)])\*(?=$|[\s.,:!?)]|[가-힣])/g, '$1$2'))).join('');
+  let code = '';
+  return text.split('\n').map((l) => { const f = /^\s*(```|~~~)/.exec(l); if (f && (!code || code === f[1])) { code = code ? '' : f[1]; return l; } return code || /^(?: {4}|\t)/.test(l) ? l : fix(l); }).join('\n');
 }
+// 안내에 이어서 하는 말(고맙다는 인사, 안내한 명령이나 칸을 묻는 것). 장애가 아니므로 자료를 미리 모으지 않는다
+const chatty = (q) => /^(?:고마|고맙|감사|네|넵|예|응|알겠|오케이|ok|thank)/i.test(q.trim()) || /npm|명령|설치|실행했|비밀번호[는은]|뭘 넣|무엇을 넣|칸에/.test(q) && !TROUBLE.test(same(q));
 const unmix = (text) => text.replace(/^```([^\n`]*)\n([\s\S]*?)\n?```$/gm, (all, lang, body) => {
   const out = []; let run = [], moved = false;
   const flush = () => { if (run.some((l) => l.trim())) out.push(`\`\`\`${lang}`, ...run, '```'); run = []; };
@@ -367,4 +370,4 @@ function connections(S, me, can, project, at) {
   } };
 }
 
-module.exports = { pick, neat, ownTemplate, fences, unmix, add, howTo, intent, connections, slim, KEY, osOf, placeOf, PLACES, forms };
+module.exports = { chatty, pick, neat, ownTemplate, fences, unmix, add, howTo, intent, connections, slim, KEY, osOf, placeOf, PLACES, forms };

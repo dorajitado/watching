@@ -15,7 +15,7 @@ const { DEFS, KINDS, Miss, run, fit } = require('./tools');
 const { scrub, maskText } = require('./mask');
 const { strange } = require('./numbers');
 const { mixed, mend } = require('./language');
-const { intent, fences, unmix, neat, pick, slim } = require('./guide');
+const { intent, fences, unmix, neat, chatty, pick, slim } = require('./guide');
 const SYSTEM = require('./prompt');
 
 const DAY = 86400000, KEEP = 30 * DAY;
@@ -256,17 +256,19 @@ module.exports = function createAi(S) {
     const product = () => {
       const p = pick(turn.q, S.mwmon.catalog(false).list); if (!p || !(p.tpl || p.db)) return null;
       const all = p.tpl ? S.mwmon.snapshot() : S.dbmon.snapshot(), is = (x) => (p.tpl ? x.tpl === p.tpl : x.last && (p.db === 'pg' ? 'postgresql' : p.db === 'maria' ? 'mysql' : p.db) === x.last.engine), on = new Set(S.firingList().filter((f) => f.target).map((f) => `${f.target.kind}:${f.target.name}`)), k = p.tpl ? 'mw' : 'db';
-      const l = Object.keys(all).filter((n) => is(all[n]) && S.targets.has(`${k}:${n}`) && S.can(me, k, n)); return l.length ? { kind: k, name: l.find((n) => on.has(`${k}:${n}`)) || l[0] } : null;
+      const l = Object.keys(all).filter((n) => is(all[n]) && S.targets.has(`${k}:${n}`) && S.can(me, k, n)); if (a && a.kind === k && l.includes(a.name)) return a; // 보고 있는 것이 그 제품이면 그것을 말한 것이다
+      return l.length ? { kind: k, name: l.find((n) => on.has(`${k}:${n}`)) || l[0] } : null;
     };
     // 로컬 모델은 무엇을 볼지 고르는 힘이 약해 배포 · 앞뒤의 로그를 빠뜨리기 쉽다. 처음 묻는 것이면 기본 자료를 먼저 모아 함께 준다.
     // 사용법이나 대상 추가를 묻는 것이면 이어서 물은 것이라도 그 안내를 챙겨 준다
     let found = '';
     const before = chat.turns.at(-2), told = before && Object.values(before.refs).find((r) => r.kind === 'add' && r.add), way = local ? intent(turn.q, S.mwmon.catalog(false).list, told ? { name: told.label.replace('대상 추가 · ', ''), q: before.q } : null) : null;
     // 바로 앞이 사용법이었으면 조사는 이제 처음이다. 이때도 기본 자료가 없으면 엉뚱한 것만 보고 "이상이 없다"고 하기 쉽다
-    if (way || (local && (!history.length || (before && Object.values(before.refs).every((r) => r.guide))))) {
+    if (way || (local && (!history.length || (before && Object.values(before.refs).every((r) => r.guide) && !chatty(turn.q))))) {
       const named = [...S.targets.values()].filter((t) => S.can(me, t.kind, t.name) && [t.name, (S.meta.of(t.kind, t.name) || {}).alias].some((n) => n && n.length > 1 && turn.q.includes(n))).sort((x, y) => ['app', 'db', 'server'].indexOf(y.kind) - ['app', 'db', 'server'].indexOf(x.kind)).pop(), hit = named || product() || (a && a.kind ? a : alerted());
-      const n = hit && hit.name, kind = hit && hit.kind, got = [];
-      const plan = way ? [...(way.add ? [['add_guide', { what: way.what || turn.q, ...(way.os ? { os: way.os } : {}), ...(way.place ? { place: way.place } : {}) }]] : []), ...(way.lost ? [['connections', {}]] : []), ...(way.how ? [['how_to', { question: turn.q }]] : [])] : [['overview', {}], ...(a && a.tx ? [['request_detail', { id: a.tx }]] : []), ...(kind === 'app' ? [['releases', { name: n }], ['app_stats', { name: n }], ['logs', { kind, name: n, level: 'warn' }]] : kind === 'db' ? [['database', { name: n }]] : kind === 'server' ? [['metrics', { kind, name: n }], ['logs', { kind, name: n, level: 'warn' }]] : ['mw', 'url', 'net', 'job'].includes(kind) ? [['metrics', { kind, name: n }]] : [])];
+      const got = [], data = ({ kind, name }) => (kind === 'app' ? [['releases', { name }], ['app_stats', { name }], ['logs', { kind, name, level: 'warn' }]] : kind === 'db' ? [['database', { name }]] : kind === 'server' ? [['metrics', { kind, name }], ['logs', { kind, name, level: 'warn' }]] : ['mw', 'url', 'net', 'job'].includes(kind) ? [['metrics', { kind, name }]] : []);
+      const both = [hit, a && a.kind && hit && !(a.kind === hit.kind && a.name === hit.name) ? a : null].filter(Boolean); // 보고 있는 화면과 다른 대상을 말했으면 둘 다 본다 (흔한 낱말이 이름인 대상도 있다)
+      const plan = way ? [...(way.add ? [['add_guide', { what: way.what || turn.q, ...(way.os ? { os: way.os } : {}), ...(way.place ? { place: way.place } : {}) }]] : []), ...(way.lost ? [['connections', {}]] : []), ...(way.how ? [['how_to', { question: turn.q }]] : [])] : [['overview', {}], ...(a && a.tx ? [['request_detail', { id: a.tx }]] : []), ...both.flatMap(data)];
       size = (SYSTEM.length + JSON.stringify(DEFS).length + user.length) / 2;
       for (const [name, args] of plan) {
         if (used >= most - 2 || size > set.ctx * 0.5) break; // 스스로 더 볼 자리를 남긴다
