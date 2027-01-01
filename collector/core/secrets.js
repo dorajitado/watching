@@ -214,8 +214,8 @@ const nested = (all, a, k, body) => (kind(k) === 'strong' || /^(?:tokens|passwor
 function phrases(s) {
   return s
     .replace(/(\bdefine\(\s*["'](\w{2,60})["']\s*,\s*)("[^"]*"|'[^']*')/gi, (all, a, k, v) => (kind(k) === 'strong' && !EMPTY.test(tidy(v)) ? a + star(v) : all))
-    .replace(/\b(?:HASHBYTES|ENCRYPTBY\w+|DECRYPTBY\w+|PWDCOMPARE|PWDENCRYPT|AES_(?:EN|DE)CRYPT|pgp_sym_\w+)\s*\((?:'(?:[^']|'')*'(?!')|[^'()]){1,400}/gi, args)
-    .replace(/\b([\w.]{1,60}\((?:'(?:[^']|'')*'(?!')|[^'()]){1,400}\)\s*(?:=|<>)\s*)([\w.`\[\]]{1,80})/g, (all, a, k) => (kind(k.replace(/[`\[\]]/g, '')) === 'strong' ? args(a) + k : all))
+    .replace(/\b(?:HASHBYTES|ENCRYPTBY\w+|DECRYPTBY\w+|PWDCOMPARE|PWDENCRYPT|AES_(?:EN|DE)CRYPT|pgp_sym_\w+)\s*\((?:'[^']*'|[^'()]){1,400}/gi, args)
+    .replace(/\b([\w.]{1,60}\((?:'[^']*'|[^'()]){1,400}\)\s*(?:=|<>)\s*)([\w.`\[\]]{1,80})/g, (all, a, k) => (kind(k.replace(/[`\[\]]/g, '')) === 'strong' ? args(a) + k : all))
     .replace(NESTED, nested)
     .replace(CONF, (all, a, v) => (EMPTY.test(tidy(v)) || PROSE.test(tidy(v)) || KOREAN.test(tidy(v)) ? all : a + star(v)))
     .replace(SQLPW, (all, a, n, v) => { const b = tidy(v); return !b || EMPTY.test(b) ? all : a + n + star(v); })
@@ -223,8 +223,8 @@ function phrases(s) {
     .replace(/(\bPASSWORD\s+FOR\s+\S+\s*=\s*(?:PASSWORD\s*\(\s*)?)('(?:[^'\\]|\\[\s\S]|'')*(?:'(?!')|\\?$)|"[^"]*")/gi, (all, a, v) => a + star(v))
     .replace(/(\bIDENTIFIED\s[^\n;]*?\bREPLACE\s+)("[^"]*"|'[^']*'|[^\s;]+)/gi, (all, a, v) => a + star(v))
     .replace(/(\bsp_(?:addlogin|password|addlinkedsrvlogin|addapprole)\b)([^\n;]*)/gi, (all, a, rest) => a + rest.replace(/'(?:[^']|'')*'(?!')/g, `'${M}'`))
-    .replace(/([\w.`"\[\]]{1,80})(\s+(?:NOT\s+)?IN\s*\()([^()]{1,20000})(?=\))/gi, (all, k, mid, list) => (kind(k.replace(/[`"\[\]]/g, '')) === 'strong' ? k + mid + list.replace(/'(?:[^']|'')*'(?!')/g, `'${M}'`) : all))
-    .replace(/((?:비밀번호|비번|암호|패스워드|토큰|password|passwd)\s?[\[(]\s?)([!-~]{6,}?)(?=\s?[\])](?:\W|$))/gi, (all, a, v) => (random(v) ? a + M : all))
+    .replace(/([\w.`"\[\]]{1,80})(\s+(?:NOT\s+)?IN\s*\()([^()]{1,64000})(?=\)|$)/gi, (all, k, mid, list) => (kind(k.replace(/[`"\[\]]/g, '')) === 'strong' ? k + mid + list.replace(/'(?:[^']|'')*'(?!')/g, `'${M}'`) : all))
+    .replace(/((?:비밀번호|비번|암호|패스워드|토큰|password|passwd)\s?[\[(]\s?)([!-~]{6,200}?)(?=\s?[\])](?:\W|$))/gi, (all, a, v) => (random(v) ? a + M : all))
     .replace(SAID, (all, a, w, v) => {
       const b = v.replace(/^["'`]|["'`]$/g, ''), quoted = b.length !== v.length;
       if (!random(b) && !(quoted && !/token|토큰|key|키/i.test(w) && /^\S{4,}$/.test(b) && !EMPTY.test(b) && !PROSE.test(b) && !/^[가-힣]+$/.test(b))) return all;
@@ -278,7 +278,7 @@ function rules(s) {
   o = o.replace(/\b(Bearer\s+)(?!\w+=[^\s=])([\w.~+\/=-]{8,})/gi, (all, a, t) => (/\d/.test(t) || t.length >= 24 ? a + M : all))
     .replace(/\b(Basic\s+)([A-Za-z0-9+\/]{6,}={0,2})/gi, (all, a, t) => (basic(t) ? a + M : all))
     .replace(/(\bauthorization["']?\s*[:=]\s*["']?(?:Bearer|Basic)\s+)(?!\*\*\*)[^\s"']+/gi, `$1${M}`)
-    .replace(/(\bauthorization["']?\s*[:=]\s*["']?)(Digest|AWS4-HMAC-SHA256|Negotiate|NTLM|ApiKey|Token|Key)\s+[^\n]*?(?=\\?["']?\s*$|["']\s+-|["'][,}])/gim, `$1$2 ${M}`)
+    .replace(/(\bauthorization["']?\s*[:=]\s*["']?)(Digest|AWS4-HMAC-SHA256|Negotiate|NTLM|ApiKey|Token|Key)\s{1,8}[^\n]*?(?=\\?["']?[ \t]{0,20}$|["']\s{1,8}-|["'][,}])/gim, `$1$2 ${M}`)
     .replace(/(\b(?:set-)?cookie["']?\s*:\s*["']?)(?=[^\s=;"']{1,80}=)[^\n"']+/gi, `$1${M}`);
   if (/:\/\/|@|hooks\.|webhooks/.test(o)) o = links(o);
   if (CMD.test(o)) o = commands(o);
@@ -395,7 +395,7 @@ function hideParams(sql, list) {
   const col = (c) => kind(c.replace(/[`"\[\]\s]/g, '').split('.').pop()) === 'strong';
   let any = false;
   marks.forEach((m, i) => {
-    const before = /([\w.`"\[\]가-힣]{1,80})\s*(?:=|<>|!=|\bLIKE\b|\bIN\s*\()\s*(?:N|[\w.]{1,40}\(|[?\s,])*$/i.exec(q.slice(Math.max(0, m.index - 200), m.index));
+    const before = /([\w.`"\[\]가-힣]{1,80})\s*(?:=|<>|!=|\bLIKE\b|\bIN\s*\()\s*(?:N(?![\w.(])|[\w.]{1,40}\(|[?\s,])*$/i.exec(q.slice(Math.max(0, m.index - 200), m.index));
     if (before && col(before[1])) { any = true; at.add(m[1] ? Number(m[1]) - 1 : i); }
   });
   const ins = INSERT.exec(q), cols = ins ? ins[2].split(',').map(col) : [];
