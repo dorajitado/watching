@@ -15,6 +15,7 @@ const crypto = require('node:crypto');
 const { CLOUD, LOCAL, AiError, create } = require('./providers');
 const { DEFS, KINDS, Miss, run, fit } = require('./tools');
 const { scrub, maskText } = require('./mask');
+const { hide } = require('../core/secrets');
 const { strange, perSecond } = require('./numbers');
 const { mixed, mend } = require('./language');
 const { intent, fences, unmix, neat, chatty, pick, slim, MW_WORDS } = require('./guide');

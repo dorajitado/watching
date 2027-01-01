@@ -69,7 +69,7 @@ function pair(how, k, kq, eq, n, v) {
   if (/^pass$/i.test(k) && /^\d{1,4}$/.test(bare)) return null;
   if (!/["'`]/.test(kq || '') && /^\s+=\s/.test(eq) && /^(?:(?:await|new|function|async|typeof|self|this|null)\b|[A-Za-z_][\w.]*(?:\((?!.*["'])|\[["'\d]))/.test(v)) return null; // 프로그램의 코드: token = self.get_token(user)
   if (/^\d{1,3}[가-힣]/.test(bare)) return null; // 비밀번호: 8자 이상
-  if (/^(?:old)?pwd$/i.test(k) && /^(?:\/|[A-Za-z]:[\\/]|~)/.test(bare)) return null; // 지금 폴더
+  if (/^(?:old)?pwd$/i.test(k) && /^(?:~|[A-Za-z]:)?(?:[\\/][\w. @+-]*)*$/.test(bare)) return null; // 지금 폴더
   return `${k}${kq || ''}${eq}${n || ''}${star(v, !!kq && /["']/.test(kq) && !/=/.test(eq))}`;
 }
 // 찾은 자리의 이름이 비밀이 아니면 그 이름 바로 뒤에서 다시 찾는다 ("user:\n pass: x", "error: password=x" 의 뒤쪽을 놓치지 않게)
