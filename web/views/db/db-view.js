@@ -531,11 +531,11 @@
     else if (here('tables')) box('tables').innerHTML = tablesHtml();
     else if (here('conf')) box('conf').innerHTML = dbMore.conf(R, confQ, link && link.name === cur.name ? link : null);
   }
-  // "설정" 탭 위쪽: 에이전트의 버전과 알림 기준 (자주 바뀌지 않아 30초에 한 번만 묻는다)
+  // "설정" 탭 위쪽: 저장된 값과 알림 기준 (10초에 한 번 묻는다)
   let link = null;
   async function loadLink() {
     const name = cur.name;
-    if (link && link.name === name && Date.now() - link.t < 30000) return;
+    if (link && link.name === name && Date.now() - link.t < 9000) return;
     link = { ...(link && link.name === name ? link : {}), name, t: Date.now() };
     const d = await fetch(`/api/db/${encodeURIComponent(name)}/conf`).then((r) => (r.ok ? r.json() : null)).catch(() => null);
     if (!d || cur.name !== name) return;
@@ -562,7 +562,11 @@
   setInterval(() => {
     if (cur.kind !== 'db') { key = ''; return; }
     const k = `${cur.name}|${cur.page}|${RANGE}|${FIXED ? FIXED.from : ''}`;
-    if (k !== key) { key = k; if (!R || R.name !== cur.name) { R = null; openSql = null; openStmt = null; trend = null; dot = null; sesOpen = null; plans.clear(); } load(); }
+    if (k !== key) { key = k; if (!R || R.name !== cur.name) {
+      const a = document.activeElement; // 다른 DB 로 옮겼다: 찾는 칸에 글을 치던 중이었어도 앞 DB 의 값을 남겨 두지 않는다
+      if (a && a.closest('.dbBox')) a.blur();
+      box('conf').innerHTML = '<div class="empty">불러오는 중…</div>';
+      R = null; openSql = null; openStmt = null; trend = null; dot = null; sesOpen = null; plans.clear(); } load(); }
   }, 300);
   setInterval(() => { if (cur.kind === 'db' && !FIXED) load(); }, 5000);
 })();

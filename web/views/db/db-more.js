@@ -116,7 +116,7 @@ window.dbMore = (() => {
     innodb_deadlock_detect: (v) => /^off$/i.test(v) && '교착 상태가 시간 초과까지 이어집니다' };
   const bare = (name) => name.replace(/^\[.*\] /, ''); // "[shop] is_auto_shrink_on" 처럼 DB 이름이 붙은 설정
   function conf(R, q, link) {
-    return `${confBits.db(R, link)}<h2 class="cfH">DB 서버의 설정</h2>${params(R, q)}`;
+    return `${link && link.agents ? confBits.db(R.name, link) : '<div class="empty">불러오는 중…</div>'}<h2 class="cfH">DB 서버의 설정</h2>${params(R, q)}`;
   }
   function params(R, q) {
     const st = R.stats, list = (st && st.params) || [], log = R.paramLog || [];

@@ -43,5 +43,5 @@ module.exports = (S) => {
     }
     return out;
   }
-  Object.assign(S, { agents: { list, latest, note } });
+  Object.assign(S, { agents: { list, latest, note, drop: (kind, name) => seen.delete(`${kind}:${name}`) } });
 };

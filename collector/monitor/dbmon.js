@@ -7,6 +7,8 @@ const zlib = require('node:zlib');
 const { envSafe } = require('../core/clean');
 
 const SNAP_MS = (Number(process.env.WATCHING_DB_SNAP_DAYS) || 3) * 24 * 3600 * 1000; // 세션 상황을 남겨 두는 기간 (지표의 보관 기간보다 길 수는 없다)
+// 기본 알림의 기준. 알림과 화면의 "설정" 탭이 이 값 하나를 같이 쓴다 (For: 이만큼 이어질 때, 초)
+const LIMITS = { connPct: 90, connFor: 10, lockFor: 15, spacePct: 90, lagSec: 60, lagFor: 30 };
 const SNAP_MAX = 100; // 한 번에 남기는 세션 수
 
 module.exports = function createDbmon({ note, storage, touch, broadcast, setAlert, held, pushEvent, checkCustom }) {
@@ -64,8 +66,13 @@ module.exports = function createDbmon({ note, storage, touch, broadcast, setAler
       replicas: arr(r.replicas, 20).map((x) => ({ name: str(x.name, 60), client: str(x.client, 60), state: str(x.state, 20), sync: str(x.sync, 20), lagSec: opt(x.lagSec), lagBytes: opt(x.lagBytes) })),
     };
   };
-  // 어떻게 접속했나 ("설정" 탭). 비밀번호는 에이전트가 처음부터 보내지 않는다
-  const cleanLink = (l) => (l && typeof l === 'object' ? { port: nn(l.port), user: str(l.user, 80), db: str(l.db, 80), opts: (Array.isArray(l.opts) ? l.opts : []).filter(Array.isArray).slice(0, 8).map(([k, v]) => [str(k, 40), envSafe(str(k, 40), str(v, 80))]) } : null);
+  // 어떻게 접속했나 ("설정" 탭). 비밀번호는 에이전트가 처음부터 보내지 않는다. 그래도 접속 주소처럼 보이는 것이 섞여 오면 버린다
+  const plain = (v) => { const t = str(v, 80); return /@.*[:/]|:\/\//.test(t) ? '' : t; };
+  // 꺼진 채 온 보고가 앞에서 본 그 DB 의 것인가. 주소를 다른 DB 로 바꿨으면 앞 DB 의 버전 · 이름을 이어 쓰면 안 된다.
+  // 옛 에이전트는 꺼졌을 때 주소를 보내지 않아(told 가 없다) 종류만 본다
+  const where = (x) => { const l = x.link, o = (k) => ((l.opts.find((p) => p[0] === k) || [])[1] || ''); return JSON.stringify(l ? [x.host, l.port, l.db, o('instanceName'), o('sid')] : [x.host]); };
+  const sameDb = (now, old) => now.engine === old.engine && (!now.told || where(now) === where(old) || !!(now.link && !old.link && now.host === old.host));
+  const cleanLink = (l) => (l && typeof l === 'object' ? { port: nn(l.port) <= 65535 ? nn(l.port) : 0, user: plain(l.user), db: plain(l.db), pw: l.pw === true, opts: (Array.isArray(l.opts) ? l.opts : []).filter((o) => Array.isArray(o) && /^(ssl|sslmode|encrypt|trustServerCertificate|instanceName|sid)$/.test(o[0]) && /^[\w .$=-]{1,60}$/.test(o[1])).slice(0, 8).map(([k, v]) => [k, envSafe(k, String(v))]) } : null);
   const cleanStats = (st, now) => {
     if (st.error) return { t: now, error: str(st.error, 200), tables: [], unused: [], stmts: [], stmtState: 'error', notes: [] };
     return {
@@ -106,7 +113,7 @@ module.exports = function createDbmon({ note, storage, touch, broadcast, setAler
     const now = Date.now();
     const s = {
       t: now, engine: /^[a-z][a-z0-9]{1,19}$/.test(msg.engine) ? msg.engine : 'postgresql', version: String(msg.version || '').slice(0, 80), dbname: String(msg.dbname || '').slice(0, 80), dbhost: String(msg.dbhost || '').slice(0, 120),
-      link: cleanLink(msg.link), control: msg.control !== false, slowMs: Number(msg.slowMs) || 1000, down: msg.down ? String(msg.down).slice(0, 300) : '',
+      link: cleanLink(msg.link), every: nn(msg.every), told: msg.slowMs !== undefined, control: msg.control !== false, slowMs: nn(msg.slowMs) || 1000, down: msg.down ? String(msg.down).slice(0, 300) : '',
       m: numbers(msg.m, 40), x: numbers(msg.x, 12), // x: 그 DB 에만 있는 지표 (이름과 단위는 화면의 db-engines.js 에)
       sessions: arr(msg.sessions, 500).map((x) => ({
         id: Number(x.id) || 0, user: String(x.user || '').slice(0, 60), app: String(x.app || '').slice(0, 80), client: String(x.client || '').slice(0, 80),
@@ -119,7 +126,9 @@ module.exports = function createDbmon({ note, storage, touch, broadcast, setAler
       limits: (Array.isArray(msg.limits) ? msg.limits : []).slice(0, 10).map((x) => str(x, 20)), // 권한이 모자라 못 본 것
     };
     const prev = state.get(name);
-    if (s.down && prev) { s.version = prev.version; s.dbname = prev.dbname; s.repl = prev.repl; s.limits = prev.limits; s.x = prev.x; if (!s.link) { s.link = prev.link; s.dbhost = prev.dbhost; } }
+    const same = !!prev && sameDb({ ...s, host: s.dbhost }, { ...prev, host: prev.dbhost });
+    s.moved = !!s.down && !!prev && (!same || !!prev.moved);
+    if (s.down && same) { s.version = prev.version; s.dbname = prev.dbname; s.repl = prev.repl; s.limits = prev.limits; s.x = prev.x; if (!s.told) { s.link = prev.link; s.dbhost = prev.dbhost; s.every = prev.every; s.slowMs = prev.slowMs; s.control = prev.control; s.told = prev.told; } }
     state.set(name, s);
     // 대기 이벤트: 5초치씩 받아 최근 10분만 메모리에 둔다
     if (msg.waits && typeof msg.waits === 'object' && !s.down) {
@@ -160,20 +169,20 @@ module.exports = function createDbmon({ note, storage, touch, broadcast, setAler
     setAlert(`db:${name}:down`, !!s.down, 'critical', 'DB 접속 불가', s.down || '', tg);
     if (!s.down) {
       const pct = m.maxConn ? (m.conn / m.maxConn) * 100 : 0;
-      setAlert(`db:${name}:conn`, held(`db:${name}:conn`, pct >= 90, 10), 'serious', 'DB 접속 수가 한도에 가까움', `${m.conn} / ${m.maxConn} (${pct.toFixed(0)}%)`, tg, true);
-      setAlert(`db:${name}:lock`, held(`db:${name}:lock`, sum.waiting > 0, 15), 'serious', 'DB 락 대기가 이어짐', `${sum.waiting}개 세션이 다른 세션을 기다리는 중`, tg, true);
+      setAlert(`db:${name}:conn`, held(`db:${name}:conn`, pct >= LIMITS.connPct, LIMITS.connFor), 'serious', 'DB 접속 수가 한도에 가까움', `${m.conn} / ${m.maxConn} (${pct.toFixed(0)}%)`, tg, true);
+      setAlert(`db:${name}:lock`, held(`db:${name}:lock`, sum.waiting > 0, LIMITS.lockFor), 'serious', 'DB 락 대기가 이어짐', `${sum.waiting}개 세션이 다른 세션을 기다리는 중`, tg, true);
       // 테이블스페이스 · 데이터 파일이 거의 참. 임시 · UNDO 는 차고 비기를 되풀이하는 자리라 뺀다
       const st = msg.stats && !msg.stats.error ? stats.get(name) : null;
       if (st) {
-        const full = (st.spaces || []).filter((x) => x.max > 0 && (x.kind === 'data' || x.kind === 'log') && x.used / x.max >= 0.9).sort((a, b) => b.used / b.max - a.used / a.max);
+        const full = (st.spaces || []).filter((x) => x.max > 0 && (x.kind === 'data' || x.kind === 'log') && x.used / x.max >= LIMITS.spacePct / 100).sort((a, b) => b.used / b.max - a.used / a.max);
         setAlert(`db:${name}:space`, full.length > 0, 'serious', 'DB 저장 공간이 거의 참', full.slice(0, 3).map((x) => `${x.name} ${((x.used / x.max) * 100).toFixed(0)}%`).join(', ') + (full.length > 3 ? ` 외 ${full.length - 3}개` : ''), tg);
       }
-      // 복제본일 때: 복제가 멈췄거나 원본보다 1분 넘게 뒤처진 채 이어지면 알린다
+      // 복제본일 때: 복제가 멈췄거나 원본보다 많이 뒤처진 채 이어지면 알린다
       const r = s.repl;
       const isRep = !!r && r.role === 'replica';
       const stopped = isRep && (r.stopped !== undefined ? r.stopped : s.engine === 'mysql' ? r.io !== 'Yes' || r.sql !== 'Yes' : r.io === 'stopped');
-      const lagging = isRep && !stopped && r.lagSec != null && r.lagSec >= 60;
-      setAlert(`db:${name}:repl`, held(`db:${name}:repl`, stopped || lagging, 30), 'serious', stopped ? 'DB 복제가 멈춤' : 'DB 복제가 뒤처짐',
+      const lagging = isRep && !stopped && r.lagSec != null && r.lagSec >= LIMITS.lagSec;
+      setAlert(`db:${name}:repl`, held(`db:${name}:repl`, stopped || lagging, LIMITS.lagFor), 'serious', stopped ? 'DB 복제가 멈춤' : 'DB 복제가 뒤처짐',
         stopped ? `원본${r.source ? `(${r.source})` : ''}에서 변경을 받아 오지 못하고 있습니다${r.error ? ' — ' + r.error : ''}` : isRep ? `원본보다 ${Math.round(r.lagSec || 0)}초 늦습니다` : '', tg, true);
     }
   }
@@ -291,6 +300,9 @@ module.exports = function createDbmon({ note, storage, touch, broadcast, setAler
   }, 10000).unref();
 
   return {
+    limits: LIMITS, sameDb,
+    // "설정" 탭에 보여 줄 것. 에이전트가 알려 주지 않은 값은 비워 둔다
+    info: (name) => { const s = state.get(name); return s ? { down: !!s.down, moved: !!s.moved, told: !!s.told, engine: s.engine, version: s.version, host: s.dbhost, dbname: s.dbname, link: s.link, every: s.every, slowMs: s.told ? s.slowMs : 0, control: s.told ? s.control : null, replica: !!s.repl && s.repl.role === 'replica', spaces: !s.moved && !!((statsOf(name) || {}).spaces || []).some((x) => x.max > 0) } : null; },
     ingest, take, request, result, view, snap, stmtTrend,
     drop(name) { state.delete(name); stats.delete(name); waitLog.delete(name); queue.delete(name); },
     cmd: (id) => cmds.get(id) || null,
