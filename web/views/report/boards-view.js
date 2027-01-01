@@ -114,12 +114,12 @@
     if (board() !== b || !same()) return;
     span = p;
     data = rows.map((list, i) => (Array.isArray(list) ? list : []).map((r) => ({ t: r.t, v: val(b.widgets[i], r) })).filter((d) => d.v != null && isFinite(d.v)));
-    document.querySelectorAll('#boardsBox .bdNow').forEach((n) => { const i = Number(n.dataset.i), w = b.widgets[i], last = (data[i] || []).at(-1); n.textContent = last ? show(last.v, METRIC[w.kind][w.metric][1]) : '기록 없음'; });
+    document.querySelectorAll('#boardsBox .bdNow').forEach((n) => { const i = Number(n.dataset.i), w = b.widgets[i], last = (data[i] || []).at(-1); n.textContent = last ? show(last.v, METRIC[w.kind][w.metric][1]) : '값 없음'; });
     // 숫자 칸: 지금 값을 크게, 아래에 이 기간의 평균과 최고
     document.querySelectorAll('#boardsBox .bdNum').forEach((n) => {
       const i = Number(n.dataset.i), w = b.widgets[i], u = METRIC[w.kind][w.metric][1], list = data[i] || [], last = list.at(-1);
       n.querySelector('.bdBig').textContent = last ? show(last.v, u) : '–';
-      n.querySelector('.bdSub').textContent = list.length ? `이 기간 평균 ${show(list.reduce((a, x) => a + x.v, 0) / list.length, u)} · 최고 ${show(Math.max(...list.map((x) => x.v)), u)}` : '이 기간에 기록이 없습니다';
+      n.querySelector('.bdSub').textContent = list.length ? `이 기간 평균 ${show(list.reduce((a, x) => a + x.v, 0) / list.length, u)} · 최고 ${show(Math.max(...list.map((x) => x.v)), u)}` : '이 기간에 잰 값이 없습니다';
     });
     draws.forEach((d) => d());
   }

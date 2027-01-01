@@ -1339,10 +1339,10 @@ async function loadStats() {
     return;
   }
   if (showing('app-stats')) { if (window.renderStats) window.renderStats(d, name); return; } // 통계 화면은 stats-view.js 가 그린다
-  const es = d.errors.reduce((a, e) => a + e.count, 0);
+  const es = d.errors.reduce((a, e) => a + e.count, 0), all = d.seen ?? d.total, when = esc(periodText()) + (d.long ? ` 가운데 요청 기록이 남아 있는 ${fmtStamp(d.txFrom)}부터` : '');
   $('errVerdict').innerHTML = d.errors.length
-    ? `${esc(periodText())} 동안 요청 ${d.total}건 중 <b>${es}건</b>이 실패했고, 에러 종류는 <b>${d.errors.length}가지</b>입니다. 가장 많은 것은 <b>${esc(d.errors[0].message)}</b> (${d.errors[0].count}건)입니다.`
-    : `<span class="st ok">✓</span> ${esc(periodText())} 동안 실패한 요청이 없습니다 (요청 ${d.total}건).`;
+    ? `${when}${d.long ? '' : ' 동안'} 요청 ${all}건 중 <b>${es}건</b>이 실패했고, 에러 종류는 <b>${d.errors.length}가지</b>입니다. 가장 많은 것은 <b>${esc(d.errors[0].message)}</b> (${d.errors[0].count}건)입니다.`
+    : `<span class="st ok">✓</span> ${when}${d.long ? '' : ' 동안'} 실패한 요청이 없습니다 (요청 ${all}건).`;
   const rk = (no, title, bar, sub, big, unit, body, mono = true) =>
     `<details class="rk"><summary><span class="no">${no}</span><div><div class="t${mono ? ' mono' : ''}">${title}</div>${bar}<div class="s">${sub}</div></div><div class="v"><b>${big}</b><span>${unit}</span></div><span class="arrow">›</span></summary><div class="body">${body}</div></details>`;
   const fact = (k, v) => `<div><span>${k}</span><b>${v}</b></div>`;

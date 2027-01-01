@@ -10,6 +10,7 @@ module.exports = function createIngest(S) {
 
   // 대상 → 자동 프로파일을 마지막으로 받은 시각
   const autoDiagAt = new Map();
+  const diskBase = storage.getSetting('diskBase') || {};
 
   // ---------- 서버 ----------
   // 알림 글 뒤에 붙이는 기준: " (기준 85% · 6초 넘게)"
@@ -42,6 +43,8 @@ module.exports = function createIngest(S) {
       for (const [k, title] of [['gpu', 'GPU 사용률 높음'], ['gpuMem', 'GPU 메모리 부족'], ['gpuTemp', 'GPU 온도 높음']]) if (S.alertState.get(`${k}:${a}`)) setAlert(`${k}:${a}`, false, 'warning', title, 'GPU 값이 더 오지 않음', tg);
     }
     const disks = (m.disks || []).filter((d) => d.total > 0);
+    // 에이전트를 바꿔 남은 양을 보내기 시작한 때를 적어 둔다: 그 전의 사용률은 전체 크기로 센 값이라 이어서 견주면 갑자기 는 것처럼 보인다
+    if (!diskBase[a] && disks.some((d) => d.avail != null)) { diskBase[a] = Date.now(); storage.setSetting('diskBase', diskBase); }
     for (const d of disks) {
       const pct = diskPct(d);
       check('disk', pct, 'critical', `디스크 여유 공간 부족 (${d.name})`, `${pct.toFixed(0)}% 사용`, `:${d.name}`);

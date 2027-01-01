@@ -37,8 +37,9 @@ module.exports = function createCheckup(S) {
       const sv = servers.get(t.name);
       const last = sv && sv.samples[sv.samples.length - 1];
       const disks = (last && Array.isArray(last.disks) ? last.disks : []).filter((d) => d && d.total > 0);
-      const slope = slopePerDay(rows.map((r) => ({ t: r.t, v: r.disk })));
-      const seenDays = Math.max(2, Math.round((rows[rows.length - 1].t - rows[0].t) / DAY));
+      const base = (storage.getSetting('diskBase') || {})[t.name] || 0; // 이때부터 사용률을 세는 법이 바뀌었다: 그 뒤의 값끼리만 견준다
+      const slope = slopePerDay(rows.filter((r) => r.t >= base).map((r) => ({ t: r.t, v: r.disk })));
+      const seenDays = Math.max(2, Math.round((rows[rows.length - 1].t - Math.max(base, rows[0].t)) / DAY));
       const worst = disks.map((d) => ({ name: d.name, used: diskPct(d) })).sort((a, b) => b.used - a.used)[0];
       if (worst) {
         const daysLeft = slope && slope > 0.05 ? (100 - worst.used) / slope : null;

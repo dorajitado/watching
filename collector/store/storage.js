@@ -633,10 +633,10 @@ const api = {
     return { n: a.n || 0, f: b.n || 0, first: a.first };
   },
   // 1분(5분)씩 더해 둔 표는 칸을 쪼갤 수 없다. 기간의 양 끝이 칸의 중간이면 그 칸까지 통째로 넣고, 실제로 센 때를 함께 돌려준다.
-  // 나누는 시간과 화면에 적는 기간도 이것을 써야 초당 건수가 부풀지 않는다. wide: 고른 기간과 눈에 띄게(2% 넘게) 다르다
+  // 나누는 시간과 화면에 적는 기간도 이것을 써야 초당 건수가 부풀지 않는다. wide: 고른 기간보다 넓다 (1초까지는 같은 것으로 본다)
   span(from, to, step) {
     const a = Math.floor(from / step) * step, b = Math.max(a + 1, Math.min(Math.ceil(to / step) * step, Math.max(to, Date.now())));
-    return { from: a, to: b, step, wide: from - a + (b - to) > Math.max(1000, (to - from) * 0.02) };
+    return { from: a, to: b, step, wide: from - a + (b - to) > 1000 };
   },
   // 기능별 요청 수. 에러 화면의 분모라서, 실패를 세는 것과 같은 범위(요청 기록이 남아 있는 동안)를 똑같이 센다
   serviceCounts(name, from, to) {

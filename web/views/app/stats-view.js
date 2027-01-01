@@ -151,7 +151,7 @@
     }
     el.innerHTML = `<div class="verdict">${old ? '' : verdict(d)}</div>
       <div class="stbar"><span class="seg" role="group" aria-label="통계 종류">${TABS.map(([id, n]) => `<button type="button" data-st="tab" data-id="${id}" aria-pressed="${id === st.tab}">${n}</button>`).join('')}</span>
-        <span class="note">${fmtStamp(d.from)} ~ ${fmtTime(d.to)} · 요청 ${cnt(d.total)}건</span>${sp ? `<span class="note" id="stSpan">! 이 표는 ${sp}</span>` : ''}<span style="flex:1"></span>
+        <span class="note">${fmtStamp(d.from)} ~ ${fmtTime(d.to)} · 요청 ${cnt(d.total)}건</span>${sp ? `<span class="note" id="stSpan">이 표는 ${sp}</span>` : ''}<span style="flex:1"></span>
         <input class="inp" type="search" id="stFind" placeholder="${dim.what} 찾기" aria-label="${dim.what} 찾기" value="${esc(st.q)}" style="width:150px"><select class="inp slim" id="stSort" aria-label="정렬">${Object.entries(SORT).map(([k, [n]]) => `<option value="${k}"${st.sort === k ? ' selected' : ''}>${n}</option>`).join('')}</select>
         <button class="chip" type="button" data-st="csv" ${list.length ? '' : 'disabled'} title="지금 보이는 순위를 표 파일로 받습니다">CSV 로 받기</button><button class="chip" type="button" data-st="reload">새로 고침</button></div>
       ${old ? '<div class="empty">수집 서버를 새 버전으로 다시 켜면 이 통계가 모이기 시작합니다.</div>' : !list.length ? `<div class="empty">${st.q ? `"${esc(st.q)}" 이 든 ${dim.what}이(가) 없습니다` : dim.empty}${st.tab === 'ip' && d.ipMode !== 'off' ? '. 에이전트를 새 버전으로 바꾸면 모입니다.' : ''}</div>` : `

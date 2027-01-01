@@ -312,6 +312,8 @@ module.exports = function createReadRoutes(S) {
           if (n > d.total) { d.services = long; d.total = n; d.long = d.byMin = true; }
           d.txFrom = Math.max(from, Date.now() - storage.keepTxMs); // 에러 목록은 이때부터만 있다
         }
+        // 실패는 요청 기록이 남아 있는 동안의 것만 셀 수 있다. 에러 화면의 분모도 같은 동안의 요청이어야 한다
+        if (d.byMin || d.txFrom) d.seen = [...storage.serviceCounts(name, from, to).values()].reduce((a, n) => a + n, 0);
         for (const x of d.services) x.k = S.stats.hashOf('svc', x);
         for (const x of d.sqls) x.k = S.stats.hashOf('sql', x);
         // 일부 대상만 보는 계정에게는 볼 수 없는 애플리케이션의 이름을 알리지 않는다
