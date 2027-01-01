@@ -270,10 +270,17 @@ const TOOL = { overview: '전체 현황', alerts: '알림 기록', metrics: '지
 // 모델이 조회 도구의 이름을 화면 이름처럼 쓰면 사람이 아는 말로 바꾼다. 고객의 테이블이나 명령 이름일 수도 있으므로
 // "화면 · 메뉴 · 도구"가 뒤따르거나, 도구에만 있는 이름(밑줄)에 조사가 붙고 조회한 내용에는 없던 때만 바꾼다
 const TOOLED = new RegExp(`(?<![\\w./-]|[A-Za-z]\\s)(\`|"|'|\\*\\*|)(${Object.keys(TOOL).join('|')})\\1(?![\\w./-])(\\s?(?:화면|메뉴|탭|도구|조회|결과)|\\s?(?:에서|으로|로|를|는|가|의)(?![가-힣]))?`, 'g');
-const untool = (s, seen) => s.replace(TOOLED, (m, q, n, next) => (!next || (q === '`' && !/화면|메뉴|탭|도구|조회|결과/.test(next)) || new RegExp(`(?<!"조회":")\\b${n}\\b`).test(seen) && n.includes('_') ? m : /화면|메뉴|탭|도구|조회|결과/.test(next) ? (n === 'connections' && /조회|결과|도구/.test(next) ? '연결 상태' : TOOL[n]) + next : n.includes('_') ? TOOL[n] + next.trim() : m));
+const ONLY = /^(?:add_guide|how_to|find_requests|request_detail)$/, SCREEN = /화면|메뉴|탭|도구|조회|결과/; // 도구에만 있는 이름. app_errors 같은 것은 고객의 테이블 이름일 수 있다
+const untool = (s, seen) => s
+  .replace(new RegExp(`^(\\s*(?:[-*]\\s+|#{1,4}\\s+)?)([\`*"']*)(${Object.keys(TOOL).join('|')})\\2(\\s*:?\\s*)$`), (m, a, q, n, z) => (q || n.includes('_') ? `${a}${q.includes('*') ? '**' : ''}${n === 'connections' ? '연결 상태' : TOOL[n]}${q.includes('*') ? '**' : ''}${z}` : m)) // 한 줄이 도구 이름뿐
+  .replace(TOOLED, (m, q, n, next = '') => {
+    if (SCREEN.test(next)) return (n === 'connections' && /조회|결과|도구/.test(next) ? '연결 상태' : TOOL[n]) + next;
+    if (!n.includes('_') || new RegExp(`(?<!"조회":")\\b${n}\\b`).test(seen)) return m;
+    return ONLY.test(n) ? TOOL[n] + next.trim() : next && q !== '`' ? TOOL[n] + next.trim() : m;
+  });
 function neat(text, seen) {
   const keys = [...new Set([...seen.matchAll(/"([가-힣]+(?:_[가-힣]+)+)":/g)].map((m) => m[1]))].sort((a, b) => b.length - a.length);
-  const fix = (s) => untool(s, seen).replace(/^(\s*)\*\*\s*(#{1,4}\s[^*\n]+?)\s*\*\*\s*$/, '$1$2').split(/(`[^`]*`)/).map((x, i) => (i % 2 ? x : keys.reduce((y, k) => y.replace(new RegExp(`(?<![가-힣_])${k}(?!_)`, 'g'), k.replace(/_/g, ' ')), x)
+  const fix = (s) => untool(s, seen).replace(/^(\s*)\*\*\s*(#{1,4}\s[^*\n]+?)\s*\*\*\s*$/, '$1$2').split(/(`[^`]*`)/).map((x, i) => (i % 2 ? (keys.includes(x.slice(1, -1)) ? x.slice(1, -1).replace(/_/g, ' ') : x) : keys.reduce((y, k) => y.replace(new RegExp(`(?<![가-힣_])${k}(?!_)`, 'g'), k.replace(/_/g, ' ')), x)
     .replace(/\[([^\[\]]+)\]\((https?:\/\/[^\s()]+)\)/g, (_, t, u) => (t === u ? u : `${t} (${u})`))
     .replace(/(^|\s)\*(?=[가-힣])([^*\n]*[가-힣.!?)])\*(?=$|[\s.,:!?)]|[가-힣])/g, '$1$2'))).join('');
   let code = '';
@@ -372,7 +379,8 @@ function connections(S, me, can, project, at) {
   return { ref: { kind: 'agents', name: '', label: '에이전트' }, say: '연결 상태', data: {
     수집_서버: { 포트: project.port, 다른_PC_의_데이터: project.external ? '받습니다. 방화벽에서 이 포트가 열려 있어야 합니다' : '받지 않습니다. 이 PC 안에서 온 것만 받습니다. 다른 서버에서 보내려면 collector/project.json 에 "host": "0.0.0.0" 을 넣고 수집 서버를 다시 켜야 합니다' },
     거부한_데이터: r ? `${at(r.t)} (${ago(r.t)}) ${r.from} 에서 온 데이터를 마지막으로 거부했습니다. ${r.key ? '프로젝트 키가 맞지 않았습니다' : '프로젝트 키가 없었습니다'}. 그 뒤에 명령을 다시 실행했으면 이미 풀린 것일 수 있습니다. 아직 데이터가 안 오면 "대상 추가" 화면에서 명령을 다시 복사해 실행합니다` : me.role === 'admin' ? '하루 안에 없음' : undefined,
-    읽는_법: '찾는 대상이 아래에 없으면 데이터가 한 번도 도착하지 않은 것입니다. 이때는 add_guide 의 "잘_안_될_때"를 순서대로 확인하게 합니다',
+    읽는_법: '찾는 대상이 아래에 없으면 데이터가 한 번도 도착하지 않은 것입니다. 이때는 대상 추가 안내의 "잘_안_될_때"를 순서대로 확인하게 합니다',
+    새로_추가하는_곳: '왼쪽 아래 "＋ 대상 추가" (관리자가 합니다). "설정" 화면에서는 추가하지 않습니다',
     문제_있는_대상_수: rows.filter((x) => x.bad).length, 대상: rows.length ? rows.map((x) => x.row) : '없음',
   } };
 }
