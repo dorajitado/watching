@@ -313,13 +313,15 @@ module.exports = function createReadRoutes(S) {
       if (m[2] === 'stats') {
         const cnt = storage.txCount(name, from, to).n, heavy = cnt > 60000; // 너무 많으면 하나하나 세지 않고 1분 합계를 쓴다 (그동안 수집이 멈추지 않게)
         const d = storage.appStats(name, from, to, heavy), more = S.stats.view(name, from, to);
-        if (heavy) { const p = storage.p95s(name, from, to, cnt); d.services = S.stats.services(name, from, to).map((s) => ({ ...s, p95: p.get(s.service) ?? null })); d.total = d.services.reduce((a, x) => a + x.count, 0); }
+        if (heavy) { const p = storage.p95s(name, from, to, cnt); d.services = S.stats.services(name, from, to).map((s) => ({ ...s, p95: p.get(s.service) ?? null })); d.total = d.services.reduce((a, x) => a + x.count, 0); d.byMin = true; }
         // 요청 한 건 한 건은 몇 시간만 남는다. 그보다 앞의 기간까지 고르면 1분 합계로 만든 표를 쓴다 (건수가 더 많은 쪽이 온전한 기록이다)
         if (from < Date.now() - storage.keepTxMs) {
           const long = S.stats.services(name, from, to), n = long.reduce((a, x) => a + x.count, 0);
-          if (n > d.total) { d.services = long; d.total = n; d.long = true; }
-          d.txFrom = Math.max(from, Date.now() - storage.keepTxMs); // 에러 목록은 이때부터만 있다
+          if (n > d.total) { d.services = long; d.total = n; d.long = d.byMin = true; }
+          const cut = Date.now() - storage.keepTxMs; d.txFrom = Math.max(from, Math.min(cut, storage.txCount(name, from, to).first ?? cut)); // 에러 목록은 이때부터만 있다 (지우는 것은 몇 분 늦을 수 있어, 남아 있는 첫 기록이 더 앞이면 그때부터)
         }
+        // 실패는 요청 기록이 남아 있는 동안의 것만 셀 수 있다. 에러 화면의 분모도 같은 동안의 요청이어야 한다
+        if (d.byMin || d.txFrom) d.seen = [...storage.serviceCounts(name, from, to).values()].reduce((a, n) => a + n, 0);
         for (const x of d.services) x.k = S.stats.hashOf('svc', x);
         for (const x of d.sqls) x.k = S.stats.hashOf('sql', x);
         // 일부 대상만 보는 계정에게는 볼 수 없는 애플리케이션의 이름을 알리지 않는다
@@ -327,7 +329,7 @@ module.exports = function createReadRoutes(S) {
         return sendJson(res, 200, { ...d, ...more, admin: me.role === 'admin' });
       }
       if (m[2] === 'errors') { // 에러 화면: 언제 · 무엇이 · 어느 기능에서
-        const e = storage.appErrors(name, from, to), all = new Map(S.stats.services(name, from, to).map((x) => [x.service, x.count]));
+        const e = storage.appErrors(name, from, to), all = storage.serviceCounts(name, from, to);
         return sendJson(res, 200, { ...e, services: e.services.map((x) => ({ ...x, all: Math.max(x.n, all.get(x.service) || 0) })) });
       }
       if (m[2] === 'control') return sendJson(res, 200, { ...S.control.view(name, from, to), admin: me.role === 'admin' });
@@ -336,7 +338,7 @@ module.exports = function createReadRoutes(S) {
         return t ? sendJson(res, 200, t) : sendJson(res, 400, { error: '모르는 통계 종류입니다' });
       }
       if (m[2] === 'users') return sendJson(res, 200, S.stats.users(name, q.get('dim') || '', q.get('k') || '', from, to));
-      if (m[2] === 'map') return sendJson(res, 200, { home: S.homeOf(name), edges: S.seeEdges(me, S.stats.pastMap(name, from, to)) });
+      if (m[2] === 'map') return sendJson(res, 200, { home: S.homeOf(name), edges: S.seeEdges(me, S.stats.pastMap(name, from, to)), span: storage.span(from, to, 60000) });
       if (m[2] === 'insts') return sendJson(res, 200, storage.insts(name, from, to));
       if (m[2] === 'services') return sendJson(res, 200, storage.services(name, from, to));
       if (m[2] === 'range') return sendJson(res, 200, storage.appRange(name, from, to, Math.max(50, Math.min(60000, Number(q.get('apdex')) || 500))));
