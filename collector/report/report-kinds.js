@@ -86,8 +86,11 @@ module.exports = function createKinds({ storage, targets, servers, limit }) {
         const w = (k, l = s) => { const l2 = l.filter((x) => x[k] != null), m = l2.reduce((a, x) => a + x.n, 0); return m ? l2.reduce((a, x) => a + x[k] * x.n, 0) / m : null; };
         const top = (k) => s.reduce((a, x) => ((x[k] ?? -1) > (a[k] ?? -1) ? x : a), s[0]);
         const p95 = s.map((x) => x.cpu).sort((a, b) => a - b)[Math.min(s.length - 1, Math.floor(s.length * 0.95))];
-        const cm = top('cpuMax'), mm = top('memMax'), mem = (x) => x.memMax ?? x.mem, d = s.filter((x) => x.disk != null), d0 = d.length ? d[0].disk : null, d1 = d.length ? d.at(-1).disk : null;
-        const moved = d.length && d[0].t < ((storage.getSetting('diskBase') || {})[t.name] || 0) - 300000; // 기간 중에 에이전트를 바꿔 사용률을 세는 법이 달라졌다: 앞뒤를 빼면 늘지 않은 것이 는 것처럼 보인다
+        const cm = top('cpuMax'), mm = top('memMax'), mem = (x) => x.memMax ?? x.mem;
+        // 에이전트를 바꾸면 디스크 사용률을 세는 법이 달라진다(diskBase). 바꾼 때를 사이에 둔 두 값을 빼면 늘지 않은 것이 는 것처럼 보이므로 견주지 않는다.
+        // 바꾼 때가 든 5분 칸은 두 가지가 섞인 평균이라 쓰지 않는다. 처음부터 새 에이전트였던 서버는 해당하지 않는다.
+        const base = (storage.getSetting('diskBase') || {})[t.name] || 0, turned = base > 0 && t.first < base - 10000, full = s.filter((x) => x.disk != null), pure = turned ? full.filter((x) => x.t >= base || x.t + 300000 <= base) : full;
+        const d = pure.length ? pure : full, d0 = d.length ? d[0].disk : null, d1 = d.length ? d.at(-1).disk : null, moved = turned && d.length && (!pure.length || (d[0].t < base && d.at(-1).t >= base));
         const was = storage.slots('server', t.name, C.pf, C.pt), pc = was.length ? w('cpu', was) : null, pm = was.length ? w('mem', was) : null, cpu = w('cpu'), me = w('mem');
         const Lc = lim('server', t.name, 'cpu', 85), Lm = lim('server', t.name, 'mem', 92), Ld = lim('server', t.name, 'disk', 95), al = probCount(C.from, C.to, 'server', t.name);
         by.set(t.name, group(s, (x) => C.cell(x.t)));

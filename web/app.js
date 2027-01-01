@@ -1340,7 +1340,7 @@ async function loadStats() {
   }
   if (showing('app-stats')) { if (window.renderStats) window.renderStats(d, name); return; } // 통계 화면은 stats-view.js 가 그린다
   const es = d.errors.reduce((a, e) => a + e.count, 0), all = d.seen ?? d.total, when = esc(periodText()) + (d.long ? ` 가운데 요청 기록이 남아 있는 ${fmtStamp(d.txFrom)}부터` : '');
-  const goneTx = (ERRT.gone = d.txFrom >= d.to); // 고른 기간의 요청 기록이 모두 지워졌다: 실패가 없었던 것이 아니라 알 수 없는 것이다
+  const goneTx = (ERRT.gone = d.txFrom >= d.to && d.total > 0); // 고른 기간의 요청 기록이 모두 지워졌다: 실패가 없었던 것이 아니라 알 수 없는 것이다
   $('errVerdict').innerHTML = goneTx ? `${esc(periodText())} 의 요청 기록은 보관 기간(${keepTx()})이 지나 지워졌습니다. 어떤 에러가 났는지 알 수 없습니다.` : d.errors.length
     ? `${when}${d.long ? '' : ' 동안'} 요청 ${all}건 중 <b>${es}건</b>이 실패했고, 에러 종류는 <b>${d.errors.length}가지</b>입니다. 가장 많은 것은 <b>${esc(d.errors[0].message)}</b> (${d.errors[0].count}건)입니다.`
     : `<span class="st ok">✓</span> ${when}${d.long ? '' : ' 동안'} 실패한 요청이 없습니다 (요청 ${all}건).`;
@@ -1390,7 +1390,7 @@ async function loadErrTrend() {
   for (const el of document.querySelectorAll('#errTypes details[open]')) openErr(el);
   if (RANGE) { // 지난 기간의 실패한 요청은 수집 서버에서 받아 온다
     const r = await fetch(`/api/app/${encodeURIComponent(cur.name)}/tx?error=1&sort=recent&limit=1000&${rangeQuery()}`).then((x) => (x.ok ? x.json() : null)).catch(() => null);
-    if (r && same()) { $('errListN').textContent = `${periodText()}${r.total > r.rows.length ? ` · ${r.total.toLocaleString('ko-KR')}건 중 최근 ${r.rows.length.toLocaleString('ko-KR')}건` : ''}`; listView('errList', r.rows, '이 기간에 실패한 요청이 없습니다 (요청 기록은 ' + keepTx() + '까지 보관)', 'recent'); }
+    if (r && same()) { $('errListN').textContent = `${periodText()}${r.total > r.rows.length ? ` · ${r.total.toLocaleString('ko-KR')}건 중 최근 ${r.rows.length.toLocaleString('ko-KR')}건` : ''}`; listView('errList', r.rows, ERRT.gone ? '이 기간의 요청 기록이 남아 있지 않습니다 (' + keepTx() + '까지 보관)' : '이 기간에 실패한 요청이 없습니다 (요청 기록은 ' + keepTx() + '까지 보관)', 'recent'); }
   }
 }
 // 에러 종류를 펼치면 가장 최근에 난 요청의 스택을 바로 보여 준다
