@@ -48,7 +48,7 @@ window.dbMore = (() => {
       <svg class="dbDots" viewBox="0 0 ${W} ${H}" role="img" aria-label="느린 쿼리 ${pts.length}건의 시각과 걸린 시간">${[0, 0.5, 1].map((k) => `<line x1="${L}" x2="${W - 8}" y1="${y(top * k)}" y2="${y(top * k)}" stroke="var(--grid)"/><text x="${L - 6}" y="${y(top * k) + 4}" text-anchor="end">${fmtMs(top * k)}</text>`).join('')}
       ${[0, 0.25, 0.5, 0.75, 1].map((k) => `<text x="${L + k * (W - L - 8)}" y="${H - 5}" text-anchor="${k === 0 ? 'start' : k === 1 ? 'end' : 'middle'}">${label(R.from + span * k)}</text>`).join('')}
       ${pts.map((p, i) => `<circle cx="${x(p.t).toFixed(1)}" cy="${y(p.ms).toFixed(1)}" r="${picked === i ? 7 : 4.5}" fill="${p.lock ? 'var(--crit)' : 'var(--blue)'}" fill-opacity=".75" stroke="var(--surface)" stroke-width="1.5" data-dot="${i}"><title>${esc(`${fmtStamp(p.t)} · ${fmtMs(p.ms)}${p.lock ? ' · 락 대기 포함' : ''}\n${p.user}@${p.client}\n${p.sql.slice(0, 160)}`)}</title></circle>`).join('')}</svg>
-      <div class="legend"><span><i class="sw" style="background:var(--blue)"></i>느린 쿼리 ${pts.filter((p) => !p.lock).length}건</span><span><i class="sw" style="background:var(--crit)"></i>락을 기다린 것 ${pts.filter((p) => p.lock).length}건</span></div>
+      <div class="legend"><span><i class="sw" style="background:var(--blue)"></i>느린 쿼리 ${pts.filter((p) => !p.lock).length}건</span><span><i class="sw" style="background:var(--crit)"></i>${((R.last || {}).limits || []).includes('locks') && !pts.some((p) => p.lock) ? '락을 기다렸는지는 권한이 없어 알 수 없음' : `락을 기다린 것 ${pts.filter((p) => p.lock).length}건`}</span><span>1초마다 살펴본 값이라 실제보다 1초까지 짧을 수 있습니다</span></div>
       ${picked != null && pts[picked] ? `<div class="dbDot">${facts([['끝난 때', when(pts[picked].t)], ['걸린 시간', fmtMs(pts[picked].ms)], ['계정', esc(pts[picked].user)], ['접속한 곳', esc(pts[picked].client)], ['프로그램', esc(pts[picked].app || '–')], ['데이터베이스', esc(pts[picked].db || '–')], ['락 대기', pts[picked].lock ? '있었음' : '없었음']])}<pre class="sqlfull" style="margin:8px 0 0">${esc(pts[picked].sql)}</pre></div>` : ''}</div>`;
   }
 
@@ -87,7 +87,8 @@ window.dbMore = (() => {
   // ---------- 저장 공간: 테이블스페이스 · 데이터 파일 ----------
   const SPACE = { data: '데이터', log: '로그', temp: '임시', undo: 'UNDO' };
   const pctOf = (x) => (x.max ? (x.used / x.max) * 100 : null);
-  const tight = (st) => ((st && st.spaces) || []).filter((x) => (x.kind === 'data' || x.kind === 'log') && pctOf(x) >= 90);
+  const limit = () => { const v = rule('db', 'space'); return Number.isFinite(v) ? v : 90; }; // 알림을 꺼도 거의 찬 것은 화면에 표시한다
+  const tight = (st) => ((st && st.spaces) || []).filter((x) => (x.kind === 'data' || x.kind === 'log') && pctOf(x) >= limit());
   const LOGWHY = { LOG_BACKUP: '로그 백업을 해야 비워집니다', ACTIVE_TRANSACTION: '열려 있는 트랜잭션이 끝나야 비워집니다', AVAILABILITY_REPLICA: '복제본이 따라와야 비워집니다', REPLICATION: '복제가 읽어 가야 비워집니다', CHECKPOINT: '곧 저절로 비워집니다', ACTIVE_BACKUP_OR_RESTORE: '백업이 끝나야 비워집니다' };
   function spaces(st, need) {
     if (need) return `<div class="panel" style="margin-top:10px"><h2>저장 공간</h2><div class="note">이 계정으로는 볼 수 없습니다. ${need} 을 주면 보입니다.</div></div>`;
@@ -95,7 +96,7 @@ window.dbMore = (() => {
     if (!list.length) return '';
     const bad = tight(st), rows = [...list].sort((a, b) => (pctOf(b) || 0) - (pctOf(a) || 0));
     return `<div class="panel" style="margin-top:10px"><h2>저장 공간 <span class="note">저절로 커질 수 있는 한도까지 얼마나 찼나 · 가득 차면 저장이 멈춥니다</span></h2>
-      <div style="margin-bottom:8px">${bad.length ? `<span class="st warning">! ${bad.length}개가 90% 를 넘었습니다.</span> 파일을 늘리거나 최대 크기를 올리세요.` : '<span class="st ok">✓</span> 거의 찬 곳이 없습니다.'}</div>
+      <div style="margin-bottom:8px">${bad.length ? `<span class="st warning">! ${bad.length}개가 ${limit()}% 를 넘었습니다.</span> 파일을 늘리거나 최대 크기를 올리세요.` : '<span class="st ok">✓</span> 거의 찬 곳이 없습니다.'}</div>
       <div style="overflow-x:auto"><table class="rules"><thead><tr><th>이름</th><th>종류</th><th style="min-width:150px">찬 정도</th><th class="r">쓰는 양</th><th class="r">지금 파일 크기</th><th class="r">커질 수 있는 한도</th></tr></thead><tbody>${rows.slice(0, 40).map((x) => {
         const p = pctOf(x), hot = bad.includes(x);
         return `<tr><td class="mono">${esc(x.name)}${LOGWHY[x.note] ? `<div class="note">${LOGWHY[x.note]}</div>` : ''}</td><td>${SPACE[x.kind] || esc(x.kind)}</td><td>${p == null ? '<span class="note">한도를 알 수 없음</span>' : `<div class="stack"><i style="flex:${Math.max(1, p)};background:var(--${hot ? 'warn' : 'blue'})"></i><i style="flex:${Math.max(0, 100 - p)};background:var(--surface-2)"></i></div><div class="note">${hot ? '<span class="st warning">!</span> ' : ''}${p > 0 && p < 0.1 ? '0.1% 미만' : `${p.toFixed(1)}%`}</div>`}</td><td class="r">${fmtBytes(x.used)}</td><td class="r">${x.size == null ? '–' : fmtBytes(x.size)}</td><td class="r">${x.max == null ? '–' : fmtBytes(x.max)}</td></tr>`;

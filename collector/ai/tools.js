@@ -54,7 +54,7 @@ function fit(data, max) {
 
 const UNIT = {
   app: { tps: '초당 요청(건/초)', avg: '평균 응답(ms)', err: '에러 수(칸마다 센 수)', errRate: '에러율(%)', active: '처리 중인 요청' },
-  server: { cpu: 'CPU(%)', mem: '메모리(%)', disk: '가장 찬 디스크(%)', ioUtil: '디스크 사용률(%)', iow: '디스크 대기(%)', wa: 'CPU 의 입출력 대기(%)', st: '가상 머신에 빼앗긴 CPU(%)', swap: '스왑(%)', rx: '받은 양(바이트/초)', tx: '보낸 양(바이트/초)', gpu: 'GPU(%)', gpuMem: 'GPU 메모리(%)' },
+  server: { cpu: 'CPU(%)', mem: '메모리(%)', disk: '가장 찬 디스크(%)', ioUtil: '디스크 사용률(%)', iow: '디스크 읽고 쓴 양(바이트/초)', wa: 'CPU 의 입출력 대기(%)', st: '가상 머신에 빼앗긴 CPU(%)', swap: '스왑(%)', rx: '받은 양(바이트/초)', tx: '보낸 양(바이트/초)', gpu: 'GPU(%)', gpuMem: 'GPU 메모리(%)' },
   db: { conn: '접속 수', maxConn: '접속 한도', tps: '초당 트랜잭션', qps: '초당 쿼리', hit: '캐시 적중률(%)', active: '실행 중 세션', waiting: '락 대기 세션', idleTx: '트랜잭션을 연 채 쉬는 세션', deadlocks: '교착(칸마다 센 수)', slowN: '느린 쿼리(칸마다 센 수)', lag: '복제 지연(초)', down: '응답 없음', rowsRead: '읽은 줄/초', rowsWrite: '쓴 줄/초' },
   web: { pv: '분당 페이지 뷰', load: '화면 뜨는 시간(ms)', err: '분당 화면 에러', ajaxAvg: '서버 호출 평균(ms)' },
   url: { ms: '응답시간(ms)', mx: '가장 긴 응답(ms)', up: '성공률(%)' },
@@ -62,7 +62,8 @@ const UNIT = {
 };
 // 그 DB 에만 있는 지표 (Oracle · SQL Server). 화면의 이름은 web/views/db/db-engines.js 에 있다. 여기에 없는 것은 받은 이름 그대로 준다
 const DB_MORE = { execs: '초당 SQL 실행', hardParse: '초당 하드 파싱', redo: '리두 발생량(바이트/초)', readBytes: '디스크 읽기(바이트/초)', sga: 'SGA 메모리(바이트)', pga: 'PGA 메모리(바이트)', ple: '페이지가 메모리에 머무는 시간(초)', compiles: '초당 컴파일', reads: '초당 페이지 읽기', writes: '초당 페이지 쓰기', log: '로그 쓰기(바이트/초)', mem: '쓰는 메모리(바이트)', grants: '메모리를 기다리는 쿼리' };
-const dbUnits = (rows) => ({ ...UNIT.db, ...Object.fromEntries(Object.keys(rows[0] || {}).filter((k) => k.startsWith('x_')).map((k) => [k, DB_MORE[k.slice(2)] || k.slice(2)])) });
+const dbUnits = (rows) => ({ ...UNIT.db, ...Object.fromEntries(Object.keys(rows[0] || {}).filter((k) => k.startsWith('x_') && !/M[xn]$/.test(k)).map((k) => [k, DB_MORE[k.slice(2)] || k.slice(2)])) });
+const suffix = (o, s) => Object.fromEntries(Object.entries(o || {}).map(([k, v]) => [k + s, v]));
 // 시간순 값을 요약하고 24칸으로 줄인다. 잠깐 튄 값이 사라지지 않게 가장 큰 값과 시각은 줄이기 전의 것으로 적는다
 const COUNT = /칸마다 센 수/; // 평균을 내면 뜻이 없는 것: 합계로 준다
 function series(rows, names, at) {
@@ -70,10 +71,11 @@ function series(rows, names, at) {
   if (!keys.length) return { 안내: '이 기간에 기록이 없습니다' };
   const 요약 = {};
   for (const k of keys) {
-    const v = rows.filter((r) => r[k] != null).map((r) => [Number(r[k]), r.t]);
+    // 칸마다 함께 온 진짜 최고(…Mx) · 최저(…Mn) · 평균(…Av) · 무게(wt)를 쓴다. 화면의 숫자와 같은 셈이다 (web/app.js 의 sumCells)
+    const v = rows.filter((r) => r[k] != null).map((r) => [Number(r[k + 'Mx'] ?? r[k]), r.t, Number(r[k + 'Mn'] ?? r[k]), Number(r[k + 'Av'] ?? r[k]), Number((r.wt && r.wt[k]) || r.n) || 1, Number(r[k])]);
     const top = v.reduce((a, b) => (b[0] > a[0] ? b : a));
     if (COUNT.test(names[k])) { 요약[names[k]] = { 합계: r2(v.reduce((a, b) => a + b[0], 0)), 가장_많은_칸: r2(top[0]), 그_시각: at(top[1]) }; continue; }
-    요약[names[k]] = { 최소: r2(Math.min(...v.map((x) => x[0]))), 평균: r2(v.reduce((a, b) => a + b[0], 0) / v.length), 최대: r2(top[0]), 최대_시각: at(top[1]), 마지막: r2(v[v.length - 1][0]) };
+    요약[names[k]] = { 최소: r2(Math.min(...v.map((x) => x[2]))), 평균: r2(v.reduce((a, b) => a + b[3] * b[4], 0) / v.reduce((a, b) => a + b[4], 0)), 최대: r2(top[0]), 최대_기준: rows.some((r) => r[k] != null && r[k + 'Mx'] == null) ? '여러 초를 묶은 칸의 평균 가운데 가장 큰 것 (순간값은 더 컸을 수 있음)' : undefined, 최대_시각: at(top[1]), 마지막: r2(v[v.length - 1][5]) };
   }
   const main = keys.filter((k) => rows.some((r) => Number(r[k]))).slice(0, 8), n = Math.max(1, Math.ceil(rows.length / 24)), 줄 = [];
   for (let i = 0; i < rows.length; i += n) {
@@ -171,7 +173,7 @@ async function run(name, a, ctx) {
     if (kind === 'job') { const v = await get(`/api/job/${enc(n)}?${span}`); return give(say, ref, { 기간, 상태: v.state, 실행_기록: v.history.slice(0, 40).map((h) => drop({ 시각: at(h.t), 걸린_ms: h.ms, 결과: h.ok ? '성공' : '실패', 종료_코드: h.code, 메모: clip(h.note, 200) })) }); }
     if (kind === 'mw') {
       const v = await get(`/api/mw/${enc(n)}?${span}`), names = Object.fromEntries(v.values.map((x) => [x.id, x.title + (x.unit ? `(${x.unit})` : '')]));
-      return give(say, ref, { 기간, 제품: v.file.replace(/\.json$/, ''), ...series(v.points.map((p) => ({ t: p.t, ok_: p.ok, ...p.v })), { ok_: '응답함(1) · 안 함(0)', ...names }, at) });
+      return give(say, ref, { 기간, 제품: v.file.replace(/\.json$/, ''), ...series(v.points.map((p) => ({ t: p.t, ok_: p.ok, ...p.v, ...suffix(p.vMx, 'Mx'), ...suffix(p.vMn, 'Mn'), ...suffix(p.vAv, 'Av'), wt: (p.wt || {}).v })), { ok_: '응답함(1) · 안 함(0)', ...names }, at) });
     }
     return give(say, ref, { 기간, ...series(await get(`/api/history?kind=${kind}&name=${enc(n)}&${span}`), UNIT[kind], at) });
   }
@@ -180,7 +182,7 @@ async function run(name, a, ctx) {
     const n = target('app', text('name')), d = await get(`/api/app/${enc(n)}/stats?${span}`);
     // 요청 기록은 통계보다 먼저 지워진다. 지워진 때를 "에러가 없었다"고 말하지 않도록 화면과 같이 밝힌다
     const gone = d.txFrom >= d.to && d.total > 0, 기록이_남은_때 = gone ? '이 기간의 요청 기록은 보관 기간이 지나 지워졌습니다' : d.long ? `${at(d.txFrom)}부터. 그 앞의 에러 내용 · SQL · 외부 호출은 지워져 여기에 없습니다` : '';
-    if (name === 'app_errors') return give(`${n} 에러`, see('app', n, 'err', '에러'), { 기간, 기록이_남은_때, 전체_요청: gone ? d.total : d.seen ?? d.total, ...(gone ? {} : { 기능별: (await get(`/api/app/${enc(n)}/errors?${span}`)).services.slice(0, 12).map((s) => ({ 기능: s.service, 요청: s.all, 에러: s.n })) }), 에러: gone ? '알 수 없음 (기록이 지워짐)' : d.errors.length ? d.errors.slice(0, 20).map((e) => drop({ 내용: clip(e.message, 400), 횟수: e.count, 처음: at(e.first), 마지막: at(e.last), 기능: e.service, 예: e.id })) : '없음' });
+    if (name === 'app_errors') return give(`${n} 에러`, see('app', n, 'err', '에러'), { 기간, 기록이_남은_때, 내용이_지워진_앞의_실패_수: (!gone && d.errOld) || undefined, 전체_요청: gone ? d.total : d.seen ?? d.total, ...(gone ? {} : { 기능별: (await get(`/api/app/${enc(n)}/errors?${span}`)).services.slice(0, 12).map((s) => ({ 기능: s.service, 요청: s.all, 에러: s.n })) }), 에러: gone ? '알 수 없음 (기록이 지워짐)' : d.errors.length ? d.errors.slice(0, 20).map((e) => drop({ 내용: clip(e.message, 400), 횟수: e.count, 처음: at(e.first), 마지막: at(e.last), 기능: e.service, 예: e.id })) : d.errOld ? '요청 기록이 남아 있는 동안에는 없음' : '없음' });
     const by = (x) => (x.count || 0) * (x.avg || 0), sort = (l) => [...(l || [])].sort((x, y) => by(y) - by(x));
     return give(`${n} 통계`, see('app', n, 'stats', '통계'), {
       기간, 기록이_남은_때, 전체_요청: d.total,

@@ -90,6 +90,13 @@ for (const col of ['err_key', 'err_title', 'err_at']) { try { db.exec(`ALTER TAB
 // 자주 묻는 값은 JSON 을 뜯지 않고 바로 읽게 열로 따로 둔다 (ext = 1 이면 채워진 줄, 옛 줄은 비어 있어 JSON 에서 읽는다)
 for (const col of ['disk', 'io', 'gpu', 'gpuMem', 'ext']) { try { db.exec(`ALTER TABLE server_samples ADD COLUMN ${col} REAL`); } catch {} }
 for (const col of ['us', 'sy', 'wa', 'st', 'swap', 'cache', 'iow']) for (const t of ['server_samples', 'server_roll']) { try { db.exec(`ALTER TABLE ${t} ADD COLUMN ${col} REAL`); } catch {} } // CPU 를 나눈 값 · 스왑 % · 캐시 % · 디스크 쓰기 속도
+// 그 1초 안에 한꺼번에 처리한 가장 많은 수. 에이전트가 1초마다 보내는 "처리 중" 보다 많았던 초만 적는다.
+// app_stats 에 열을 더하지 않는다: 옛 버전은 그 표에 여섯 값만 넣으므로, 열이 늘면 되돌린 버전이나 옛 예비 서버가 켜지지 않는다
+db.exec('CREATE TABLE IF NOT EXISTS app_peaks (name TEXT, t REAL, n REAL); CREATE INDEX IF NOT EXISTS app_peaks_i ON app_peaks (name, t)');
+// 5분 요약에도 그 5분 안의 진짜 최고 · 최저를 함께 둔다 (평균만 두면 긴 기간에서 잠깐 솟은 값이 사라진다)
+const SV = ['cpu', 'mem', 'rx', 'tx', 'gpu', 'gpuMem', 'disk', 'ioUtil', 'us', 'sy', 'wa', 'st', 'swap', 'cache', 'iow'], SVX = SV.flatMap((k) => [k + 'Hi', k + 'Lo']), APX = ['activeHi', 'activeLo', 'tpsLo', 'avgHi', 'avgLo'];
+for (const k of SVX) { try { db.exec(`ALTER TABLE server_roll ADD COLUMN ${k} REAL`); } catch {} }
+for (const k of APX) { try { db.exec(`ALTER TABLE app_roll ADD COLUMN ${k} REAL`); } catch {} }
 for (const col of ['disk', 'ioUtil', 'memMax', 'mins']) { try { db.exec(`ALTER TABLE server_roll ADD COLUMN ${col} REAL`); } catch {} }
 for (const col of ['peak', 'mins']) { try { db.exec(`ALTER TABLE app_roll ADD COLUMN ${col} REAL`); } catch {} }
 // 요청이 수십만 건이어도 에러 · 느린 요청만 바로 찾게 한다
@@ -159,14 +166,19 @@ const MIX = '(((rowid * 2654435761) & 4294967295) >> 11)'; // 고르게 뽑기: 
 const SEC = 'CAST(t / 1000 AS INTEGER)', MINUTE = 'CAST(t / 60000 AS INTEGER)', SLOT = `CAST(t / ${ROLL} AS INTEGER) * ${ROLL}`;
 // 늦게 도착한 기록은 같은 초에 줄이 하나 더 생긴다. 그래서 "몇 초 동안인가"는 줄 수가 아니라 서로 다른 초의 수로 센다.
 const SPLIT = ['us', 'sy', 'wa', 'st', 'swap', 'cache', 'iow'].map((k) => `avg(${k}) AS ${k}`).join(', ');
+const raw = (k) => (['gpu', 'gpuMem', 'disk'].includes(k) ? col(k) : k === 'ioUtil' ? col('io') : k);
+// 그 칸 안의 가장 많은 동시 처리 수. 묶음의 첫 줄에서 칸의 시작을 얻는다 (t 만 쓰면 app_peaks 의 것으로 읽힌다)
+const peakIn = (size) => `(SELECT max(p.n) FROM app_peaks p WHERE p.name = app_stats.name AND p.t >= CAST(min(app_stats.t) / ${size} AS INTEGER) * ${size} AND p.t < (CAST(min(app_stats.t) / ${size} AS INTEGER) + 1) * ${size})`;
 const ROLL_COLS = {
-  server: `avg(cpu) AS cpu, avg(mem) AS mem, avg(rx) AS rx, avg(tx) AS tx, avg(${col('gpu')}) AS gpu, avg(${col('gpuMem')}) AS gpuMem, max(cpu) AS cpuMax, count(*) AS n, avg(${col('disk')}) AS disk, avg(${col('io')}) AS ioUtil, max(mem) AS memMax, count(DISTINCT ${MINUTE}) AS mins, ${SPLIT}`,
-  app: `sum(tps) AS reqs, sum(avg * tps) AS wsum, sum(err) AS err, sum(active) * 1.0 / count(DISTINCT ${SEC}) AS active, count(DISTINCT ${SEC}) AS secs, max(tps) AS peak, count(DISTINCT ${MINUTE}) AS mins`,
+  server: `avg(cpu) AS cpu, avg(mem) AS mem, avg(rx) AS rx, avg(tx) AS tx, avg(${col('gpu')}) AS gpu, avg(${col('gpuMem')}) AS gpuMem, max(cpu) AS cpuMax, count(*) AS n, avg(${col('disk')}) AS disk, avg(${col('io')}) AS ioUtil, max(mem) AS memMax, count(DISTINCT ${MINUTE}) AS mins, ${SPLIT}, ${SV.map((k) => `max(${raw(k)}) AS ${k}Hi, min(${raw(k)}) AS ${k}Lo`).join(', ')}`,
+  app: `sum(tps) AS reqs, sum(avg * tps) AS wsum, sum(err) AS err, sum(active) * 1.0 / count(DISTINCT ${SEC}) AS active, count(DISTINCT ${SEC}) AS secs, max(tps) AS peak, count(DISTINCT ${MINUTE}) AS mins, max(max(active), coalesce(${peakIn(ROLL)}, 0)) AS activeHi, min(active) AS activeLo, min(tps) AS tpsLo, max(CASE WHEN tps > 0 THEN avg END) AS avgHi, min(CASE WHEN tps > 0 THEN avg END) AS avgLo`,
 };
-const ROLL_NAMES = { server: 'cpu, mem, rx, tx, gpu, gpuMem, cpuMax, n, disk, ioUtil, memMax, mins, us, sy, wa, st, swap, cache, iow', app: 'reqs, wsum, err, active, secs, peak, mins' };
+const ROLL_NAMES = { server: 'cpu, mem, rx, tx, gpu, gpuMem, cpuMax, n, disk, ioUtil, memMax, mins, us, sy, wa, st, swap, cache, iow, ' + SVX.join(', '), app: 'reqs, wsum, err, active, secs, peak, mins, ' + APX.join(', ') };
 const RAW = { server: 'server_samples', app: 'app_stats' }, ROLLED = { server: 'server_roll', app: 'app_roll' };
 const rollInto = Object.fromEntries(['server', 'app'].map((k) => [k, db.prepare(`INSERT OR REPLACE INTO ${ROLLED[k]} (name, t, ${ROLL_NAMES[k]}) SELECT name, ${SLOT}, ${ROLL_COLS[k]} FROM ${RAW[k]} WHERE name = ? AND t >= ? AND t < ? GROUP BY 1, 2`)]));
 // 긴 기간을 읽을 때: 요약이 있는 곳까지는 요약에서, 아직 요약하지 않은 마지막 몇 분은 원본에서 (둘을 같은 모양으로 이어 붙인다). 물음표 순서: 이름, 부터, 까지
+// wt: 칸들을 합쳐 평균 낼 때 저마다의 무게. 응답시간 · 에러율은 요청 수만큼, 처리량은 초의 수만큼 무겁다
+const weigh = ({ reqs, secs, ...r }) => ({ ...r, wt: { tps: secs, active: secs, avg: reqs, errRate: reqs, err: 1 } });
 const rolledRows = (kind) => `(SELECT t, ${ROLL_NAMES[kind]} FROM ${ROLLED[kind]} WHERE name = ?1 AND t BETWEEN ?2 AND ?3 AND t < ?4 UNION ALL SELECT ${SLOT}, ${ROLL_COLS[kind]} FROM ${RAW[kind]} WHERE name = ?1 AND t >= max(?2, ?4) AND t <= ?3 GROUP BY 1)`;
 const urlRow = (r) => ({ t: r.t, ms: r.ms, status: r.status, ok: !!r.ok, error: r.error || undefined, ...(r.slow ? { slow: true } : {}), ...(r.conn != null ? { ph: [r.dns, r.conn, r.tls, r.wait, r.recv] } : {}) });
 const S = {
@@ -174,7 +186,8 @@ const S = {
     ON CONFLICT (kind, name) DO UPDATE SET last = excluded.last, os = COALESCE(excluded.os, os), host = COALESCE(excluded.host, host)`),
   event: db.prepare('INSERT OR REPLACE INTO events VALUES (?, ?, ?, ?, ?, ?, ?)'),
   sample: db.prepare('INSERT INTO server_samples (name, t, cpu, mem, rx, tx, json, disk, io, gpu, gpuMem, ext, us, sy, wa, st, swap, cache, iow) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)'),
-  stat: db.prepare('INSERT INTO app_stats VALUES (?, ?, ?, ?, ?, ?)'),
+  stat: db.prepare('INSERT INTO app_stats (name, t, tps, avg, err, active) VALUES (?, ?, ?, ?, ?, ?)'),
+  peak: db.prepare('INSERT INTO app_peaks (name, t, n) VALUES (?, ?, ?)'),
   tx: db.prepare(`INSERT INTO tx (id, name, t_end, elapsed, error, service, sql_time, api_time, json, err_key, err_title, err_at, trace, parent, st, url, inst, ip, sqln, apin, fetchn, cpu, stkn) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     ON CONFLICT (id) DO UPDATE SET t_end = excluded.t_end, elapsed = excluded.elapsed, error = excluded.error, service = excluded.service, sql_time = excluded.sql_time, api_time = excluded.api_time, json = excluded.json,
       err_key = excluded.err_key, err_title = excluded.err_title, err_at = excluded.err_at, trace = excluded.trace, parent = excluded.parent WHERE name = excluded.name`),
@@ -242,7 +255,7 @@ const api = {
 
   event: (e) => put(S.event, e.id, e.t, e.level, e.title, e.detail, e.target && e.target.kind, e.target && e.target.name),
   sample: (m) => { markLate('server', m.agent, m.t); put(S.sample, m.agent, m.t, m.cpu, m.memTotal ? (m.memUsed / m.memTotal) * 100 : 0, m.netRx, m.netTx, sampleJson(m), ...extra(m)); },
-  stat: (name, s) => { markLate('app', name, s.t); put(S.stat, name, s.t, s.tps, s.avg, s.err, s.active); },
+  stat: (name, s) => { markLate('app', name, s.t); put(S.stat, name, s.t, s.tps, s.avg, s.err, s.active); if (s.amx > s.active) put(S.peak, name, s.t, s.amx); },
   tx(name, x) {
     const detail = x.error || x.elapsed >= SLOW_MS || x.rum || x.trace || Math.random() < 0.1; // 다른 서비스와 이어진 요청도 상세를 남긴다 // 브라우저와 이어진 요청은 상세를 남긴다
     const ek = errKey(x);
@@ -339,7 +352,7 @@ const api = {
     api.flush();
     const T = {
       server: [['server_samples', 'name'], ['server_roll', 'name'], ['proc_hist', 'name'], ['proc_defs', 'name']],
-      app: [['app_stats', 'name'], ['app_roll', 'name'], ['tx', 'name'], ['app_rt', 'name'], ['diag', 'app'], ['profiles', 'app'], ['sql_stats', 'name'], ['sql_dbs', 'name'], ['svc_stats', 'name'], ['api_stats', 'name'], ['fn_stats', 'name'], ['use_stats', 'name'], ['caller_stats', 'name'], ['ip_stats', 'name'], ['dim_stats', 'name'], ['block_stats', 'name'], ['tx_links', 'app'], ['app_rel', 'name'], ['otel_metric', 'name']],
+      app: [['app_stats', 'name'], ['app_peaks', 'name'], ['app_roll', 'name'], ['tx', 'name'], ['app_rt', 'name'], ['diag', 'app'], ['profiles', 'app'], ['sql_stats', 'name'], ['sql_dbs', 'name'], ['svc_stats', 'name'], ['api_stats', 'name'], ['fn_stats', 'name'], ['use_stats', 'name'], ['caller_stats', 'name'], ['ip_stats', 'name'], ['dim_stats', 'name'], ['block_stats', 'name'], ['tx_links', 'app'], ['app_rel', 'name'], ['otel_metric', 'name']],
       web: [['rum', 'app'], ['rum_sessions', 'app'], ['sourcemaps', 'app'], ['replay', 'app'], ['rum_errs', 'app']],
       db: [['db_samples', 'name'], ['db_slow', 'name'], ['db_stats', 'name'], ['db_snaps', 'name'], ['db_sizes', 'name'], ['db_param_log', 'name'], ['db_stmt_log', 'name']],
       net: [['net_samples', 'name'], ['net_health', 'name'], ['net_traps', 'name'], ['net_ports', 'name']],
@@ -416,12 +429,18 @@ const api = {
   rebuild: (kind, name, from = Math.ceil((Date.now() - KEEP_MS) / ROLL + 1) * ROLL, to = rolledTo) => Number(rollInto[kind].run(name, from, to).changes),
   // 예전 버전이 만든 요약에는 디스크 값과 몇 가지가 없다. 원본이 남아 있는 7일 치를 조금씩(한 번에 한 시간) 다시 요약한다.
   refill() {
-    if (db.prepare("SELECT 1 FROM _mig WHERE k = 'roll2'").get()) return;
-    const start = (Math.ceil((Date.now() - KEEP_MS) / ROLL) + 1) * ROLL, jobs = [];
-    for (const kind of ['server', 'app']) for (const [name] of keysOf(RAW[kind], ['name'])) for (let t = start; t < rolledTo; t += 12 * ROLL) jobs.push([kind, name, t, Math.min(t + 12 * ROLL, rolledTo)]);
+    // 최고값이 빈 요약만 다시 만든다. 한 번만 하고 표시해 두면, 옛 버전으로 되돌렸다 다시 올린 동안의 것이 빈 채로 남는다
+    const start = (Math.ceil((Date.now() - KEEP_MS) / ROLL) + 1) * ROLL, jobs = [], HOUR = 12 * ROLL;
+    for (const [kind, mark] of [['server', 'cpuHi'], ['app', 'activeHi']]) for (const [name] of keysOf(RAW[kind], ['name'])) {
+      const t0 = Math.floor(db.prepare(`SELECT min(t) AS t FROM ${RAW[kind]} WHERE name = ?`).get(name).t / ROLL) * ROLL, cnt = kind === 'app' ? 'secs' : 'n';
+      // 원본의 앞부분이 이미 지워진 칸은 다시 요약하면 온전하던 것이 반쪽이 된다: 원본이 요약보다 적으면 건너뛴다
+      const was = db.prepare(`SELECT ${cnt} AS n FROM ${ROLLED[kind]} WHERE name = ? AND t = ?`).get(name, t0), left = db.prepare(`SELECT ${kind === 'app' ? `count(DISTINCT ${SEC})` : 'count(*)'} AS n FROM ${RAW[kind]} WHERE name = ? AND t >= ? AND t < ?`).get(name, t0, t0 + ROLL).n;
+      const first = Math.max(start, was && was.n > left ? t0 + ROLL : t0);
+      for (const { h } of db.prepare(`SELECT DISTINCT CAST(t / ${HOUR} AS INTEGER) * ${HOUR} AS h FROM ${ROLLED[kind]} WHERE name = ? AND t >= ? AND ${mark} IS NULL ORDER BY 1`).all(name, first)) jobs.push([kind, name, Math.max(first, h), Math.min(h + HOUR, rolledTo)]);
+    }
     const step = () => {
       const j = jobs.pop();
-      try { if (j) rollInto[j[0]].run(...j.slice(1)); else db.prepare("INSERT OR REPLACE INTO _mig VALUES ('roll2')").run(); } catch { /* 저장 파일이 잠겨 있으면 다음에 켤 때 다시 */ return; }
+      try { if (j) rollInto[j[0]].run(...j.slice(1)); } catch { /* 저장 파일이 잠겨 있으면 다음에 켤 때 다시 */ return; }
       if (j) setTimeout(step, 40).unref();
     };
     step();
@@ -437,7 +456,7 @@ const api = {
     if (api.incidents) api.incidents.purge(Date.now() - KEEP_LONG_MS);
     db.prepare('DELETE FROM events WHERE t < ?').run(Date.now() - KEEP_LONG_MS); // 알림 기록은 양이 적다. 월간 보고서와 지난 일을 찾아볼 수 있게 오래 둔다
     for (const t of ['server_roll', 'app_roll']) purgeOld(t, ['name'], 't', Date.now() - KEEP_LONG_MS);
-    for (const t of ['server_samples', 'app_stats', 'app_rt', 'game_series', 'url_checks']) purgeOld(t, ['name'], 't', cut);
+    for (const t of ['server_samples', 'app_stats', 'app_peaks', 'app_rt', 'game_series', 'url_checks']) purgeOld(t, ['name'], 't', cut);
     purgeOld('diag', ['app'], 't', cut); purgeOld('sql_stats', ['name'], 'minute', cut); purgeOld('sql_dbs', ['name'], 'minute', cut); purgeOld('game_items', ['name', 'kind'], 't', cut);
     purgeOld('tx', ['name'], 't_end', cutTx); purgeOld('rum', ['app'], 't', cut); purgeOld('rum_sessions', ['app'], 'last', cut);
     db.prepare('DELETE FROM replay WHERE t < ?').run(Date.now() - KEEP_REPLAY_MS);
@@ -485,7 +504,7 @@ const api = {
   rtRows(name, from, to, inst = '') {
     const bucket = Math.max(5000, Math.ceil((to - from) / 360 / 5000) * 5000);
     return db
-      .prepare(`SELECT CAST(t / ? AS INTEGER) * ? AS t, avg(heap) AS heap, max(heap_total) AS heapTotal, avg(rss) AS rss, avg(lag) AS lag, max(lag_max) AS lagMax,
+      .prepare(`SELECT CAST(t / ? AS INTEGER) * ? AS t, avg(heap) AS heap, max(heap_total) AS heapTotal, avg(rss) AS rss, avg(lag) AS lag, max(lag_max) AS lagMax, avg(lag_max) AS lagMaxAv, count(*) AS n, max(heap) AS heapMx, max(rss) AS rssMx, max(cpu) AS cpuMx, max(threads) AS threadsMx, min(heap) AS heapMn, min(rss) AS rssMn, min(cpu) AS cpuMn, min(threads) AS threadsMn, max(lag) AS lagMx, min(lag) AS lagMn, max(lag_max) AS lagMaxMx,
         sum(gc_ms) * 1000.0 / ? / max(1, count(DISTINCT inst)) AS gcMs, sum(gc_n) AS gcN, avg(cpu) AS cpu, avg(threads) AS threads,
         avg(json_extract(json, '$.rt.nonHeap')) AS nonHeap, avg(coalesce(json_extract(json, '$.rt.fds'), json_extract(json, '$.rt.handles'))) AS fds FROM app_rt WHERE name = ? AND t BETWEEN ? AND ? AND (? = '' OR inst = ?) GROUP BY 1 ORDER BY 1`)
       .all(bucket, bucket, bucket, name, from, to, inst, inst);
@@ -546,22 +565,32 @@ const api = {
     return { from: at, to, step, nics: out };
   },
 
+  // 칸마다 평균을 내면 잠깐 솟은 값이 묻힌다. 그래서 그 칸의 진짜 최고 · 최저를 …Mx · …Mn 으로 함께 준다 (화면의 agg 가 쓴다)
   history(kind, name, from, to) {
     const bucket = Math.max(1000, Math.ceil((to - from) / 300 / 1000) * 1000);
     if (kind === 'web') {
       // 페이지 뷰와 에러는 "1분당" 으로 맞춘다 (실시간 화면의 "최근 1분" 과 같은 단위)
       const b = Math.max(10000, bucket);
-      return db
+      const rows = db
         .prepare(`SELECT CAST(t / ? AS INTEGER) * ? AS t, sum(type = 'page') * 60000.0 / ? AS pv, avg(CASE WHEN type = 'page' AND ms > 0 THEN ms END) AS load,
-          sum(type = 'error') * 60000.0 / ? AS err, avg(CASE WHEN type = 'ajax' THEN ms END) AS ajaxAvg
+          sum(type = 'error') * 60000.0 / ? AS err, avg(CASE WHEN type = 'ajax' THEN ms END) AS ajaxAvg, max(CASE WHEN type = 'page' AND ms > 0 THEN ms END) AS loadMx, min(CASE WHEN type = 'page' AND ms > 0 THEN ms END) AS loadMn, max(CASE WHEN type = 'ajax' THEN ms END) AS ajaxAvgMx, min(CASE WHEN type = 'ajax' THEN ms END) AS ajaxAvgMn, sum(type = 'page' AND ms > 0) AS wl, sum(type = 'ajax') AS wa
           FROM rum WHERE app = ? AND t BETWEEN ? AND ? GROUP BY 1 ORDER BY 1`)
-        .all(b, b, b, b, name, from, to);
+        .all(b, b, b, b, name, from, to).map(({ wl, wa, ...r }) => ({ ...r, wt: { pv: 1, err: 1, load: wl, ajaxAvg: wa } }));
+      // 아무도 보지 않은 칸은 0건이다. 빼고 평균 내면 "1분당" 이 부풀려진다 (처음 기록이 들어온 뒤부터)
+      const since = db.prepare('SELECT min(t) AS t FROM rum WHERE app = ?').get(name).t, end = Math.min(to, Date.now());
+      if (since == null || since > end) return rows;
+      const have = new Map(rows.map((r) => [r.t, r])), lo = Math.max(from, since), out = [];
+      for (let t = Math.floor(lo / b) * b; t <= end; t += b) {
+        const r = have.get(t) || { t, pv: 0, load: null, err: 0, ajaxAvg: null, wt: {} }, cover = Math.max(1, Math.min(t + b, end) - Math.max(t, lo)); // 처음과 마지막 칸은 일부만 걸친다: 평균은 걸친 만큼으로 낸다
+        out.push({ ...r, pvAv: (r.pv * b) / cover, errAv: (r.err * b) / cover, wt: { ...r.wt, pv: cover, err: cover } });
+      }
+      return out;
     }
     if (kind === 'url') {
       const b = Math.max(30000, bucket);
       return db
-        .prepare('SELECT CAST(t / ? AS INTEGER) * ? AS t, avg(CASE WHEN ok THEN ms END) AS ms, avg(ok) * 100 AS up, count(*) AS n, sum(ok) AS okn, max(CASE WHEN ok THEN ms END) AS mx, avg(CASE WHEN ok THEN dns END) AS dns, avg(CASE WHEN ok THEN conn END) AS conn, avg(CASE WHEN ok THEN tls END) AS tls, avg(CASE WHEN ok THEN wait END) AS wait, avg(CASE WHEN ok THEN recv END) AS recv FROM url_checks WHERE name = ? AND t BETWEEN ? AND ? GROUP BY 1 ORDER BY 1')
-        .all(b, b, name, from, to);
+        .prepare('SELECT CAST(t / ? AS INTEGER) * ? AS t, avg(CASE WHEN ok THEN ms END) AS ms, avg(ok) * 100 AS up, count(*) AS n, sum(ok) AS okn, max(CASE WHEN ok THEN ms END) AS mx, max(CASE WHEN ok THEN ms END) AS msMx, min(CASE WHEN ok THEN ms END) AS msMn, avg(CASE WHEN ok THEN dns END) AS dns, avg(CASE WHEN ok THEN conn END) AS conn, avg(CASE WHEN ok THEN tls END) AS tls, avg(CASE WHEN ok THEN wait END) AS wait, avg(CASE WHEN ok THEN recv END) AS recv FROM url_checks WHERE name = ? AND t BETWEEN ? AND ? GROUP BY 1 ORDER BY 1')
+        .all(b, b, name, from, to).map((r) => ({ ...r, wt: { ms: r.okn, up: r.n, mx: 1 } }));
     }
     // 원본(초 단위)이 지워진 옛 구간이 걸쳐 있거나, 한 칸이 5분에 가까운 긴 기간이면 5분 평균으로 줄여 둔 표에서 읽는다
     const old = from < Date.now() - KEEP_MS + ROLL || bucket >= 240000;
@@ -569,22 +598,23 @@ const api = {
       const b = Math.max(ROLL, bucket);
       const head = `SELECT CAST(t / ${b} AS INTEGER) * ${b} AS t`, tail = `FROM ${rolledRows(kind)} GROUP BY 1 ORDER BY 1`;
       return (kind === 'server'
-        ? db.prepare(`${head}, sum(cpu * n) / sum(n) AS cpu, sum(mem * n) / sum(n) AS mem, sum(rx * n) / sum(n) AS rx, sum(tx * n) / sum(n) AS tx, avg(gpu) AS gpu, avg(gpuMem) AS gpuMem, avg(disk) AS disk, avg(ioUtil) AS ioUtil, ${SPLIT} ${tail}`)
-        : db.prepare(`${head}, sum(reqs) * 1.0 / sum(secs) AS tps, CASE WHEN sum(reqs) > 0 THEN sum(wsum) / sum(reqs) END AS avg, sum(err) AS err, CASE WHEN sum(reqs) > 0 THEN sum(err) * 100.0 / sum(reqs) END AS errRate, sum(active * secs) / sum(secs) AS active ${tail}`)
-      ).all(name, from, to, rolledTo);
+        ? db.prepare(`${head}, sum(cpu * n) / sum(n) AS cpu, sum(mem * n) / sum(n) AS mem, sum(rx * n) / sum(n) AS rx, sum(tx * n) / sum(n) AS tx, ${SV.slice(4).map((k) => `sum(${k} * n) / sum(CASE WHEN ${k} IS NOT NULL THEN n END) AS ${k}`).join(', ')}, sum(n) AS n, ${SV.map((k) => `max(${k === 'cpu' ? 'coalesce(cpuHi, cpuMax)' : k === 'mem' ? 'coalesce(memHi, memMax)' : k + 'Hi'}) AS ${k}Mx, min(${k}Lo) AS ${k}Mn`).join(', ')} ${tail}`)
+        : db.prepare(`${head}, sum(reqs) * 1.0 / sum(secs) AS tps, CASE WHEN sum(reqs) > 0 THEN sum(wsum) / sum(reqs) END AS avg, sum(err) AS err, CASE WHEN sum(reqs) > 0 THEN sum(err) * 100.0 / sum(reqs) END AS errRate, sum(active * secs) / sum(secs) AS active, max(peak) AS tpsMx, min(tpsLo) AS tpsMn, max(activeHi) AS activeMx, min(activeLo) AS activeMn, max(avgHi) AS avgMx, min(avgLo) AS avgMn, sum(reqs) AS reqs, sum(secs) AS secs ${tail}`)
+      ).all(name, from, to, rolledTo).map(kind === 'app' ? weigh : (r) => r);
     }
     if (kind === 'server') {
       return db
         .prepare(`SELECT CAST(t / ? AS INTEGER) * ? AS t, avg(cpu) AS cpu, avg(mem) AS mem, avg(rx) AS rx, avg(tx) AS tx,
-          avg(${col('gpu')}) AS gpu, avg(${col('gpuMem')}) AS gpuMem, avg(${col('disk')}) AS disk, avg(${col('io')}) AS ioUtil, ${SPLIT}
+          avg(${col('gpu')}) AS gpu, avg(${col('gpuMem')}) AS gpuMem, avg(${col('disk')}) AS disk, avg(${col('io')}) AS ioUtil, ${SPLIT}, count(*) AS n, ${SV.map((k) => `max(${raw(k)}) AS ${k}Mx, min(${raw(k)}) AS ${k}Mn`).join(', ')}
           FROM server_samples WHERE name = ? AND t BETWEEN ? AND ? GROUP BY 1 ORDER BY 1`)
         .all(bucket, bucket, name, from, to);
     }
     return db
       .prepare(`SELECT CAST(t / ? AS INTEGER) * ? AS t, sum(tps) * 1.0 / count(DISTINCT ${SEC}) AS tps, CASE WHEN sum(tps) > 0 THEN sum(avg * tps) / sum(tps) END AS avg, sum(err) AS err,
-        CASE WHEN sum(tps) > 0 THEN sum(err) * 100.0 / sum(tps) END AS errRate, sum(active) * 1.0 / count(DISTINCT ${SEC}) AS active
+        CASE WHEN sum(tps) > 0 THEN sum(err) * 100.0 / sum(tps) END AS errRate, sum(active) * 1.0 / count(DISTINCT ${SEC}) AS active, max(tps) AS tpsMx, min(tps) AS tpsMn, max(max(active), coalesce(${peakIn(bucket)}, 0)) AS activeMx, min(active) AS activeMn,
+        max(CASE WHEN tps > 0 THEN avg END) AS avgMx, min(CASE WHEN tps > 0 THEN avg END) AS avgMn, sum(tps) AS reqs, count(DISTINCT ${SEC}) AS secs
         FROM app_stats WHERE name = ? AND t BETWEEN ? AND ? GROUP BY 1 ORDER BY 1`)
-      .all(bucket, bucket, name, from, to);
+      .all(bucket, bucket, name, from, to).map(weigh);
   },
 
   // 과거 구간의 요약 숫자와 분포도용 점. 요청이 많으면 에러·느린 요청은 모두 남기고 나머지는 고르게 솎는다.
@@ -628,6 +658,11 @@ const api = {
       : db.prepare(`SELECT sum(tps) AS reqs, sum(avg * tps) AS w, sum(err) AS err, count(DISTINCT ${SEC}) AS secs, max(tps) AS peak, count(DISTINCT ${MINUTE}) AS mins FROM app_stats WHERE name = ? AND t BETWEEN ? AND ?`).get(name, from, to);
     return { reqs: r.reqs || 0, err: r.err || 0, secs: r.secs || 0, mins: r.mins || 0, peak: r.peak || 0, avg: r.reqs ? r.w / r.reqs : 0 };
   },
+  // 요청 기록이 지워진 앞부분(to 앞까지)의 실패 수: 5분 요약 + 마지막 5분은 초마다의 기록으로 (그 뒤의 실패가 섞이지 않게)
+  errsBefore(name, from, to) {
+    const b = Math.max(from, Math.floor(to / ROLL) * ROLL), raw = db.prepare('SELECT sum(err) AS n FROM app_stats WHERE name = ? AND t >= ? AND t < ?');
+    return (b > from ? api.appTotals(name, from, b - 1).err : 0) + (raw.get(name, b, to).n || 0);
+  },
   // 5분 칸의 줄들 (보고서가 날짜별 · 시간별로 묶어 쓴다). to 는 들어가지 않는다
   slots: (kind, name, from, to) => db.prepare(`SELECT * FROM ${rolledRows(kind)} ORDER BY t`).all(name, from, to - 1, rolledTo),
   serverTotals(name, from, to) {
@@ -643,7 +678,8 @@ const api = {
   // 나누는 시간과 화면에 적는 기간도 이것을 써야 초당 건수가 부풀지 않는다. wide: 고른 기간보다 넓다 (1초까지는 같은 것으로 본다)
   span(from, to, step) {
     const a = Math.floor(from / step) * step, b = Math.max(a + 1, Math.min(Math.ceil(to / step) * step, Math.max(to, Date.now())));
-    return { from: a, to: b, step, wide: from - a + (b - to) > 1000 };
+    const kept = Date.now() - KEEP_MS; // 보관 기간이 지나 지워진 앞부분은 센 것이 아니다
+    return { from: a, to: b, step, wide: from - a + (b - to) > 1000, kept: a < kept - step ? kept : 0 };
   },
   // 기능별 요청 수. 에러 화면의 분모라서, 실패를 세는 것과 같은 범위(요청 기록이 남아 있는 동안)를 똑같이 센다
   serviceCounts(name, from, to) {

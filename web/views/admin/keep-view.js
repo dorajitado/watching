@@ -14,6 +14,7 @@
   // 수집 서버 자신의 부하: 이것이 벅차면 화면과 알림이 모두 늦어진다
   let SELF = null, drawn = false;
   async function loadSelf() {
+    if (typeof isAdmin === 'function' && !isAdmin()) { $('selfBox').hidden = true; return; } // 관리자에게만 주는 값이다
     const r = await fetch('/api/upkeep').then((x) => (x.ok ? x.json() : null)).catch(() => null);
     SELF = r && r.self;
     const box = $('selfBox');

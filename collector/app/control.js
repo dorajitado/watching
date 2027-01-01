@@ -95,7 +95,7 @@ module.exports = function createControl(S) {
     const list = (work.length ? work : near).map(([inst, x]) => ({ inst, off: x.v < 0, applied: x.v === c.v }));
     const app = apps.get(name);
     const alive = !!app && now - (app.active ? app.active.t : 0) < 30000;
-    const peak = db.prepare('SELECT max(active) AS n, min(t) AS since FROM app_stats WHERE name = ?').get(name);
+    const peak = db.prepare('SELECT max(max(active), coalesce((SELECT max(n) FROM app_peaks WHERE name = ?1), 0)) AS n, min(t) AS since FROM app_stats WHERE name = ?1').get(name);
     const step = Math.max(MIN, Math.ceil((to - from) / 60 / MIN) * MIN);
     const lo = Math.floor(from / step) * step, sp = storage.span(from, to, step);
     return {

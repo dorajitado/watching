@@ -325,7 +325,7 @@ module.exports = function createStats({ storage, txById, txOfSpan, geo }) {
   }
   // 지난 기간: 1분 합계로
   function pastMap(name, from, to) {
-    const p = storage.span(from, to, MIN), e = edgesOf(name, Math.max(1, (p.to - p.from) / 1000)); // 센 만큼의 시간으로 나눈다
+    const p = storage.span(from, to, MIN), e = edgesOf(name, Math.max(1, (p.to - Math.max(p.from, p.kept)) / 1000)); // 센 만큼의 시간으로 나눈다 (보관 기간이 지나 지워진 날은 뺀다)
     for (const r of db.prepare(`SELECT kind, caller, service, ${SUM} FROM caller_stats WHERE name = ? AND minute BETWEEN ? AND ? GROUP BY kind, caller, service`).all(name, ...at('caller', from, to))) e.come(r.kind, r.caller, r.service, r.count, r.total, r.errors);
     // DB 마다의 합계(sql_dbs)를 쓴다. 그 표가 없던 때의 1분이나 덜 적힌 1분은 SQL 마다의 합계(sql_stats)에서 읽는다
     const has = 'WHERE name = ?1 AND minute BETWEEN ?2 AND ?3', part = `SELECT d.minute FROM (SELECT minute, sum(n) AS n FROM sql_dbs ${has} GROUP BY minute) d LEFT JOIN (SELECT minute, sum(n) AS n FROM sql_stats ${has} GROUP BY minute) s ON s.minute = d.minute WHERE s.n IS NULL OR d.n > s.n - 0.5`;
