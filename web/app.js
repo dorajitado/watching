@@ -2490,6 +2490,7 @@ const SIDE_ICON = {
   explore: 'M2.5 13.5h11M2.5 13.5v-11M4.5 10.5l3-3.5 2.5 2 3.5-5',
   events: 'M8 2.5A3.5 3.5 0 0 1 11.5 6c0 2.8.8 3.8 1.5 4.6H3C3.7 9.8 4.5 8.8 4.5 6A3.5 3.5 0 0 1 8 2.5zM6.6 12.8a1.5 1.5 0 0 0 2.8 0',
   add: 'M8 3v10M3 8h10',
+  guide: 'M8 4.2C6.8 3.2 5 2.8 2.5 2.8v9.4c2.5 0 4.3.4 5.5 1.4 1.2-1 3-1.4 5.5-1.4V2.8C11 2.8 9.2 3.2 8 4.2zM8 4.2v9.4',
   admin: 'M2.5 5h5M11 5h2.5M2.5 11H5M8.5 11h5M9.25 3.25a1.75 1.75 0 1 0 .01 0zM6.75 9.25a1.75 1.75 0 1 0 .01 0z',
 };
 // ---- 왼쪽 목록에서 찾기 · 접기 ----
@@ -2568,7 +2569,7 @@ function renderSide() {
       : '<div class="none">없음</div>';
   }
   if (q && !shownN) html += `<div class="none">"${esc(sideQ.trim())}" 와 맞는 대상이 없습니다</div>`;
-  html += `<div class="spacer"></div><div class="foot"><div class="sep"></div>${sideRow('add', 'add', '대상 추가', cur.kind === 'add')}${sideRow('admin', adminMenu()[0][0], '관리', inAdmin())}</div>`;
+  html += `<div class="spacer"></div><div class="foot"><div class="sep"></div>${sideRow('add', 'add', '대상 추가', cur.kind === 'add')}${sideRow('admin', adminMenu()[0][0], '관리', inAdmin())}${sideRow('guide', 'guide', '사용자 가이드', cur.kind === 'guide')}</div>`;
   if ($('side').dataset.html === nav + html) return;
   const at = $('side').contains(document.activeElement) ? document.activeElement.dataset.go : null; // 키보드로 고르던 자리는 다시 그려도 그대로 둔다
   $('side').dataset.html = nav + html;
@@ -2590,7 +2591,7 @@ document.addEventListener('keydown', (e) => {
   e.target.dispatchEvent(new MouseEvent('mousedown', { bubbles: true }));
 });
 
-const NO_RANGE = new Set(['agents', 'home', 'wall', 'events', 'add', 'report', 'alerts', 'users', 'api', 'ai', 'system', 'usage', 'audit', 'roadmap', 'none', 'app-rel', 'app-conf', 'db-conf', 'server-proc', 'server-watch', 'server-conns', 'game-dash', 'game-spike', 'game-span', 'game-log', 'mw-rules', 'mw-conf', 'mw-file', 'web-settings', 'job-dash', 'job-conf']);
+const NO_RANGE = new Set(['guide', 'agents', 'home', 'wall', 'events', 'add', 'report', 'alerts', 'users', 'api', 'ai', 'system', 'usage', 'audit', 'roadmap', 'none', 'app-rel', 'app-conf', 'db-conf', 'server-proc', 'server-watch', 'server-conns', 'game-dash', 'game-spike', 'game-span', 'game-log', 'mw-rules', 'mw-conf', 'mw-file', 'web-settings', 'job-dash', 'job-conf']);
 // 데이터가 끊긴 대상에서 무엇을 확인할지. 쓰는 사람이 "연결 안 됨"을 보고 멈춰 서지 않게 한다
 let offKey = '';
 function offHelp(t) {
@@ -2611,7 +2612,7 @@ function offHelp(t) {
       : [`<b>${t.kind === 'server' ? '서버' : t.kind === 'db' ? 'DB 와 에이전트를 설치한 서버' : '장비와 에이전트를 설치한 서버'}가 켜져 있나요?</b>`, `<b>에이전트가 실행 중인가요?</b> 에이전트를 설치한 서버에서 ${code('systemctl status ' + svc)} 로 확인하고, 멈췄으면 ${code('sudo systemctl restart ' + svc)} 로 켭니다.`];
   $('offHelp').innerHTML = `<b>데이터가 끊겼을 때 확인할 것</b> <span class="note">그 아래 숫자는 끊기기 전 마지막 값입니다</span><ol>${check.map((x) => `<li>${x}</li>`).join('')}<li><b>수집 서버에 닿나요?</b> 그 서버에서 ${code('curl ' + location.origin + '/health')} 를 실행해 응답이 없으면 방화벽이나 주소를 확인합니다.</li></ol><div class="note" style="margin-top:8px">더 이상 쓰지 않는 대상이면 오른쪽 위 "더 보기"에서 지울 수 있습니다.</div>`;
 }
-const PAGE_TITLE = { agents: '에이전트', api: 'API 연동', boards: '내 대시보드', explore: '지표 탐색', report: '보고서', usage: '사용량', audit: '감사 기록', system: '수집 서버 관리', home: '전체 현황', users: '사용자', roadmap: '개발 항목', alerts: '알림 설정', events: '알림 기록', add: '대상 추가', none: '대상 없음' };
+const PAGE_TITLE = { guide: '사용자 가이드', agents: '에이전트', api: 'API 연동', boards: '내 대시보드', explore: '지표 탐색', report: '보고서', usage: '사용량', audit: '감사 기록', system: '수집 서버 관리', home: '전체 현황', users: '사용자', roadmap: '개발 항목', alerts: '알림 설정', events: '알림 기록', add: '대상 추가', none: '대상 없음' };
 const NEXT = { sessions: '세션 · 락 보기', watch: '감시 목록 보기', err: '에러 원인 보기', tx: '느린 요청 찾기', proc: '어떤 프로그램인지 보기', disk: '디스크 보기', spike: '끊긴 위치 보기', errors: '화면 에러 보기', ajax: '서버 호출 보기', pages: '느린 페이지 보기' };
 function renderHead() {
   const t = D.targets.get(`${cur.kind}:${cur.name}`);
@@ -2620,6 +2621,8 @@ function renderHead() {
   $('zoomBack').hidden = !zoomFrom || NO_RANGE.has(pageId());
   $('range').hidden = NO_RANGE.has(pageId()); // 기간이 적용되지 않는 화면에는 기간 버튼을 두지 않는다
   offHelp(t);
+  $('guideLink').hidden = ['guide', 'none', 'roadmap'].includes(cur.kind); // 개발용 목록은 가이드에 없다
+  $('guideLink').href = '#/guide/' + pageId();
   $('titleKind').textContent = KIND[cur.kind] || '';
   let link = '';
   if (t && t.kind === 'app') link = `<span class="note">실행 서버</span> ${hostCell(t)}`;
@@ -2730,7 +2733,7 @@ window.addEventListener('popstate', () => {
 function go(kind, name, page) {
   const menu = MENUS[kind], wasPage = pageId();
   cur = { kind, name: menu ? name || '' : '', page: menu ? (menu.some(([id]) => id === page) ? page : menu[0][0]) : '' };
-  const hash = kind === 'report' && window.reportView ? window.reportView.hash() : '#/' + [cur.kind, cur.name, cur.page].filter(Boolean).map(encodeURIComponent).join('/') + (RANGE && !NO_RANGE.has(pageId()) ? '?' + (FIXED ? `t=${FIXED.from}-${FIXED.to}` : `last=${RANGE / 60000}m`) : ''); // 주소를 그대로 보내면 받은 사람도 같은 때를 본다
+  const hash = kind === 'report' && window.reportView ? window.reportView.hash() : kind === 'guide' ? window.guideView.hash() : '#/' + [cur.kind, cur.name, cur.page].filter(Boolean).map(encodeURIComponent).join('/') + (RANGE && !NO_RANGE.has(pageId()) ? '?' + (FIXED ? `t=${FIXED.from}-${FIXED.to}` : `last=${RANGE / 60000}m`) : ''); // 주소를 그대로 보내면 받은 사람도 같은 때를 본다
   if (window.quickVisit && menu) window.quickVisit(kind, name);
   if (location.hash !== hash) history[opened ? 'pushState' : 'replaceState'](null, '', hash);
   closeDrawer();
@@ -2751,6 +2754,7 @@ function go(kind, name, page) {
   if (id === 'app-dash' && window.appRun) window.appRun.load();
   if (id === 'app-dash') { $('aTop').innerHTML = ''; topAt.key = ''; loadDashTop(); }
   if (cur.kind === 'web' && typeof loadWeb === 'function') loadWeb(true);
+  if (kind === 'guide') window.guideView.show();
   if (window.renderTwofa) window.renderTwofa();
   if (cur.kind === 'mw' && window.loadMw) window.loadMw(true);
   if (id === 'add' && window.openCatalog) window.openCatalog();
@@ -2930,6 +2934,7 @@ function pickInitial() {
   else if (last) setPeriod({ range: last * 60000 });
   else if (MENUS[kind]) setPeriod({ range: 0 });
   if (kind === 'report' && window.reportView) window.reportView.read(q); // 종류 · 기간 · 대상까지 적힌 주소
+  if (kind === 'guide') { window.guideView.read(name); return go(kind, ''); } // 어느 절인지까지 적힌 주소
   if (['wall', 'events', 'add', 'roadmap', 'alerts', 'users', 'usage', 'audit', 'system', 'agents', 'boards', 'explore', 'report', 'api', 'ai'].includes(kind)) return go(kind, '');
   if (MENUS[kind] && D.targets.has(`${kind}:${name}`)) return go(kind, name, page);
   go('home', '');
