@@ -272,12 +272,13 @@ module.exports = function createStats({ storage, txById, txOfSpan, geo }) {
   const last = (list, of) => [...list.filter((r) => of(r) !== OTHER), ...list.filter((r) => of(r) === OTHER)]; // "(그 밖)"은 여럿을 모은 줄이라 순위에 넣지 않고 맨 뒤에 둔다
   const SUM = 'sum(n) AS count, sum(total) AS total, max(mx) AS max, sum(err) AS errors';
   const lo = (dim, from) => Math.floor(from / DIM[dim].step) * DIM[dim].step;
+  const at = (dim, from, to) => { const p = storage.span(from, to, DIM[dim].step); return [p.from, p.to - 1]; }; // 걸친 칸까지 통째로
   const done = (dim, r) => ({ ...r, avg: r.count ? r.total / r.count : 0, k: hash(DIM[dim].keys.map((c) => r[c])) });
   function view(name, from, to) {
-    const apis = db.prepare(`SELECT api, target, ${SUM} FROM api_stats WHERE name = ? AND minute BETWEEN ? AND ? GROUP BY api, target ORDER BY total DESC LIMIT 100`).all(name, lo('api', from), to).map((r) => done('api', r));
-    const fns = db.prepare(`SELECT fn, src, ${SUM}, sum(own) AS own, sum(txs) AS txs FROM fn_stats WHERE name = ? AND minute BETWEEN ? AND ? GROUP BY fn, src ORDER BY own DESC LIMIT 200`).all(name, lo('fn', from), to).map((r) => done('fn', r));
-    const more = db.prepare('SELECT 1 FROM ip_stats WHERE name = ? AND minute BETWEEN ? AND ? AND ip = ? LIMIT 1').get(name, lo('ip', from), to, OTHER);
-    const rows = db.prepare(`SELECT kind, caller, service, ${SUM} FROM caller_stats WHERE name = ? AND minute BETWEEN ? AND ? GROUP BY kind, caller, service ORDER BY count DESC LIMIT 1000`).all(name, lo('caller', from), to);
+    const apis = db.prepare(`SELECT api, target, ${SUM} FROM api_stats WHERE name = ? AND minute BETWEEN ? AND ? GROUP BY api, target ORDER BY total DESC LIMIT 100`).all(name, ...at('api', from, to)).map((r) => done('api', r));
+    const fns = db.prepare(`SELECT fn, src, ${SUM}, sum(own) AS own, sum(txs) AS txs FROM fn_stats WHERE name = ? AND minute BETWEEN ? AND ? GROUP BY fn, src ORDER BY own DESC LIMIT 200`).all(name, ...at('fn', from, to)).map((r) => done('fn', r));
+    const more = db.prepare('SELECT 1 FROM ip_stats WHERE name = ? AND minute BETWEEN ? AND ? AND ip = ? LIMIT 1').get(name, ...at('ip', from, to), OTHER);
+    const rows = db.prepare(`SELECT kind, caller, service, ${SUM} FROM caller_stats WHERE name = ? AND minute BETWEEN ? AND ? GROUP BY kind, caller, service ORDER BY count DESC LIMIT 1000`).all(name, ...at('caller', from, to));
     const by = new Map();
     for (const r of rows) {
       const id = `${r.kind}\u0001${r.caller}`;
@@ -287,15 +288,15 @@ module.exports = function createStats({ storage, txById, txOfSpan, geo }) {
       by.set(id, c);
     }
     const callers = [...by.values()].map((c) => ({ ...c, avg: c.total / c.count })).sort((a, b) => b.count - a.count).slice(0, 100);
-    const ips = db.prepare(`SELECT ip, max(cc) AS cc, ${SUM} FROM ip_stats WHERE name = ? AND minute BETWEEN ? AND ? GROUP BY ip ORDER BY count DESC LIMIT 200`).all(name, lo('ip', from), to).map((r) => done('ip', r));
-    const ipAll = db.prepare('SELECT count(DISTINCT ip) AS n, sum(n) AS reqs FROM ip_stats WHERE name = ? AND minute BETWEEN ? AND ?').get(name, lo('ip', from), to);
+    const ips = db.prepare(`SELECT ip, max(cc) AS cc, ${SUM} FROM ip_stats WHERE name = ? AND minute BETWEEN ? AND ? GROUP BY ip ORDER BY count DESC LIMIT 200`).all(name, ...at('ip', from, to)).map((r) => done('ip', r));
+    const ipAll = db.prepare('SELECT count(DISTINCT ip) AS n, sum(n) AS reqs FROM ip_stats WHERE name = ? AND minute BETWEEN ? AND ?').get(name, ...at('ip', from, to));
     const ones = {};
-    for (const d of ONE) ones[d] = last(db.prepare(`SELECT kind, val, ${SUM} FROM dim_stats WHERE name = ? AND minute BETWEEN ? AND ? AND kind = ? GROUP BY val ORDER BY count DESC LIMIT 100`).all(name, lo(d, from), to, d).map((r) => done(d, r)), (r) => r.val);
-    return { ones, fns: last(fns, (r) => r.fn), apis: last(apis, (r) => r.api), callers, ips: last(ips, (r) => r.ip), ipTotal: (ipAll.n || 0) - (more ? 1 : 0), ipMore: !!more, ipReqs: ipAll.reqs || 0, ipMode }; // ipMore: 너무 많아 다 세지 못했다
+    for (const d of ONE) ones[d] = last(db.prepare(`SELECT kind, val, ${SUM} FROM dim_stats WHERE name = ? AND minute BETWEEN ? AND ? AND kind = ? GROUP BY val ORDER BY count DESC LIMIT 100`).all(name, ...at(d, from, to), d).map((r) => done(d, r)), (r) => r.val);
+    return { span: { m: storage.span(from, to, MIN), m5: storage.span(from, to, 5 * MIN) }, ones, fns: last(fns, (r) => r.fn), apis: last(apis, (r) => r.api), callers, ips: last(ips, (r) => r.ip), ipTotal: (ipAll.n || 0) - (more ? 1 : 0), ipMore: !!more, ipReqs: ipAll.reqs || 0, ipMode }; // ipMore: 너무 많아 다 세지 못했다
   }
   // 이 SQL · 외부 호출 · 함수를 어느 기능이 불렀나
   function users(name, kind, k, from, to) {
-    return last(db.prepare(`SELECT service, ${SUM} FROM use_stats WHERE name = ? AND minute BETWEEN ? AND ? AND kind = ? AND k = ? GROUP BY service ORDER BY total DESC LIMIT 30`).all(name, lo('use', from), to, kind, k).map((r) => ({ ...r, avg: r.count ? r.total / r.count : 0 })), (r) => r.service);
+    return last(db.prepare(`SELECT service, ${SUM} FROM use_stats WHERE name = ? AND minute BETWEEN ? AND ? AND kind = ? AND k = ? GROUP BY service ORDER BY total DESC LIMIT 30`).all(name, ...at('use', from, to), kind, k).map((r) => ({ ...r, avg: r.count ? r.total / r.count : 0 })), (r) => r.service);
   }
   // ---------- 호출 관계도 ----------
   // 부른 쪽 → 이 애플리케이션 → 부른 상대. 한 줄: { from, to, kind, calls, perSec, avg, errRate }
@@ -324,17 +325,17 @@ module.exports = function createStats({ storage, txById, txOfSpan, geo }) {
   }
   // 지난 기간: 1분 합계로
   function pastMap(name, from, to) {
-    const e = edgesOf(name, Math.max(1, (to - from) / 1000));
-    for (const r of db.prepare(`SELECT kind, caller, service, ${SUM} FROM caller_stats WHERE name = ? AND minute BETWEEN ? AND ? GROUP BY kind, caller, service`).all(name, lo('caller', from), to)) e.come(r.kind, r.caller, r.service, r.count, r.total, r.errors);
+    const p = storage.span(from, to, MIN), e = edgesOf(name, Math.max(1, (p.to - p.from) / 1000)); // 센 만큼의 시간으로 나눈다
+    for (const r of db.prepare(`SELECT kind, caller, service, ${SUM} FROM caller_stats WHERE name = ? AND minute BETWEEN ? AND ? GROUP BY kind, caller, service`).all(name, ...at('caller', from, to))) e.come(r.kind, r.caller, r.service, r.count, r.total, r.errors);
     // DB 마다의 합계(sql_dbs)를 쓴다. 그 표가 없던 때의 1분이나 덜 적힌 1분은 SQL 마다의 합계(sql_stats)에서 읽는다
     const has = 'WHERE name = ?1 AND minute BETWEEN ?2 AND ?3', part = `SELECT d.minute FROM (SELECT minute, sum(n) AS n FROM sql_dbs ${has} GROUP BY minute) d LEFT JOIN (SELECT minute, sum(n) AS n FROM sql_stats ${has} GROUP BY minute) s ON s.minute = d.minute WHERE s.n IS NULL OR d.n > s.n - 0.5`;
-    for (const r of db.prepare(`WITH ok AS MATERIALIZED (${part}) SELECT target, ${SUM} FROM sql_dbs ${has} AND minute IN (SELECT minute FROM ok) GROUP BY target UNION ALL SELECT target, ${SUM} FROM sql_stats ${has} AND minute NOT IN (SELECT minute FROM ok) GROUP BY target`).all(name, lo('sql', from), to)) e.go('sql', r.target, null, r.count, r.total, r.errors || 0);
-    for (const r of db.prepare(`SELECT api, target, ${SUM} FROM api_stats WHERE name = ? AND minute BETWEEN ? AND ? GROUP BY api, target`).all(name, lo('api', from), to)) { const p = PRODUCT.exec(r.api); e.go('api', r.api === OTHER ? '(그 밖의 외부 서비스)' : r.target, p && p[1].toLowerCase(), r.count, r.total, r.errors); }
+    for (const r of db.prepare(`WITH ok AS MATERIALIZED (${part}) SELECT target, ${SUM} FROM sql_dbs ${has} AND minute IN (SELECT minute FROM ok) GROUP BY target UNION ALL SELECT target, ${SUM} FROM sql_stats ${has} AND minute NOT IN (SELECT minute FROM ok) GROUP BY target`).all(name, ...at('sql', from, to))) e.go('sql', r.target, null, r.count, r.total, r.errors || 0);
+    for (const r of db.prepare(`SELECT api, target, ${SUM} FROM api_stats WHERE name = ? AND minute BETWEEN ? AND ? GROUP BY api, target`).all(name, ...at('api', from, to))) { const p = PRODUCT.exec(r.api); e.go('api', r.api === OTHER ? '(그 밖의 외부 서비스)' : r.target, p && p[1].toLowerCase(), r.count, r.total, r.errors); }
     return e.list();
   }
   // 요청 한 건 한 건은 6시간만 남으므로, 그보다 긴 기간의 기능별 합계는 1분 합계로 만든다 (95% 값은 알 수 없다)
   function services(name, from, to) {
-    return last(db.prepare(`SELECT service, ${SUM}, sum(sql_t) AS s, sum(api_t) AS a, sum(sqln) AS sn, sum(apin) AS an, sum(sq) AS sq, sum(fetchn) AS fn, sum(cpu) AS cp, sum(CASE WHEN sq IS NULL THEN 0 ELSE n END) AS nn, sum(CASE WHEN sq IS NULL THEN 0 ELSE total END) AS nt FROM svc_stats WHERE name = ? AND minute BETWEEN ? AND ? GROUP BY service ORDER BY total DESC`).all(name, lo('svc', from), to)
+    return last(db.prepare(`SELECT service, ${SUM}, sum(sql_t) AS s, sum(api_t) AS a, sum(sqln) AS sn, sum(apin) AS an, sum(sq) AS sq, sum(fetchn) AS fn, sum(cpu) AS cp, sum(CASE WHEN sq IS NULL THEN 0 ELSE n END) AS nn, sum(CASE WHEN sq IS NULL THEN 0 ELSE total END) AS nt FROM svc_stats WHERE name = ? AND minute BETWEEN ? AND ? GROUP BY service ORDER BY total DESC`).all(name, ...at('svc', from, to))
       .map((r) => ({ service: r.service, count: r.count, total: r.total, max: r.max, errors: r.errors, avg: r.total / r.count, sqlAvg: r.s / r.count, apiAvg: r.a / r.count, p95: null, ...(r.nn ? { sqlN: r.sn / r.nn, apiN: r.an / r.nn, fetchN: r.fn / r.nn, cpu: r.cp ? r.cp / r.nn : null, dev: Math.sqrt(Math.max(0, r.sq / r.nn - (r.nt / r.nn) ** 2)) } : {}) })), (r) => r.service);
   }
 

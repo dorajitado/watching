@@ -54,12 +54,12 @@ module.exports = function createReport({ storage, targets, servers, limit }) {
         const s = one('SELECT COUNT(*) AS n, MAX(ms) AS mx FROM db_slow WHERE name = ? AND t BETWEEN ? AND ?', t.name, from, to);
         if (r.n) out.dbs.push({ name: t.name, cover: cover('db_samples', t.name, t.first), conn: Number(r.conn) || 0, connMax: Number(r.connMax) || 0, lim: Number(r.lim) || 0, tps: Number(r.tps) || 0, waitMax: r.waitMax || 0, downPct: ((r.down || 0) / r.n) * 100, slow: s.n || 0, slowMax: s.mx || 0 });
       } else if (t.kind === 'url') {
-        const r = one('SELECT AVG(ok) * 100 AS up, AVG(ms) AS ms, MAX(ms) AS mx, COUNT(*) AS n, SUM(ok = 0) AS fail FROM url_checks WHERE name = ? AND t BETWEEN ? AND ?', t.name, from, to);
+        const r = one('SELECT AVG(ok) * 100 AS up, AVG(CASE WHEN ok THEN ms END) AS ms, MAX(CASE WHEN ok THEN ms END) AS mx, COUNT(*) AS n, SUM(ok = 0) AS fail FROM url_checks WHERE name = ? AND t BETWEEN ? AND ?', t.name, from, to);
         if (r.n) out.urls.push({ name: t.name, up: r.up, ms: r.ms, mx: r.mx, n: r.n, fail: r.fail || 0 });
       }
     }
     // 저장된 값이 비었거나 숫자가 아니어도 보고서가 깨지지 않게 숫자로 맞춘다
-    for (const list of [out.servers, out.apps, out.dbs, out.urls]) for (const o of list) for (const k of Object.keys(o)) if (k !== 'name') o[k] = Number(o[k]) || 0;
+    for (const list of [out.servers, out.apps, out.dbs, out.urls]) for (const o of list) for (const k of Object.keys(o)) if (k !== 'name' && !(o[k] == null && (k === 'ms' || k === 'mx'))) o[k] = Number(o[k]) || 0; // 응답시간이 없는 것(모두 실패)은 0ms 가 아니다
     // 시간을 가장 많이 쓴 SQL (애플리케이션이 본 것)
     out.slow = all("SELECT name AS app, sql, group_concat(DISTINCT nullif(target, '')) AS target, SUM(n) AS n, SUM(total) AS total, MAX(mx) AS mx FROM sql_stats WHERE minute BETWEEN ? AND ? GROUP BY name, sql ORDER BY total DESC LIMIT 5", from, to).map((r) => ({ ...r, sql: String(r.sql).slice(0, 300), target: [...new Set(String(r.target || '').split(','))].filter(Boolean).sort().join(', '), avg: r.n ? r.total / r.n : 0 }));
     const ev = all('SELECT t, level, title, detail, tkind, tname FROM events WHERE t BETWEEN ? AND ? ORDER BY t DESC', from, to);

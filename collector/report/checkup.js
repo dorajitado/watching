@@ -2,6 +2,7 @@
 //  - 보고서가 "지난 기간에 무슨 일이 있었나"라면, 예방 점검은 "앞으로 무엇이 터질 수 있나"이다.
 //  - 최근 7일의 추세로 본다 (디스크가 지금 속도로 차면 며칠 뒤 가득 차는가 등).
 //  - 항목마다 등급(fail 조치 필요 · warn 주의 · ok 정상 · info 판단할 수 없음)과 "무엇을 하면 되는지"를 붙인다.
+const diskPct = require('../core/disk');
 const DAY = 86400000;
 
 // 시간에 따른 값의 기울기 (하루에 몇 % 포인트씩 느는가). 점이 적거나 지켜본 기간이 이틀이 안 되면 null:
@@ -36,9 +37,10 @@ module.exports = function createCheckup(S) {
       const sv = servers.get(t.name);
       const last = sv && sv.samples[sv.samples.length - 1];
       const disks = (last && Array.isArray(last.disks) ? last.disks : []).filter((d) => d && d.total > 0);
-      const slope = slopePerDay(rows.map((r) => ({ t: r.t, v: r.disk })));
-      const seenDays = Math.max(2, Math.round((rows[rows.length - 1].t - rows[0].t) / DAY));
-      const worst = disks.map((d) => ({ name: d.name, used: (d.used / d.total) * 100 })).sort((a, b) => b.used - a.used)[0];
+      const base = (storage.getSetting('diskBase') || {})[t.name] || 0; // 이때부터 사용률을 세는 법이 바뀌었다: 그 뒤의 값끼리만 견준다
+      const slope = slopePerDay(rows.filter((r) => r.t >= base).map((r) => ({ t: r.t, v: r.disk })));
+      const seenDays = Math.max(2, Math.round((rows[rows.length - 1].t - Math.max(base, rows[0].t)) / DAY));
+      const worst = disks.map((d) => ({ name: d.name, used: diskPct(d) })).sort((a, b) => b.used - a.used)[0];
       if (worst) {
         const daysLeft = slope && slope > 0.05 ? (100 - worst.used) / slope : null;
         const trend = daysLeft != null ? ` 최근 ${seenDays}일 동안 하루 ${slope.toFixed(1)}% 포인트씩 늘어, 이 속도면 약 ${Math.max(1, Math.round(daysLeft))}일 뒤 가득 찹니다.` : '';
@@ -104,7 +106,7 @@ module.exports = function createCheckup(S) {
     // ---------- URL ----------
     for (const u of (S.urls || []).filter((x) => can('url', x.name))) {
       const tg = { kind: 'url', name: u.name };
-      const r = storage.db.prepare('SELECT count(*) AS n, avg(ok) * 100 AS up, avg(ms) AS ms FROM url_checks WHERE name = ? AND t BETWEEN ? AND ?').get(u.name, from, now) || {};
+      const r = storage.db.prepare('SELECT count(*) AS n, avg(ok) * 100 AS up, avg(CASE WHEN ok THEN ms END) AS ms FROM url_checks WHERE name = ? AND t BETWEEN ? AND ?').get(u.name, from, now) || {};
       if (!r.n) { add('info', 'URL', tg, '아직 확인한 기록이 없습니다', '', ''); continue; }
       if (r.up < 99) add('fail', 'URL', tg, `7일 동안 접속 성공률 ${r.up.toFixed(2)}%`, `${r.n.toLocaleString()}번 확인한 것 중 ${Math.round(r.n * (100 - r.up) / 100)}번 실패했습니다.`, '실패한 시각을 "알림 기록"에서 확인하세요.');
       else if (r.up < 99.9) add('warn', 'URL', tg, `7일 동안 접속 성공률 ${r.up.toFixed(2)}%`, '', '');

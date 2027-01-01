@@ -33,7 +33,7 @@
     if (w.block === 'slowReq') { const r = await get(`/api/app/${app}/tx?sort=slow&limit=8&from=${p.from}&to=${p.to}`), l = ((r && r.rows) || []).map((x) => (Array.isArray(x) ? { id: x[0], end: x[1], elapsed: x[2], error: x[3], service: x[4] } : x)); h = l.length ? `<table class="rules"><tbody>${l.map((x) => `<tr class="click" data-btx="${esc(x.id)}"><td class="fit note">${fmtStamp(x.end || x.t_end || x.t)}</td><td class="mono">${esc(x.service)}</td><td class="num">${fmtMs(x.elapsed)}</td><td class="fit">${x.error ? '<span class="st critical">✕ 실패</span>' : ''}</td></tr>`).join('')}</tbody></table>` : none('이 기간에 요청이 없습니다'); }
     if (w.block === 'sqlTop' || w.block === 'errTop') {
       const r = await get(`/api/app/${app}/stats?from=${p.from}&to=${p.to}`);
-      if (w.block === 'sqlTop') { const l = ((r && r.sqls) || []).slice().sort((a, b) => b.total - a.total).slice(0, 6); h = l.length ? `<table class="rules"><tbody>${l.map((x) => `<tr><td class="mono" style="white-space:normal;overflow-wrap:anywhere;max-width:0;width:70%">${esc(String(x.sql).slice(0, 140))}</td><td class="num">${x.count.toLocaleString()}번</td><td class="num">${fmtMs(x.total / x.count)}</td></tr>`).join('')}</tbody></table>` : none('이 기간에 SQL 이 없습니다'); }
+      if (w.block === 'sqlTop') { const l = ((r && r.sqls) || []).slice().sort((a, b) => b.total - a.total).slice(0, 6); h = l.length ? `<table class="rules"><tbody>${l.map((x) => `<tr><td class="mono" style="white-space:normal;overflow-wrap:anywhere;max-width:0;width:70%">${esc(String(x.sql).slice(0, 140))}</td><td class="num">${x.count.toLocaleString()}번</td><td class="num">${fmtMs(x.total / x.count)}</td></tr>`).join('')}</tbody></table>${((s) => (s ? `<div class="note">${s}</div>` : ''))(spanNote(r.span && r.span.m))}` : none('이 기간에 SQL 이 없습니다'); }
       else { const l = ((r && r.errors) || []).slice(0, 6); h = l.length ? `<table class="rules"><tbody>${l.map((x) => `<tr><td style="white-space:normal;overflow-wrap:anywhere">${esc(String(x.message || x.error || x.name).slice(0, 160))}</td><td class="num">${x.count}건</td></tr>`).join('')}</tbody></table>` : none('이 기간에 에러가 없습니다'); }
     }
     el.innerHTML = h;
@@ -114,12 +114,12 @@
     if (board() !== b || !same()) return;
     span = p;
     data = rows.map((list, i) => (Array.isArray(list) ? list : []).map((r) => ({ t: r.t, v: val(b.widgets[i], r) })).filter((d) => d.v != null && isFinite(d.v)));
-    document.querySelectorAll('#boardsBox .bdNow').forEach((n) => { const i = Number(n.dataset.i), w = b.widgets[i], last = (data[i] || []).at(-1); n.textContent = last ? show(last.v, METRIC[w.kind][w.metric][1]) : '기록 없음'; });
+    document.querySelectorAll('#boardsBox .bdNow').forEach((n) => { const i = Number(n.dataset.i), w = b.widgets[i], last = (data[i] || []).at(-1); n.textContent = last ? show(last.v, METRIC[w.kind][w.metric][1]) : '값 없음'; });
     // 숫자 칸: 지금 값을 크게, 아래에 이 기간의 평균과 최고
     document.querySelectorAll('#boardsBox .bdNum').forEach((n) => {
       const i = Number(n.dataset.i), w = b.widgets[i], u = METRIC[w.kind][w.metric][1], list = data[i] || [], last = list.at(-1);
       n.querySelector('.bdBig').textContent = last ? show(last.v, u) : '–';
-      n.querySelector('.bdSub').textContent = list.length ? `이 기간 평균 ${show(list.reduce((a, x) => a + x.v, 0) / list.length, u)} · 최고 ${show(Math.max(...list.map((x) => x.v)), u)}` : '이 기간에 기록이 없습니다';
+      n.querySelector('.bdSub').textContent = list.length ? `이 기간 평균 ${show(list.reduce((a, x) => a + x.v, 0) / list.length, u)} · 최고 ${show(Math.max(...list.map((x) => x.v)), u)}` : '이 기간에 잰 값이 없습니다';
     });
     draws.forEach((d) => d());
   }

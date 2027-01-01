@@ -198,7 +198,7 @@
     const q = RANGE || FIXED ? rangeQuery() : `from=${Date.now() - 3600000}&to=${Date.now()}`, d = await get(me, q);
     if (!mine() || (quiet === true && !d)) return;
     const more = new Map([[me, d ? d.edges : 'fail']]), homes = new Map([[me, d && d.home]]);
-    const show = () => { past.edges = more.get(me); past.more = more; past.homes = homes; render(); };
+    const show = () => { past.edges = more.get(me); past.span = d && d.span; past.more = more; past.homes = homes; render(); };
     if (!d) return show();
     // 그다음 단계들: 한 단계씩, 받는 대로 이어 그린다. 지금 것(최근 60초)을 보고 있으면 쓸 일이 없어 받지 않는다
     if (!RANGE && !FIXED && (A().topology || []).length) return show();
@@ -218,7 +218,7 @@
   function render() {
     if (!showing('app-map')) return;
     const old = RANGE || FIXED, now = A().topology || [], hour = !old && !now.length && Array.isArray(past.edges) && past.edges.length > 0, edges = old || hour ? past.edges : now, svg = $('topo');
-    $('topoN').textContent = `서버맵 · ${old ? periodText() : hour ? '최근 60초에는 요청이 없어 최근 1시간 것을 보여 줍니다' : '최근 60초'} · 상자 안은 호출 수와 평균 시간`;
+    $('topoN').textContent = `서버맵 · ${old ? (past.edges && spanNote(past.span)) || periodText() : hour ? '최근 60초에는 요청이 없어 최근 1시간 것을 보여 줍니다' : '최근 60초'} · 상자 안은 호출 수와 평균 시간`;
     // 들어오는 요청이 끊겨 1시간 것을 보여 줄 때는 30초마다 새로 받는다 (열어 둔 사이의 것이 빠지지 않게)
     const age = Date.now() - past.at, ended = past.live === cur.name && !now.length;
     if (!old && now.length) past.live = cur.name;
