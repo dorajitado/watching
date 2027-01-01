@@ -23,7 +23,7 @@ module.exports = function createReadRoutes(S) {
     const out = { now, full: cut.all, open: open || '', mute: S.muteState(), meta: S.meta.view(me), targets: [...targets.values()], events, servers: {}, apps: {}, games: {}, urls: {}, webs: rum.snapshot(), dbs: dbmon.snapshot(), nets: netmon.snapshot(), mws: S.mwmon.snapshot(), jobs: S.jobmon.snapshot() };
     for (const u of S.urls) out.urls[u.name] = { url: u.url, interval: u.interval, slowMs: u.slow || 0, expect: u.expect || '', off: !!u.off, checks: urlChecks.get(u.name) || [] };
     for (const [n, s] of servers) if (can(me, 'server', n)) out.servers[n] = { ...s, samples: cut.samplesOf(n, s) };
-    for (const [n, a] of apps) if (can(me, 'app', n)) out.apps[n] = { tx: cut.txOf(n, a).map(txPoint), stats: a.stats, active: a.active, topology: S.seeEdges(me, topology(n, a)) };
+    for (const [n, a] of apps) if (can(me, 'app', n)) out.apps[n] = { tx: cut.txOf(n, a).map(txPoint), stats: a.stats, active: a.active, topology: S.seeEdges(me, topology(n, a)), home: S.homeOf(n) };
     for (const [n, g] of games) out.games[n] = { series: g.series, frames: g.frames, spikes: g.spikes, logs: g.logs, spans: g.spans, notes: g.notes };
     if (scoped(me)) {
       out.targets = out.targets.filter((t) => can(me, t.kind, t.name));
@@ -330,7 +330,7 @@ module.exports = function createReadRoutes(S) {
         return t ? sendJson(res, 200, t) : sendJson(res, 400, { error: '모르는 통계 종류입니다' });
       }
       if (m[2] === 'users') return sendJson(res, 200, S.stats.users(name, q.get('dim') || '', q.get('k') || '', from, to));
-      if (m[2] === 'map') return sendJson(res, 200, { edges: S.seeEdges(me, S.stats.pastMap(name, from, to)), span: storage.span(from, to, 60000) });
+      if (m[2] === 'map') return sendJson(res, 200, { home: S.homeOf(name), edges: S.seeEdges(me, S.stats.pastMap(name, from, to)), span: storage.span(from, to, 60000) });
       if (m[2] === 'insts') return sendJson(res, 200, storage.insts(name, from, to));
       if (m[2] === 'services') return sendJson(res, 200, storage.services(name, from, to));
       if (m[2] === 'range') return sendJson(res, 200, storage.appRange(name, from, to, Math.max(50, Math.min(60000, Number(q.get('apdex')) || 500))));

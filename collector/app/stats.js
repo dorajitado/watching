@@ -327,7 +327,9 @@ module.exports = function createStats({ storage, txById, txOfSpan, geo }) {
   function pastMap(name, from, to) {
     const p = storage.span(from, to, MIN), e = edgesOf(name, Math.max(1, (p.to - p.from) / 1000)); // 센 만큼의 시간으로 나눈다
     for (const r of db.prepare(`SELECT kind, caller, service, ${SUM} FROM caller_stats WHERE name = ? AND minute BETWEEN ? AND ? GROUP BY kind, caller, service`).all(name, ...at('caller', from, to))) e.come(r.kind, r.caller, r.service, r.count, r.total, r.errors);
-    for (const r of db.prepare(`SELECT target, ${SUM} FROM sql_stats WHERE name = ? AND minute BETWEEN ? AND ? GROUP BY target`).all(name, ...at('sql', from, to))) e.go('sql', r.target, null, r.count, r.total, r.errors || 0);
+    // DB 마다의 합계(sql_dbs)를 쓴다. 그 표가 없던 때의 1분이나 덜 적힌 1분은 SQL 마다의 합계(sql_stats)에서 읽는다
+    const has = 'WHERE name = ?1 AND minute BETWEEN ?2 AND ?3', part = `SELECT d.minute FROM (SELECT minute, sum(n) AS n FROM sql_dbs ${has} GROUP BY minute) d LEFT JOIN (SELECT minute, sum(n) AS n FROM sql_stats ${has} GROUP BY minute) s ON s.minute = d.minute WHERE s.n IS NULL OR d.n > s.n - 0.5`;
+    for (const r of db.prepare(`WITH ok AS MATERIALIZED (${part}) SELECT target, ${SUM} FROM sql_dbs ${has} AND minute IN (SELECT minute FROM ok) GROUP BY target UNION ALL SELECT target, ${SUM} FROM sql_stats ${has} AND minute NOT IN (SELECT minute FROM ok) GROUP BY target`).all(name, ...at('sql', from, to))) e.go('sql', r.target, null, r.count, r.total, r.errors || 0);
     for (const r of db.prepare(`SELECT api, target, ${SUM} FROM api_stats WHERE name = ? AND minute BETWEEN ? AND ? GROUP BY api, target`).all(name, ...at('api', from, to))) { const p = PRODUCT.exec(r.api); e.go('api', r.api === OTHER ? '(그 밖의 외부 서비스)' : r.target, p && p[1].toLowerCase(), r.count, r.total, r.errors); }
     return e.list();
   }
