@@ -206,7 +206,7 @@ const SQLPW = /(\bIDENTIFIED\s+(?:WITH\s+\S+\s+)?(?:BY|AS)\s+(?:PASSWORD\s+|VALU
 const SQLBARE = /(\bIDENTIFIED\s+(?:WITH\s+\S+\s+)?BY\s+)(?!VALUES\b|PASSWORD\b|RANDOM\b)([^\s"'<*;]+)/gi;
 const INSERT = /(\b(?:INSERT|REPLACE)\s+(?:IGNORE\s+)?INTO\s+[^\s(]{1,200}\s*\()([^()]{1,4000})(\)\s*VALUES\s*)([\s\S]*)/i;
 // 이름과 값을 따로 적은 것: { "name": "DB_PASSWORD", "value": "…" } · YAML 의 name / value · <add key="…" value="…">
-const NAMED = new RegExp(`((?:\\b|\\\\?["'])(?:name|key)(?:\\\\?["'])?\\s*[:=]\\s*(?:\\\\?["'])?)([\\w.\\- ]{2,80}?)((?:\\\\?["'])?\\s{0,20}(?:,\\s{0,20})?(?:\\\\?["'])?value(?:\\\\?["'])?\\s*[:=]\\s*(?:\\{\\s*\\\\?["']\\w+\\\\?["']\\s*:\\s*)?)(${V})`, 'gi');
+const NAMED = new RegExp(`((?:\\b|\\\\?["'])(?:name|key)(?:\\\\?["'])?\\s{0,8}[:=]\\s{0,8}(?:\\\\?["'])?)([\\w.\\- ]{2,80}?)((?:\\\\?["'])?\\s{0,20}(?:,\\s{0,20})?(?:\\\\?["'])?value(?:\\\\?["'])?\\s{0,8}[:=]\\s{0,8}(?:\\{\\s{0,8}\\\\?["']\\w+\\\\?["']\\s{0,8}:\\s{0,8})?)(${V})`, 'gi');
 const named = (all, a, k, mid, v) => { const b = tidy(v); return kind(k) === 'strong' && b && !EMPTY.test(b) && !(b === v && (/value\\?["']\s*:/i.test(mid) ? /^-?\d+(?:\.\d+)?(?:e[+-]?\d+)?$/i : /^-?(?:\d{1,3}|\d+\.\d+)$/).test(b)) ? a + k + mid + star(v) : all; }; // 따옴표 없는 숫자는 지표의 값이다
 // 묶음으로 적은 것: { "password": { "old": "…", "new": "…" } }
 const NESTED = /(["']([\w.-]{2,60})["']\s*:\s*\{)([^{}]{1,1000})(?=\})/g;
@@ -224,7 +224,7 @@ function phrases(s) {
     .replace(/(\bIDENTIFIED\s[^\n;]*?\bREPLACE\s+)("[^"]*"|'[^']*'|[^\s;]+)/gi, (all, a, v) => a + star(v))
     .replace(/(\bsp_(?:addlogin|password|addlinkedsrvlogin|addapprole)\b)([^\n;]*)/gi, (all, a, rest) => a + rest.replace(/'(?:[^']|'')*'(?!')/g, `'${M}'`))
     .replace(/([\w.`"\[\]]{1,80})(\s+(?:NOT\s+)?IN\s*\()([^()]{1,64000})(?=\)|$)/gi, (all, k, mid, list) => (kind(k.replace(/[`"\[\]]/g, '')) === 'strong' ? k + mid + list.replace(/'(?:[^']|'')*'(?!')/g, `'${M}'`) : all))
-    .replace(/((?:비밀번호|비번|암호|패스워드|토큰|password|passwd)\s?[\[(]\s?)([!-~]{6,200}?)(?=\s?[\])](?:\W|$))/gi, (all, a, v) => (random(v) ? a + M : all))
+    .replace(/((?:비밀번호|비번|암호|패스워드|토큰|password|passwd)\s?[\[(]\s?)([!-~]{6,2000}?)(?=\s?[\])](?:\W|$))/gi, (all, a, v) => (random(v) ? a + M : all))
     .replace(SAID, (all, a, w, v) => {
       const b = v.replace(/^["'`]|["'`]$/g, ''), quoted = b.length !== v.length;
       if (!random(b) && !(quoted && !/token|토큰|key|키/i.test(w) && /^\S{4,}$/.test(b) && !EMPTY.test(b) && !PROSE.test(b) && !/^[가-힣]+$/.test(b))) return all;
