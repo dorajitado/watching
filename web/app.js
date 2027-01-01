@@ -233,9 +233,11 @@ const CALM = new Set(['ok', 'idle', 'unknown']); // 확인하러 갈 문제가 �
 // 알림 기준의 90% 를 넘었지만 아직 알릴 정도는 아닌 값. 등급은 "정상"으로 두고 값 옆에 글자로만 알린다
 const NEAR = 0.9;
 const nearText = (g, k, v, name) => { const lim = rule(g, k, name); return ruleOn(g, k, name) && v < lim && v >= lim * NEAR ? `기준에 가까움 · ${lim}%부터 알림` : ''; };
+// 쓸 수 있는 공간 가운데 얼마나 찼나 (df 와 같은 셈. 수집 서버의 core/disk.js 와 같다)
+const diskPct = (d) => { const all = d.avail == null ? d.total : d.used + d.avail; return all > 0 ? (d.used / all) * 100 : 0; };
 const diskMeter = (d, name, more) => {
-  const pct = d.total ? (d.used / d.total) * 100 : 0, lim = rule('server', 'disk', name), near = nearText('server', 'disk', pct, name);
-  return `<div class="meter"><span>${esc(d.name)}${more && d.fs ? ` <span class="note">${esc(d.fs)}</span>` : ''}</span><div class="track"><div class="fill" style="width:${Math.min(100, pct)}%"></div>${lim > 0 && lim <= 100 ? `<i class="limln" style="left:${lim}%" title="알림 기준 ${lim}%"></i>` : ''}</div><span class="t">${fmtBytes(d.used)} / ${fmtBytes(d.total)} (${pct.toFixed(0)}%)</span>${near ? `<span class="near">! ${near}</span>` : ''}</div>`;
+  const pct = diskPct(d), lim = rule('server', 'disk', name), near = nearText('server', 'disk', pct, name);
+  return `<div class="meter"><span>${esc(d.name)}${more && d.fs ? ` <span class="note">${esc(d.fs)}</span>` : ''}</span><div class="track"><div class="fill" style="width:${Math.min(100, pct)}%"></div>${lim > 0 && lim <= 100 ? `<i class="limln" style="left:${lim}%" title="알림 기준 ${lim}%"></i>` : ''}</div><span class="t">${fmtBytes(d.used)} / ${fmtBytes(d.total)}${d.avail == null ? '' : ` · 남음 ${fmtBytes(d.avail)}`} (${pct.toFixed(0)}%)</span>${near ? `<span class="near">! ${near}</span>` : ''}</div>`;
 };
 const kpiTiles = (tiles) =>
   tiles
@@ -593,7 +595,7 @@ lineChart('cIoUtil', () => SV().samples.filter((s) => s.io).map((s) => ({ t: s.t
 lineChart('cTx', () => SV().samples.map((s) => ({ t: s.t, v: s.netTx / 1024 })), { min: 10, fmt: n0, tip: (v) => `${v.toFixed(1)} KB/s` });
 lineChart('cRx2', () => SV().samples.map((s) => ({ t: s.t, v: s.netRx / 1024 })), { min: 10, fmt: n0, tip: (v) => `${v.toFixed(1)} KB/s` });
 lineChart('cTx2', () => SV().samples.map((s) => ({ t: s.t, v: s.netTx / 1024 })), { min: 10, fmt: n0, tip: (v) => `${v.toFixed(1)} KB/s` });
-lineChart('cUrl', () => U().checks.map((c) => ({ t: c.t, v: c.ms })), { min: 100, fmt: n0, tip: (v) => fmtMs(v), src: () => U().checks, parts: () => window.urlView.parts() });
+lineChart('cUrl', () => U().checks.filter((c) => c.ok).map((c) => ({ t: c.t, v: c.ms })), { min: 100, fmt: n0, tip: (v) => fmtMs(v), src: () => U().checks, parts: () => window.urlView.parts() });
 lineChart('gFps', () => G().series.map((s) => ({ t: s.t, v: s.fps })), { min: 60, fmt: n0, tip: (v) => `${v.toFixed(0)} FPS`, limit: () => rule('game', 'fps') });
 lineChart('gMem', () => G().series.map((s) => ({ t: s.t, v: s.managedMb })), { min: 100, fmt: n0, tip: (v) => `${v.toFixed(0)} MB` });
 lineChart('gFoes', () => G().series.map((s) => ({ t: s.t, v: s.fighting })), { min: 5, fmt: n0, tip: (v) => `${v}마리` });
@@ -669,12 +671,15 @@ function pastTiles(kind) {
   const p = periodText();
   if (!rows.some((r) => Object.keys(r).some((k) => k !== 't' && r[k] != null))) return noRecord();
   if (kind === 'url') {
-    const ms = agg(rows, (r) => r.ms), up = agg(rows, (r) => r.up);
-    if (!ms) return '';
+    // 칸마다 확인한 횟수가 다르므로 횟수만큼 무겁게 평균 낸다
+    const ms = agg(rows, (r) => r.ms), up = agg(rows, (r) => r.up), sum = (f) => rows.reduce((a, r) => a + (f(r) || 0), 0);
+    if (up) up.avg = (sum((r) => r.okn) / sum((r) => r.n)) * 100;
+    if (ms) ms.avg = sum((r) => r.ms * r.okn) / sum((r) => r.okn);
+    if (!up) return '';
     return kpiTiles([
-      ['응답시간 (평균)', ms.avg >= 1000 ? (ms.avg / 1000).toFixed(2) : ms.avg.toFixed(0), ms.avg >= 1000 ? 's' : 'ms', `${p} · 가장 느렸을 때 ${fmtMs(ms.max)}`],
+      ['응답시간 (평균)', !ms ? '–' : ms.avg >= 1000 ? (ms.avg / 1000).toFixed(2) : ms.avg.toFixed(0), !ms ? '' : ms.avg >= 1000 ? 's' : 'ms', ms ? `${p} · 성공한 확인만 · 가장 느렸을 때 ${fmtMs(ms.max)}` : `${p} 동안 성공한 확인이 없음`],
       ['가용률', up ? up.avg.toFixed(up.avg >= 99.95 || up.avg < 99 ? 0 : 1) : '–', '%', `${p} 동안 확인에 성공한 비율`, up && up.avg < 100 ? 'warning' : 'ok'],
-      ['가장 빨랐을 때', fmtMs(ms.min), '', p],
+      ['가장 빨랐을 때', ms ? fmtMs(ms.min) : '–', '', p],
       ['보는 기간', p, '', '지금 값이 아니라 고른 기간의 값입니다'],
     ]);
   }
@@ -1465,7 +1470,7 @@ $('topo').addEventListener('keydown', (e) => { const g = e.target.closest('[data
 // 서버
 // ====================================================================
 const svLast = () => SV().samples[SV().samples.length - 1];
-const diskMax = (s) => (s.disks.length ? Math.max(...s.disks.map((d) => (d.used / d.total) * 100)) : 0);
+const diskMax = (s) => (s.disks.length ? Math.max(...s.disks.map(diskPct)) : 0);
 
 function renderServer() {
   const sv = svLast();
@@ -2077,7 +2082,7 @@ function describe(t) {
     // 요청이 뜸하면 '1초에 0.0건 · 평균 0ms' 가 되므로, 그때는 최근 1분을 기준으로 말한다
     const fail = m.errs ? `그중 ${m.errs}건이 실패했습니다.` : '실패한 요청은 없습니다.';
     if (m.tps < 0.1 || !m.avg) return `최근 1분 동안 ${m.count1}건을 처리했고, 평균 ${fmtMs(m.avg1)} 만에 응답했습니다. ${fail}`;
-    return `1초에 ${m.tps.toFixed(1)}건을 처리하고, 평균 ${fmtMs(m.avg)} 만에 응답합니다. 최근 1분 동안 ${m.count1}건을 처리했고, ${fail}`;
+    return `최근 5초 동안 1초에 ${m.tps.toFixed(1)}건을 처리했고, 평균 ${fmtMs(m.avg)} 만에 응답했습니다. 최근 1분 동안에는 ${m.count1}건을 처리했고, ${fail}`;
   }
   const g = D.games[t.name] || EMPTY.game;
   const s = g.series.at(-1);
@@ -2115,7 +2120,7 @@ function cardData(t, h, asList) {
   } else if (t.kind === 'app') {
     const a = D.apps[t.name] || EMPTY.app;
     const m = appSummary(a);
-    nums = [['초당 처리', `${m.tps.toFixed(1)}건`], ['평균 응답', fmtMs(m.avg)], ['에러율', `${m.errRate.toFixed(1)}%`]];
+    nums = [['초당 처리 (5초)', `${m.tps.toFixed(1)}건`], ['평균 응답 (5초)', fmtMs(m.avg)], ['에러율 (1분)', `${m.errRate.toFixed(1)}%`]];
     line = a.stats.filter((x) => x.t >= since && x.tps).map((x) => x.avg); what = '평균 응답시간';
     sub = t.host ? `실행 서버: ${serverOf(t) ? nameOf(serverOf(t)) : t.host}` : '';
   } else if (t.kind === 'web') {
@@ -2142,8 +2147,8 @@ function cardData(t, h, asList) {
   } else if (t.kind === 'url') {
     const u = D.urls[t.name] || EMPTY.url;
     const c = u.checks.at(-1);
-    if (c) nums = [['응답시간', fmtMs(c.ms)], ['성공률', `${((u.checks.filter((x) => x.ok).length / u.checks.length) * 100).toFixed(0)}%`], ['마지막 확인', fmtTime(c.t).slice(0, 5)]];
-    line = u.checks.map((x) => x.ms); what = '응답시간'; sub = u.url || t.url || '';
+    if (c) nums = [['응답시간', c.ok ? fmtMs(c.ms) : '–'], ['성공률', `${((u.checks.filter((x) => x.ok).length / u.checks.length) * 100).toFixed(0)}%`], ['마지막 확인', fmtTime(c.t).slice(0, 5)]];
+    line = u.checks.filter((x) => x.ok).map((x) => x.ms); what = '응답시간'; sub = u.url || t.url || '';
   } else {
     const g = D.games[t.name] || EMPTY.game;
     const s = g.series.at(-1);
@@ -2232,14 +2237,14 @@ function renderHome() {
         .map((t) => {
           const s = (D.servers[t.name] || EMPTY.server).samples.at(-1);
           if (!s) return row(t, '<td colspan="8" class="note">데이터 없음</td>');
-          const disk = s.disks.length ? Math.max(...s.disks.map((d) => (d.used / d.total) * 100)).toFixed(0) + '%' : '–';
+          const disk = s.disks.length ? Math.max(...s.disks.map(diskPct)).toFixed(0) + '%' : '–';
           return row(t, `<td class="fit">${esc(s.os || '')}</td><td>${miniBar(s.cpu)}</td><td>${miniBar((s.memUsed / s.memTotal) * 100)}</td><td class="num">${disk}</td><td class="num">${fmtBytes(s.netRx)}/s</td><td class="num">${fmtBytes(s.netTx)}/s</td><td class="num">${s.uptime ? fmtDur(s.uptime) : '–'}</td><td class="fit">${appsOn(t).map(goChip).join(' ') || '–'}</td>`);
         })
         .join('')}</tbody></table>`
     : '<div class="empty">연결된 서버 없음</div>';
   const ap = of('app');
   $('hApps').innerHTML = ap.length
-    ? `<table><thead><tr><th>이름</th><th class="fit">상태</th><th class="fit">실행 서버</th><th class="num">TPS</th><th class="num">평균 응답</th><th class="num">에러율 (1분)</th><th class="num">Apdex</th><th class="num">액티브</th><th class="num">최근 5분 이벤트</th></tr></thead><tbody>${ap
+    ? `<table><thead><tr><th>이름</th><th class="fit">상태</th><th class="fit">실행 서버</th><th class="num">TPS (5초)</th><th class="num">평균 응답 (5초)</th><th class="num">에러율 (1분)</th><th class="num">Apdex</th><th class="num">액티브</th><th class="num">최근 5분 이벤트</th></tr></thead><tbody>${ap
         .map((t) => {
           const m = appSummary(D.apps[t.name] || EMPTY.app);
           const n = ev5.filter((e) => e.target && e.target.kind === 'app' && e.target.name === t.name).length;
@@ -2265,7 +2270,7 @@ function renderHome() {
           const u = D.urls[t.name] || EMPTY.url;
           const c = u.checks.at(-1);
           if (!c) return row(t, '<td colspan="4" class="note">확인 대기 중</td>');
-          return row(t, `<td class="mono" title="${esc(u.url || t.url)}">${esc(u.url || t.url || '')}</td><td class="num">${fmtMs(c.ms)}</td><td class="num">${((u.checks.filter((x) => x.ok).length / u.checks.length) * 100).toFixed(0)}%</td><td class="num">${fmtTime(c.t)}</td>`);
+          return row(t, `<td class="mono" title="${esc(u.url || t.url)}">${esc(u.url || t.url || '')}</td><td class="num">${c.ok ? fmtMs(c.ms) : '–'}</td><td class="num">${((u.checks.filter((x) => x.ok).length / u.checks.length) * 100).toFixed(0)}%</td><td class="num">${fmtTime(c.t)}</td>`);
         })
         .join('')}</tbody></table>`
     : '<div class="empty">등록된 URL 없음 · "대상 추가"에서 넣을 수 있습니다</div>';
@@ -2327,7 +2332,7 @@ function renderUrl() {
   $('uKpis').innerHTML = pastTiles('url') || (c
     ? kpiTiles([
         ['상태', u.off ? '멈춤' : c.ok ? (c.slow ? '느림' : '정상') : '실패', '', u.off ? '확인을 멈춰 두었습니다' : c.ok ? (/^tcp:/.test(u.url) ? '포트가 열려 있음' : `HTTP ${c.status}`) : c.error || ''],
-        ['응답시간', c.ms >= 1000 ? (c.ms / 1000).toFixed(2) : c.ms.toFixed(0), c.ms >= 1000 ? 's' : 'ms', `마지막 확인 ${fmtTime(c.t)}`],
+        ['응답시간', !c.ok ? '–' : c.ms >= 1000 ? (c.ms / 1000).toFixed(2) : c.ms.toFixed(0), !c.ok ? '' : c.ms >= 1000 ? 's' : 'ms', c.ok ? `마지막 확인 ${fmtTime(c.t)}` : `마지막 확인 ${fmtTime(c.t)} 에 실패해 잰 값이 없음`],
         ['가용률', ((okN / u.checks.length) * 100).toFixed(0), '%', `최근 10분 ${u.checks.length}회 중 ${okN}회 성공`],
         ['확인 주기', u.interval || 30, '초', '수집 서버가 직접 호출'],
         ['느림 기준', u.slowMs ? u.slowMs : '없음', u.slowMs ? 'ms' : '', /^tcp:/.test(u.url) ? '연결되는지만 봅니다' : u.expect ? `"${u.expect}" 이(가) 있어야 정상` : '내용은 확인하지 않음'],

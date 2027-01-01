@@ -3,6 +3,7 @@
 // 칸(cell)은 글자이거나 { v: 글자, lv: 'warning' | 'critical', d: 앞 기간보다 몇 %, up: 늘면 나쁜 값, note: 덧붙임, mono, go: [종류, 이름] }.
 const KINDS = { all: '종합', server: '서버', app: '애플리케이션', db: '데이터베이스', web: '브라우저', url: 'URL', net: '네트워크 장비', mw: '미들웨어', alert: '알림' };
 const HOUR = 3600000, DAY = 86400000;
+const diskPct = require('../core/disk');
 
 const num = (v, d = 0) => (Number(v) || 0).toLocaleString('ko-KR', { minimumFractionDigits: 0, maximumFractionDigits: d });
 const ms = (v) => (v == null || !Number.isFinite(Number(v)) ? '–' : v >= 60000 ? `${Math.floor(v / 60000)}분 ${Math.round((v % 60000) / 1000)}초` : v >= 1000 ? (v / 1000).toFixed(2) + '초' : v >= 10 || !v ? Math.round(v) + 'ms' : Number(v).toFixed(1) + 'ms');
@@ -97,7 +98,7 @@ module.exports = function createKinds({ storage, targets, servers, limit }) {
         if (last) {
           const i = last.info || {};
           info.push([{ v: t.name, go: ['server', t.name] }, i.release || last.os || '–', i.cpuModel || '–', last.cpuCount || (last.cores || []).length ? `${Math.round((last.cpuCount || last.cores.length) * 10) / 10}개` : '–', last.memTotal ? bytes(last.memTotal) : '–', (i.ips || []).slice(0, 3).join(', ') || '–', last.uptime ? long(last.uptime * 1000) : '–']);
-          for (const k of last.disks || []) if (k.total > 0) { const u = (k.used / k.total) * 100; disks.push([{ v: t.name, go: ['server', t.name] }, { v: k.name, mono: 1 }, bytes(k.total), bytes(k.used), { v: pct(u), lv: lv(u, Ld * 0.9, Ld) }]); }
+          for (const k of last.disks || []) if (k.total > 0) { const u = diskPct(k); disks.push([{ v: t.name, go: ['server', t.name] }, { v: k.name, mono: 1 }, bytes(k.total), bytes(k.used), k.avail == null ? '–' : bytes(k.avail), { v: pct(u), lv: lv(u, Ld * 0.9, Ld) }]); }
         }
       }
       out.empty = !rows.length;
@@ -117,7 +118,7 @@ module.exports = function createKinds({ storage, targets, servers, limit }) {
         out.sections.push(grid(ran, `CPU 평균 · ${C.step === DAY ? '날짜별' : '시간별'}`, '진할수록 많이 쓴 때입니다 (%)', (n, t) => { const x = g(n, t); return x && { v: x.cpu.toFixed(0), k: x.cpu / 100, lv: lv(x.cpu, lim('server', n, 'cpu', 85)) }; }));
         out.sections.push(grid(ran, `메모리 평균 · ${C.step === DAY ? '날짜별' : '시간별'}`, '진할수록 많이 쓴 때입니다 (%)', (n, t) => { const x = g(n, t); return x && { v: x.mem.toFixed(0), k: x.mem / 100, lv: lv(x.mem, lim('server', n, 'mem', 92)) }; }));
       }
-      out.sections.push(table('디스크', '지금 기준', ['서버', '위치', ['전체', 1], ['사용', 1], ['사용률', 1]], disks), table('서버 정보', '지금 기준', ['서버', '운영체제', 'CPU', ['코어', 1], ['메모리', 1], 'IP', ['켜진 지', 1]], info), probTable(list));
+      out.sections.push(table('디스크', '지금 기준', ['서버', '위치', ['전체', 1], ['사용', 1], ['남음', 1], ['사용률', 1]], disks), table('서버 정보', '지금 기준', ['서버', '운영체제', 'CPU', ['코어', 1], ['메모리', 1], 'IP', ['켜진 지', 1]], info), probTable(list));
     },
 
     // ================= 애플리케이션 =================
@@ -222,7 +223,7 @@ module.exports = function createKinds({ storage, targets, servers, limit }) {
     url(C, out, name) {
       const rows = [], by = new Map(), kept = C.kept;
       for (const t of C.list) {
-        const q = (f, to) => one('SELECT AVG(ok) * 100 AS up, AVG(CASE WHEN ok THEN ms END) AS ms, MAX(ms) AS mx, COUNT(*) AS n, SUM(ok = 0) AS fail, SUM(slow = 1) AS slow FROM url_checks WHERE name = ? AND t >= ? AND t < ?', t.name, f, to), r = q(C.from, C.to);
+        const q = (f, to) => one('SELECT AVG(ok) * 100 AS up, AVG(CASE WHEN ok THEN ms END) AS ms, MAX(CASE WHEN ok THEN ms END) AS mx, COUNT(*) AS n, SUM(ok = 0) AS fail, SUM(slow = 1) AS slow FROM url_checks WHERE name = ? AND t >= ? AND t < ?', t.name, f, to), r = q(C.from, C.to);
         if (!r.n) continue;
         const p = C.old ? q(C.pf, C.pt) : {}, al = probCount(C.from, C.to, 'url', t.name);
         by.set(t.name, new Map(all(`SELECT ${C.B} AS b, AVG(ok) * 100 AS up, AVG(CASE WHEN ok THEN ms END) AS ms, SUM(ok = 0) AS fail FROM url_checks WHERE name = ? AND t >= ? AND t < ? GROUP BY 1`, t.name, C.from, C.to).map((x) => [x.b, x])));

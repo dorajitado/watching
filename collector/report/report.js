@@ -54,7 +54,7 @@ module.exports = function createReport({ storage, targets, servers, limit }) {
         const s = one('SELECT COUNT(*) AS n, MAX(ms) AS mx FROM db_slow WHERE name = ? AND t BETWEEN ? AND ?', t.name, from, to);
         if (r.n) out.dbs.push({ name: t.name, cover: cover('db_samples', t.name, t.first), conn: Number(r.conn) || 0, connMax: Number(r.connMax) || 0, lim: Number(r.lim) || 0, tps: Number(r.tps) || 0, waitMax: r.waitMax || 0, downPct: ((r.down || 0) / r.n) * 100, slow: s.n || 0, slowMax: s.mx || 0 });
       } else if (t.kind === 'url') {
-        const r = one('SELECT AVG(ok) * 100 AS up, AVG(ms) AS ms, MAX(ms) AS mx, COUNT(*) AS n, SUM(ok = 0) AS fail FROM url_checks WHERE name = ? AND t BETWEEN ? AND ?', t.name, from, to);
+        const r = one('SELECT AVG(ok) * 100 AS up, AVG(CASE WHEN ok THEN ms END) AS ms, MAX(CASE WHEN ok THEN ms END) AS mx, COUNT(*) AS n, SUM(ok = 0) AS fail FROM url_checks WHERE name = ? AND t BETWEEN ? AND ?', t.name, from, to);
         if (r.n) out.urls.push({ name: t.name, up: r.up, ms: r.ms, mx: r.mx, n: r.n, fail: r.fail || 0 });
       }
     }

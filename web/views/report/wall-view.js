@@ -50,8 +50,12 @@
       list = top.slice(0, room); rest = [...top.slice(room), ...hs.filter(([, h]) => RANK[h.level] >= 3)];
       fitTo = list.length ? grid(list.length, W, H * (rest.length ? 0.55 : 1)) || { cols: Math.max(1, Math.floor((W + GAP) / (MIN_W + GAP))), s: MIN_H, h: MIN_H } : null;
     }
-    g.innerHTML = (fitTo ? `<div class="wg${fitTo.h < 134 ? ' low' : ''}${fitTo.h < 108 ? ' tiny' : ''}" style="grid-template-columns:repeat(${fitTo.cols},minmax(0,1fr));grid-auto-rows:${Math.floor(fitTo.h)}px">${list.map((x) => tile(x, fitTo.s)).join('')}</div>` : '')
+    g.innerHTML = (fitTo ? `<div class="wg" style="grid-template-columns:repeat(${fitTo.cols},minmax(0,1fr));grid-auto-rows:${Math.floor(fitTo.h)}px">${list.map((x) => tile(x, fitTo.s)).join('')}</div>` : '')
       + (rest.length ? `<div class="wrest">${rest.map(([t, h]) => `<span class="${h.level === 'off' ? 'critical' : h.level}" data-go="${t.kind}/${esc(t.name)}"><i class="hd ${h.level === 'off' ? 'critical' : h.level}">${LV[h.level][0]}</i>${esc(nameOf(t))}</span>`).join('')}</div>` : '');
+    // 칸에 다 들어가지 않으면 무엇이 문제인지부터 남긴다: 덧붙인 값, 그래도 넘치면 큰 숫자를 뺀다 (겹치거나 잘린 숫자는 잘못 읽힌다)
+    const over = (els) => els.filter((x) => x.scrollHeight > x.clientHeight + 1), tall = over([...g.querySelectorAll('.wt')]);
+    for (const x of tall) x.classList.add('nom');
+    for (const x of over(tall)) x.classList.add('nov');
     const r = g.querySelector('.wrest');
     if (r && r.scrollHeight > r.clientHeight + 2) { // 이름만으로도 넘치면 몇 개가 더 있는지는 알 수 있게
       const items = [...r.children], bottom = r.getBoundingClientRect().bottom;

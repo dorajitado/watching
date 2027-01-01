@@ -8,7 +8,7 @@
   const fresh = (d) => ({ on: d.conf.on, max: d.conf.max || d.suggest, rules: d.conf.rules.map((r) => ({ ...r })), skip: d.conf.skip.join('\n'), title: d.conf.title, msg: d.conf.msg, retry: d.conf.retry });
 
   function lead(d) {
-    const c = d.conf, n = d.blocked.reduce((a, x) => a + x.n, 0);
+    const c = d.conf, n = d.sum;
     if (d.support === 'old') return ['warn', '이 애플리케이션에 붙은 에이전트가 예전 버전이라 막지 못합니다.', '에이전트 파일을 새 버전으로 바꾸고 애플리케이션을 다시 켜면 쓸 수 있습니다. 설정은 미리 저장해 둘 수 있습니다.'];
     if (d.support === 'off') return ['warn', '이 애플리케이션은 몰림 막기를 받지 않도록 꺼 두었습니다.', '애플리케이션을 켤 때 준 WATCHING_CONTROL=0 을 빼고 다시 켜면 쓸 수 있습니다.'];
     if (!c.on) return ['', '꺼져 있습니다. 들어오는 요청을 모두 그대로 받습니다.', '사람이 갑자기 몰려 서비스가 멈출 것 같을 때 켜면, 정한 수까지만 처리하고 나머지는 "잠시 기다려 주세요" 화면으로 보냅니다.'];
@@ -19,7 +19,7 @@
   }
 
   function live(d) { // 3초마다 바뀌는 부분 (입력 칸은 건드리지 않는다)
-    const el = box(), [lv, a, b] = lead(d), c = d.conf, n = d.blocked.reduce((s, x) => s + x.n, 0);
+    const el = box(), [lv, a, b] = lead(d), c = d.conf, n = d.sum;
     el.querySelector('.ctLead').innerHTML = `<div class="verdict"${lv === 'warn' ? ' style="border-left-color:var(--warn)"' : lv === 'ok' ? ' style="border-left-color:var(--good)"' : ''}><b>${lv === 'warn' ? '! ' : lv === 'ok' ? '✓ ' : ''}${esc(a)}</b><br><span class="note">${esc(b)}</span></div>`;
     el.querySelector('.ctKpi').innerHTML = kpiTiles([
       ['지금 처리 중', cnt(d.now), '건', d.insts.length > 1 ? `프로세스 ${d.insts.length}개를 합친 수` : '한꺼번에 처리하고 있는 요청'],
