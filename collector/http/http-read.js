@@ -83,6 +83,14 @@ module.exports = function createReadRoutes(S) {
     }
     const stq = req.method === 'GET' && /^\/api\/db\/([^/]+)\/stmt$/.exec(url.pathname);
     if (stq) { const to = Number(url.searchParams.get('to')) || Date.now(); return sendJson(res, 200, dbmon.stmtTrend(dec(stq[1]), String(url.searchParams.get('k') || '').slice(0, 20), Number(url.searchParams.get('from')) || to - 3600000, to)); }
+    // "설정" 탭: 저장돼 있는 값 (읽기만 한다). 볼 수 있는 대상인지는 http-access 의 gate 가 먼저 본다
+    const cfg = req.method === 'GET' && /^\/api\/(app|db)\/([^/]+)\/conf$/.exec(url.pathname);
+    if (cfg) {
+      const kind = cfg[1], name = dec(cfg[2]), t = targets.get(`${kind}:${name}`);
+      if (!t) return sendJson(res, 404, { error: '없는 대상입니다' });
+      return sendJson(res, 200, { ...S.keepconf.view(kind, name), first: t.first || 0, base: S.baseRulesOf(kind, name), rules: S.customRulesOf(kind, name), metrics: require('../alert/custom-metrics')[kind],
+        ...(kind === 'app' ? { logs: S.logs.rulesOf(kind, name), control: S.control.saved(name), rel: S.releases.current(name), skew: t.os === 'otel' ? 0 : S.SKEW_SEC } : { limits: S.dbmon.limits }) });
+    }
     if (url.pathname.startsWith('/api/db/') && req.method === 'GET') {
       const to = Number(url.searchParams.get('to')) || Date.now();
       return sendJson(res, 200, dbmon.view(dec(url.pathname.slice(8)), Number(url.searchParams.get('from')) || to - 600000, to));

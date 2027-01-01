@@ -52,12 +52,12 @@ const KIND = { net: '네트워크 장비', server: '서버', app: '애플리케�
 const KIND_ORDER = ['server', 'net', 'app', 'db', 'mw', 'web', 'url', 'job', 'game']; // 화면에 늘어놓는 순서
 // 대상 종류별 전용 메뉴
 const MENUS = {
-  app: [['dash', '한눈에 보기'], ['tx', '요청 찾기'], ['stats', '통계'], ['err', '에러'], ['map', '호출 관계도'], ['logs', '로그'], ['runtime', '런타임 · 진단'], ['prof', '프로파일'], ['rel', '배포 비교'], ['control', '몰림 막기']],
+  app: [['dash', '한눈에 보기'], ['tx', '요청 찾기'], ['stats', '통계'], ['err', '에러'], ['map', '호출 관계도'], ['logs', '로그'], ['conf', '설정'], ['runtime', '런타임 · 진단'], ['prof', '프로파일'], ['rel', '배포 비교'], ['control', '몰림 막기']],
   server: [['dash', '한눈에 보기'], ['proc', '프로세스'], ['watch', '감시'], ['disk', '디스크 · 네트워크'], ['conns', '연결'], ['logs', '로그']],
   game: [['dash', '한눈에 보기'], ['spike', '끊김 분석'], ['span', '구간 기록'], ['log', '에러 로그']],
   url: [['dash', '한눈에 보기']],
   job: [['dash', '한눈에 보기'], ['conf', '설정 · 주소']],
-  db: [['dash', '한눈에 보기'], ['sessions', '세션 · 락'], ['slow', '느린 쿼리'], ['tables', '테이블 · 용량'], ['conf', 'DB 설정']],
+  db: [['dash', '한눈에 보기'], ['sessions', '세션 · 락'], ['slow', '느린 쿼리'], ['tables', '테이블 · 용량'], ['conf', '설정']],
   net: [['dash', '한눈에 보기']],
   mw: [['dash', '한눈에 보기'], ['logs', '로그'], ['rules', '알림 기준'], ['conf', '연결 설정'], ['file', '템플릿']],
   web: [['dash', '한눈에 보기'], ['visits', '방문'], ['paths', '이동 경로'], ['pages', '페이지'], ['ajax', '서버 호출'], ['errors', '화면 에러'], ['releases', '배포 버전'], ['settings', '설정']],
@@ -76,6 +76,7 @@ const MENU_HINT = {
     map: '호출 관계도 (서버맵) — 이 애플리케이션이 호출하는 DB와 외부 서비스, 그리고 그 너머에서 이어지는 호출까지의 속도입니다.',
     logs: '로그 — 애플리케이션이 찍은 줄을 찾아봅니다. 요청을 처리하다 찍은 줄은 그 요청으로 바로 넘어갈 수 있습니다.',
     runtime: '런타임 · 진단 — 애플리케이션 프로세스 자체의 건강 상태입니다. 메모리, GC, 이벤트 루프(또는 스레드), DB 커넥션 풀을 보고, 느릴 때 안을 떠 봅니다.',
+    conf: '설정 — 이 애플리케이션에 저장된 값과 알림 기준입니다. 보기만 하는 화면입니다.',
     prof: '프로파일 — 어떤 함수가 CPU 를 많이 쓰는지 봅니다. 아래 "CPU 를 많이 쓴 함수" 표의 맨 윗줄부터 보면 됩니다.',
     rel: '배포 비교 — 배포한 버전마다 속도와 에러가 앞 버전보다 나아졌는지 나빠졌는지 견줍니다.',
   },
@@ -109,6 +110,7 @@ const MENU_HINT = {
   db: {
     dash: '지금 상태 → 추이 → 복제 → 테이블 · 인덱스 순서로 읽습니다. 접속 수가 한도에 가깝거나 락 대기가 있으면 위쪽에 먼저 나옵니다.',
     sessions: '세션 · 락 — 지금 DB 에 붙어 있는 접속과, 누가 누구를 막고 있는지입니다. 막고 있는 쿼리를 여기서 취소할 수 있습니다. 아래에는 실행 중인 세션이 무엇을 기다렸는지가 나옵니다.',
+    conf: '설정 — 이 DB 에 저장된 값과 알림 기준, DB 서버의 설정 값입니다. 보기만 하는 화면입니다.',
     slow: '느린 쿼리 — 오래 걸린 문장을 같은 것끼리 묶어 시간을 많이 쓴 순서로 보여 줍니다. 실행 계획으로 왜 느린지 확인합니다. 아래에는 DB 가 직접 센 문장 통계(1초보다 짧은 쿼리 포함)가 나옵니다.',
   },
   web: {
@@ -2622,7 +2624,7 @@ document.addEventListener('keydown', (e) => {
   e.target.dispatchEvent(new MouseEvent('mousedown', { bubbles: true }));
 });
 
-const NO_RANGE = new Set(['agents', 'home', 'wall', 'events', 'add', 'report', 'alerts', 'users', 'api', 'ai', 'system', 'usage', 'audit', 'roadmap', 'none', 'app-rel', 'server-proc', 'server-watch', 'server-conns', 'game-dash', 'game-spike', 'game-span', 'game-log', 'mw-rules', 'mw-conf', 'mw-file', 'web-settings', 'job-dash', 'job-conf']);
+const NO_RANGE = new Set(['agents', 'home', 'wall', 'events', 'add', 'report', 'alerts', 'users', 'api', 'ai', 'system', 'usage', 'audit', 'roadmap', 'none', 'app-rel', 'app-conf', 'db-conf', 'server-proc', 'server-watch', 'server-conns', 'game-dash', 'game-spike', 'game-span', 'game-log', 'mw-rules', 'mw-conf', 'mw-file', 'web-settings', 'job-dash', 'job-conf']);
 // 데이터가 끊긴 대상에서 무엇을 확인할지. 쓰는 사람이 "연결 안 됨"을 보고 멈춰 서지 않게 한다
 let offKey = '';
 function offHelp(t) {

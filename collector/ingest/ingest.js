@@ -201,6 +201,7 @@ module.exports = function createIngest(S) {
 
   // ---------- 수집 ----------
   // 원격 진단: 관리자가 요청하면 다음 전송의 응답에 실어 에이전트로 보낸다
+  S.SKEW_SEC = 30; // 앱 서버의 시계가 이만큼 어긋나면 알린다
   const rtInfo = new Map(), rtInsts = (S.rtInsts = new Map()); // 앱 → 실행 환경 (마지막 것) · 앱 → 인스턴스마다
   // 애플리케이션이 도는 프로세스 번호들: 서버의 프로세스 목록에서 "이것이 그 애플리케이션"이라고 이어 준다
   S.appPids = (name) => { const out = new Set(), i = rtInfo.get(name), a = apps.get(name); if (i && i.pid) out.add(i.pid); for (const k of (a && a.insts ? a.insts.keys() : [])) { const m = /:(\d+)(?::\d+)?$/.exec(k); if (m) out.add(Number(m[1])); } return out; };
@@ -296,7 +297,7 @@ module.exports = function createIngest(S) {
         // 앱 서버의 시계가 수집 서버와 다르면 기록 시각을 맞춘다 (now = 에이전트가 보낸 순간의 그쪽 시계). 5초 안쪽은 전송 지연으로 본다.
         const sentAt = Number(msg.now);
         const skew = Number.isFinite(sentAt) && sentAt > 0 && Math.abs(now - sentAt) >= 5000 ? now - sentAt : 0;
-        if (Number.isFinite(sentAt) && sentAt > 0) setAlert(`skew:${name}`, Math.abs(skew) >= 30000, 'warning', '서버 시계가 맞지 않음', `애플리케이션 서버의 시계가 수집 서버보다 ${Math.round(Math.abs(skew) / 1000)}초 ${skew < 0 ? '빠릅니다' : '느립니다'}. 기록 시각은 자동으로 맞췄지만, 서버의 시간 동기화(NTP)를 확인하세요`, { kind: 'app', name });
+        if (Number.isFinite(sentAt) && sentAt > 0) setAlert(`skew:${name}`, Math.abs(skew) >= S.SKEW_SEC * 1000, 'warning', '서버 시계가 맞지 않음', `애플리케이션 서버의 시계가 수집 서버보다 ${Math.round(Math.abs(skew) / 1000)}초 ${skew < 0 ? '빠릅니다' : '느립니다'}. 기록 시각은 자동으로 맞췄지만, 서버의 시간 동기화(NTP)를 확인하세요`, { kind: 'app', name });
         const lateStats = new Map(); // 늦게 도착한 기록(수집 서버가 꺼져 있던 동안의 것)의 초별 합계
         for (const raw of Array.isArray(msg.tx) ? msg.tx.slice(0, 5000) : []) {
           const x = cleanTx(raw);

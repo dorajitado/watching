@@ -5,10 +5,14 @@ module.exports = function createReleases({ storage }) {
   db.exec('CREATE TABLE IF NOT EXISTS app_rel (name TEXT, rel TEXT, first REAL, last REAL, PRIMARY KEY (name, rel))');
   const up = db.prepare('INSERT INTO app_rel (name, rel, first, last) VALUES (?, ?, ?, ?) ON CONFLICT (name, rel) DO UPDATE SET last = excluded.last');
   const lastSeen = new Map(); // 1초마다 쓰지 않게 30초에 한 번만 기록
+  const running = new Map(); // 앱 → 버전 → 마지막으로 들은 때
   function seen(name, rel) {
     rel = String(rel == null ? '' : rel).replace(/[\u0000-\u001f]/g, '').trim().slice(0, 60);
     if (!rel) return;
     const k = name + '\u0000' + rel, now = Date.now();
+    let on = running.get(name);
+    if (!on) running.set(name, (on = new Map()));
+    on.set(rel, now);
     if (now - (lastSeen.get(k) || 0) < 30000) return;
     lastSeen.set(k, now);
     up.run(name, rel, now, now);
@@ -16,6 +20,15 @@ module.exports = function createReleases({ storage }) {
   // 가장 최근의 배포 하나: since 뒤에 버전이 바뀐 적이 없으면 null
   const two = db.prepare('SELECT rel, first FROM app_rel WHERE name = ? ORDER BY first DESC LIMIT 2');
   const latest = (name, since) => { const [cur, prev] = two.all(name); return cur && prev && cur.first >= since ? { rel: cur.rel, prev: prev.rel, at: cur.first } : null; };
+  // 지금 돌고 있는 버전 (나눠 배포하는 중이면 여럿). 꺼져 있으면 마지막으로 돌던 것
+  const lastRel = db.prepare('SELECT rel FROM app_rel WHERE name = ? ORDER BY last DESC, first DESC LIMIT 1');
+  function current(name) {
+    const on = running.get(name) || new Map(), top = Math.max(0, ...on.values());
+    for (const [rel, t] of on) if (top - t > 30000) on.delete(rel);
+    if (on.size) return [...on.keys()];
+    const r = lastRel.get(name);
+    return r ? [r.rel] : [];
+  }
   const total = (name, from, to) => {
     const r = db.prepare('SELECT sum(tps) AS reqs, sum(avg * tps) AS w, sum(err) AS errs FROM app_stats WHERE name = ? AND t >= ? AND t < ?').get(name, from, to);
     const reqs = r.reqs || 0;
@@ -47,5 +60,6 @@ module.exports = function createReleases({ storage }) {
     return out;
   }
   setInterval(() => db.prepare('DELETE FROM app_rel WHERE last < ?').run(Date.now() - 400 * 86400000), 3600000).unref();
-  return { seen, view, latest };
+  const drop = (name) => { running.delete(name); for (const k of lastSeen.keys()) if (k.startsWith(name + '\u0000')) lastSeen.delete(k); };
+  return { seen, view, latest, current, drop };
 };
