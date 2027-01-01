@@ -86,6 +86,8 @@ public class WatchingAgent {
       Gate.allow = tracing && !"0".equals(conf("WATCHING_CONTROL", "watching.control", "1"));
       Gate.lost = confLong("WATCHING_CONTROL_LOST_MS", "watching.control.lost", 300000, 1000);
       Hooks.rumLink = !"0".equals(conf("WATCHING_RUM_LINK", "watching.rum.link", "1"));
+      Hooks.jmsLogError = !"0".equals(conf("WATCHING_JMS_LOG_ERROR", "watching.jms.log.error", "1"));
+      Hooks.jmsIgnore = conf("WATCHING_JMS_IGNORE", "watching.jms.ignore", "").trim().split("[,;\\s]+");
       Hooks.clientIp = !"0".equals(conf("WATCHING_CLIENT_IP", "watching.client.ip", "1"));
       ReqInfo.on = !"0".equals(conf("WATCHING_HTTP_DETAIL", "watching.http.detail", "1"));
       ReqInfo.body = "1".equals(conf("WATCHING_HTTP_BODY", "watching.http.body", "0"));

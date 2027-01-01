@@ -44,7 +44,7 @@ module.exports = function createReadRoutes(S) {
   const when = (v) => { const n = Number(v); return Number.isFinite(n) && n > 0 && n < 1e14 ? n : 0; };
 
   // 가리기 전에 저장한 기록(에러 · SQL · 알림 · 작업의 출력)이 있을 수 있어, 기록을 보여 주는 조회는 내보낼 때 한 번 더 가린다. 설정을 읽는 조회는 저장할 때 값이 바뀌지 않게 뺀다
-  const RECORDS = /^\/api\/(?:events|incidents|firing|history|url-checks|report|checkup|send-log|(?:trace|rum|diag|db-cmd|job)\/|db\/|app\/[^/]+\/(?:stats|trend|tx|services|errors|map|range|releases|runtime|profile|live)$|web\/[^/]+\/(?:summary|list|sessions|session|paths|releases)$)/;
+  const RECORDS = /^\/api\/(?:events|incidents|firing|history|url-checks|report|checkup|send-log|(?:trace|rum|diag|db-cmd|job)\/|db\/|app\/[^/]+\/(?:stats|trend|tx|services|errors|map|range|releases|runtime|profile|live|work)$|web\/[^/]+\/(?:summary|list|sessions|session|paths|releases)$)/;
 
   // 처리했으면 그 결과를, 맡는 주소가 아니면 PASS 를 돌려준다 (그러면 화면 파일을 찾는다)
   function readRoutes(req, res, url, me) {
@@ -216,6 +216,18 @@ module.exports = function createReadRoutes(S) {
     }
 
     // 화면이 대상을 열었을 때: 처음에 줄여 보낸 최근 기록을 모두 준다
+    // 작업 추적: 로그의 작업 번호로 묶은 흐름
+    const wk = req.method === 'GET' && /^\/api\/app\/([^/]+)\/work$/.exec(url.pathname);
+    if (wk) {
+      const name = dec(wk[1]), p = query(url), to = when(p.to) || Date.now(), from = when(p.from) || to - 3600000, see = (n) => can(me, 'app', n);
+      if (!see(name)) return sendJson(res, 403, { error: '이 대상을 볼 권한이 없습니다' });
+      if (!p.id) return sendJson(res, 200, S.jobflow.list(name, from, to, see));
+      const d = S.jobflow.detail(String(p.id).slice(0, 40), from, to, see);
+      return d ? sendJson(res, 200, d) : sendJson(res, 404, { error: '이 기간에서 그 작업 번호를 찾지 못했습니다' });
+    }
+    const wo = req.method === 'GET' && /^\/api\/work-of\/([^/]+)$/.exec(url.pathname);
+    if (wo) return sendJson(res, 200, { ids: S.jobflow.keysOf(dec(wo[1]), (n) => can(me, 'app', n)) });
+
     const lm = /^\/api\/(server|app)\/([^/]+)\/live$/.exec(url.pathname);
     if (lm) {
       const o = (lm[1] === 'server' ? servers : apps).get(dec(lm[2]));

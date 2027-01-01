@@ -50,6 +50,12 @@ final class Mq {
   static Object enter(State s, int kind, Object self, Object a0, Object a1) throws Exception {
     if (kind == Hooks.RABBITLISTEN) return s.tx != null ? null : rabbitListen(s, a1);
     if (kind == Hooks.KAFKAGOT) return s.tx != null ? null : kafkaGot(s, a0);
+    if (kind == Hooks.JMSLISTEN) {
+      if (s.tx != null || s.passing || self == null) return null;
+      String bean = self.getClass().getName().replaceFirst("\\$\\$.*", "").replaceFirst("^.*\\.", "");
+      if (jmsIgnored(bean)) { Object tp = jmsTp(a0); s.passing = true; s.carry = tp == null ? null : tp.toString(); return Hooks.PASSING; }
+      return receive(s, kind, "JMS 받기 " + bean, jmsTp(a0));
+    }
     Tx tx = s.tx;
     if (tx == null) return null; // 요청 밖에서 부른 것은 기록하지 않는다
     if (s.apiDepth > 0) {
@@ -110,8 +116,15 @@ final class Mq {
       default:
     }
     Tx tx = s.tx;
+    if (tx == null && kind == Hooks.JMSSEND && s.carry != null) { setJmsTp(a[1], s.carry); return null; }
     if (tx == null) return null;
     if (s.apiDepth > 0) { s.apiDepth++; return Hooks.NESTED_API; }
+    if (kind == Hooks.JMSSEND) { // doSendx(destination, message, ...)
+      String to = str(get(a[0], "getAddress"));
+      Step st = step(s, tx, "jms", "JMS 보내기 " + Hooks.cut(to, 200), "jms");
+      setJmsTp(a[1], Hooks.token(tx, st));
+      return st;
+    }
     if (kind == Hooks.RABBITPUB) {
       String ex = str(a[0]), key = queueName(str(a[1]));
       Step st = step(s, tx, RABBITMQ, "RabbitMQ 보내기 " + Hooks.cut(ex.isEmpty() ? key : key.isEmpty() ? ex : ex + "/" + key, 200), rabbitAt(self));
@@ -541,6 +554,19 @@ final class Mq {
     if (queue.startsWith("amq.rabbitmq.reply-to")) return null; // 물어보고 받은 답: 처리 함수가 아니다
     Object h = get(a[2], "getHeaders");
     return receive(s, Hooks.RABBITGOT, "RabbitMQ 받기 " + Hooks.cut(queueName(queue), 200), h instanceof Map ? ((Map<?, ?>) h).get(Hooks.TP) : null);
+  }
+
+  static void setJmsTp(Object message, String tp) { // 싣지 못해도 보내기는 그대로 한다
+    try { Hooks.callWith(message, "setStringProperty", new Class<?>[] { String.class, String.class }, Hooks.JMS_TP, tp); } catch (Throwable e) { }
+  }
+  static boolean jmsIgnored(String bean) {
+    for (String p : Hooks.jmsIgnore) if (p.endsWith("*") ? bean.startsWith(p.substring(0, p.length() - 1)) : bean.equals(p)) return true;
+    return false;
+  }
+
+  // 보낸 쪽이 실어 둔 추적 번호 (없으면 null)
+  static Object jmsTp(Object message) {
+    try { return message == null ? null : Hooks.callWith(message, "getStringProperty", new Class<?>[] { String.class }, Hooks.JMS_TP); } catch (Throwable e) { return null; }
   }
 
   // Spring AMQP 의 컨테이너가 받은 메시지(또는 그 묶음)를 @RabbitListener 에 건네는 자리

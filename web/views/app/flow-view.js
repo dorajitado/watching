@@ -196,7 +196,7 @@
   // o1.me: 보고 있는 요청이 x 가 부른 안쪽의 것이면 그 번호, o1.path: x 에서 거기까지 거치는 요청들. 함수 합계와 결론은 보고 있는 요청부터만 센다
   function render(x, host, o1 = {}) {
     const me = o1.me || x.id, way = o1.path || new Set(), HERE = '<span class="here">지금 보는 요청</span>';
-    const t = tree(x), reg = new Map(), span = Math.max(1, x.elapsed), win = document.body.classList.contains('treewin');
+    const t = tree(x), reg = new Map(), span = Math.max(1, x.elapsed);
     const o = { base: 0, span, depth: 1, path: 'r', key: x.id, reg, hop: 0 };
     const seen = [{ x, t, hop: 0, id: 'r', mine: me === x.id }]; // 이 흐름에 나온 서비스들
     const heads = new Map([['r', () => txDetail(x, null, 0, me !== x.id)]]); // 요청 줄 → 펼쳤을 때의 내용
@@ -205,7 +205,7 @@
     const [, apiColor] = KIND.tx;
     const tab = (id, label) => `<button class="chip" type="button" data-only="${id}" aria-pressed="${id === ''}">${label}</button>`;
     host.innerHTML =
-      `<h2 class="fhead"><span class="note">위에서 아래로 실행된 순서입니다. 줄을 누르면 소스 위치 · SQL 전체 · 넣은 값이 펼쳐집니다${me === x.id ? '' : `<br>맨 처음 요청(<b>${esc(x.agent || '')}</b> · ${esc(x.service)})부터 보여 줍니다`}</span>${win ? '' : '<button class="chip" type="button" data-win title="이 요청의 트리만 새 창에서 크게 봅니다">⧉ 새 창에서 크게 보기</button>'}</h2>` +
+      `<h2 class="fhead"><span class="note">위에서 아래로 실행된 순서입니다. 줄을 누르면 소스 위치 · SQL 전체 · 넣은 값이 펼쳐집니다${me === x.id ? '' : `<br>맨 처음 요청(<b>${esc(x.agent || '')}</b> · ${esc(x.service)})부터 보여 줍니다`}</span></h2>` +
       '<div class="fstrip"></div>' +
       `<div class="quick fbar" role="group" aria-label="보기">${tab('', '전체')}${tab('io', 'SQL · 외부 호출만')}${tab('slow', '느린 것만 (10% 이상)')}<button class="chip" type="button" data-way aria-pressed="false" title="단계마다 가장 오래 걸린 쪽을 따라가며 그 길을 표시하고, 마지막 단계로 갑니다">최장 경로로 이동</button><span class="fright"><button class="chip" type="button" data-long aria-pressed="false" title="긴 이름과 SQL 을 자르지 않고 여러 줄로 보여 줍니다">여러 줄 보기</button><select class="fsel" data-time aria-label="시간 표시"><option value="bar">시간 막대</option><option value="num">시작 · 갭 · 경과</option><option value="off">시간 숨기기</option></select><button class="chip" type="button" data-all aria-pressed="false" hidden>모두 펼치기</button><button class="chip" type="button" data-sqlall aria-pressed="false">SQL 전체 펼치기</button></span></div>` +
       '<div class="fhint note" hidden></div>' +
@@ -342,7 +342,6 @@
       const b = e.target.closest('button');
       if (!b || !host.contains(b)) return;
       const on = b.getAttribute('aria-pressed') !== 'true';
-      if (b.dataset.win !== undefined) return window.openTree(me);
       if (b.dataset.only !== undefined) return look(b.dataset.only);
       if (b.dataset.find) return find(b.dataset.find);
       if (b.dataset.way !== undefined) return longest(on);

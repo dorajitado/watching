@@ -106,6 +106,12 @@
   #side .fold { margin-top: 10px; padding: 4px 8px; font-size: 12px; font-weight: 600; color: var(--ink-2); gap: 5px; }
   #side .fold .tw { width: 9px; font-size: 9px; }
   #side .fold .bad { margin-left: auto; }
+  #side .grp { padding: 4px 8px 4px 14px; font-size: 13px; font-weight: 600; gap: 5px; } #side .grp .tw { width: 9px; font-size: 9px; } #side .grp .bad { margin-left: auto; font-size: 12px; }
+  #side .kindRow, #side .grpRow { display: flex; align-items: center; } #side .kindRow .fold, #side .grpRow .grp { flex: 1; }
+  #side .kindRow .grpAdd { margin-top: 10px; } #side .grpAdd, #side .grpX { flex: none; width: 28px; justify-content: center; color: var(--ink-2); font-size: 15px; }
+  #side .dropOn { outline: 2px dashed var(--blue); outline-offset: -2px; border-radius: 6px; }
+  #side .grpBox, #side [data-drop]:not(.kindRow) { display: flex; flex-direction: column; flex: none; }
+  #side .grpIn { display: flex; flex-direction: column; margin-left: 18px; border-left: 1px solid var(--border); padding-left: 4px; }
   #side button {
     display: flex; align-items: center; gap: 8px; width: 100%; text-align: left;
     background: transparent; border: 0; color: var(--ink); font: inherit;
@@ -253,7 +259,7 @@
   .hop { font-size: 12px; border: 1px solid var(--line); border-radius: 4px; padding: 0 4px; margin-right: 6px; color: var(--ink-2); font-family: inherit; }
   .rurl { display: block; font-size: 12px; color: var(--ink-2); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .txsay { display: flex; align-items: center; gap: 12px; margin-top: 8px; flex-wrap: wrap; } .txsay #txVerdict { flex: 1 1 320px; min-width: 0; }
-  #fText { flex: 0 1 300px; min-width: 200px; }
+  #fText { display: block; width: 100%; box-sizing: border-box; margin-bottom: 10px; }
   /* 멀티 트랜잭션 호출 그림 */
   .tmap { overflow: auto; max-height: 420px; padding: 2px 2px 8px; margin-bottom: 6px; } body.treewin .tmap { max-height: 46vh; }
   .tmi { position: relative; } .tmi svg { position: absolute; inset: 0; }
@@ -283,6 +289,12 @@
   .txtabs { display: flex; flex-wrap: wrap; gap: 0 2px; border-bottom: 1px solid var(--border); margin: 0 0 12px; position: sticky; top: -12px; z-index: 4; background: var(--surface); }
   .txtabs button { flex: none; background: none; border: 0; border-bottom: 2px solid transparent; padding: 9px 10px; font: inherit; font-size: 13px; color: var(--ink-2); cursor: pointer; white-space: nowrap; }
   .txtabs button:hover { color: var(--ink); } .txtabs button[aria-selected="true"] { color: var(--ink); font-weight: 600; border-bottom-color: var(--blue); }
+  .txtabs button.twin { margin-left: auto; }
+  .workList { max-height: 260px; overflow: auto; margin-bottom: 14px; } .workList tr[data-job] { cursor: pointer; } .workList tr.sel td { background: var(--surface-2); }
+  .workSteps { overflow-x: auto; } .ws { display: grid; grid-template-columns: 140px minmax(220px, 1.2fr) minmax(160px, 2fr) 80px; gap: 10px; align-items: center; width: 100%; min-width: 640px; text-align: left; background: none; border: 0; border-bottom: 1px solid var(--border); padding: 7px 4px; font: inherit; font-size: 13px; color: var(--ink); cursor: pointer; }
+  .ws.stage { grid-template-columns: minmax(180px, 1fr) 160px minmax(160px, 2fr) 80px; } .ws.sub { padding-left: 24px; background: var(--surface-2); font-size: 12px; }
+  .ws:hover { background: var(--surface-2); } .ws .wa { color: var(--ink-2); } .ws .wn { overflow-wrap: anywhere; } .ws .wt { text-align: right; }
+  .ws .wb { position: relative; height: 10px; background: var(--surface-2); border-radius: 3px; } .ws .wb i { position: absolute; top: 0; bottom: 0; min-width: 3px; background: var(--blue); border-radius: 2px; } .ws .wb i.bad { background: #d33; }
   .txtabs .n { font-size: 12px; font-weight: 400; color: var(--ink-2); background: var(--surface-2); border-radius: 8px; padding: 0 6px; margin-left: 2px; } .txtabs .zero { opacity: .6; }
   /* 테이블 뷰 위쪽의 시간 그림 */
   .dg { margin-bottom: 10px; padding: 8px 10px; border: 1px solid var(--border); border-radius: 8px; } .dgl { display: grid; grid-template-columns: 74px minmax(0, 1fr); gap: 8px; align-items: center; margin: 3px 0; } .dgl > span { font-size: 12px; color: var(--ink-2); }
@@ -291,7 +303,7 @@
   .stt tr.flash td { animation: flashrow 1.6s ease-out; }
   .gtbar .seg { display: flex; border: 1px solid var(--border); border-radius: 14px; overflow: hidden; } .gtbar .seg button { background: none; border: 0; padding: 4px 14px; font: inherit; font-size: 12px; color: var(--ink-2); cursor: pointer; } .gtbar .seg button + button { border-left: 1px solid var(--border); } .gtbar .seg button[aria-pressed="true"] { background: var(--blue); color: #fff; font-weight: 600; }
   .gtbar [data-on][hidden], [data-show][hidden] { display: none; } .gtbar span[data-on="map"] { display: flex; gap: 6px; } .gtbar .colpick > div { left: auto; right: 0; } .colpick label { white-space: nowrap; font-size: 12px; }
-  .txpane .tmap { max-height: 60vh; cursor: grab; } .txpane .tmap:active { cursor: grabbing; }
+  .txpane .tmap { max-height: 60vh; cursor: grab; user-select: none; -webkit-user-select: none; } .txpane .tmap:active { cursor: grabbing; }
   .txpane[hidden] { display: none; } .txpane { container-type: inline-size; min-width: 0; }
   .dbLock { display: flex; flex-wrap: wrap; gap: 4px 16px; margin-top: 6px; padding: 6px 10px; border-radius: 6px; background: var(--surface-2); font-size: 12px; }
   .dbDots { width: 100%; height: auto; display: block; } .dbDots text { font-size: 12px; fill: var(--ink-2); } .dbDots [data-dot] { cursor: pointer; } .dbDot { margin-top: 10px; padding-top: 10px; border-top: 1px solid var(--border); }
@@ -1280,8 +1292,10 @@
       </div>
     </section>
 
+    <section class="page" data-page="app-work"><div class="panel"><div class="workBox"></div></div></section>
     <section class="page" data-page="app-tx">
       <div class="panel">
+        <input class="inp" type="search" id="fText" placeholder="🔍 호출된 주소(URL)로 찾기  예: /jobs/imports  (넘어온 값 · 에러 글 · 요청 번호도 됩니다) — 입력하고 Enter" aria-label="주소나 번호로 찾기" title="예: /orders/17 , coupon=NEW , 요청 상세에 적힌 요청 ID 나 추적 번호. 입력하고 Enter">
         <div class="quick" id="txQuick">
           <span class="note" title="위쪽 &quot;기간&quot; 안에서 찾습니다 (실시간이면 최근 5분). 요청 기록을 얼마나 오래 둘지는 관리 → 수집 서버에서 정합니다.">어떤 요청을 찾으세요?</span>
           <button class="chip" type="button" data-q="err">✕ 실패한 요청</button>
@@ -1305,7 +1319,7 @@
           <label class="check" title="1초를 넘겨, 어디에 멈춰 있는지 스택을 떠 둔 요청"><input type="checkbox" id="fStk"> 액티브 스택이 있는 것만</label>
           <button class="btn primary" type="submit">검색</button>
         </form></div>
-        <div class="txsay"><div id="txVerdict"></div><input class="inp" type="search" id="fText" placeholder="주소 · 넘어온 값 · 에러 글 · 요청 번호 · 추적 번호" aria-label="주소나 번호로 찾기" title="예: /orders/17 , coupon=NEW , 요청 상세에 적힌 요청 ID 나 추적 번호. 입력하고 Enter"></div>
+        <div class="txsay"><div id="txVerdict"></div></div>
       </div>
       <div class="panel grow" title="줄을 누르면 그 요청이 어느 단계에서 시간을 썼는지 열립니다">
         <span id="txCount" hidden></span>
@@ -1888,6 +1902,7 @@
 <script src="views/app/request-view.js"></script>
 <script src="views/app/tx-view.js"></script>
 <script src="views/app/active-view.js"></script>
+<script src="views/app/work-view.js"></script>
 <script src="views/app/map-view.js"></script>
 <script src="views/app/stats-view.js"></script>
 <script src="views/app/control-view.js"></script>

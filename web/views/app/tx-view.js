@@ -161,7 +161,7 @@
   // ---------- 탭 ----------
   // 다른 요청으로 옮겨도 보던 탭을 그대로 둔다 (같은 자리를 견주기 쉽게). 새 창은 트리를 크게 보려고 연 것이다
   const memo = (k, v) => { try { if (v === undefined) return localStorage.getItem(k); localStorage.setItem(k, v); } catch { return null; } };
-  let last = TREE_ID ? 'tree' : memo('wTxTab') || 'look';
+  let last = TREE_ID ? location.hash.split('/')[3] || 'tree' : memo('wTxTab') || 'look'; // 새 창은 열 때 보던 탭으로
   const st = { x: null, box: null, logs: null, trace: null, made: null, flow: null };
   const count = (x, k) => x.steps.reduce((a, s) => a + ((k === 'mq' ? kk(s) !== s.t : kk(s) === k) ? s.n || 1 : 0), 0);
   const prods = (x) => [...new Set(x.steps.map(kk))].filter((k) => ['redis', 'mongodb', 'rabbitmq', 'kafka'].includes(k)).map((k) => KIND[k][0]);
@@ -184,7 +184,7 @@
     return MAIN.filter(([m]) => list.some((t) => t[3] === m)).map(([m, name, tip]) => {
       const n = m === 'multi' ? list.find((t) => t[3] === m)[2] : null, on = m === now;
       return `<button type="button" role="tab" data-main="${m}" title="${tip}" aria-selected="${on}"${on ? '' : ' tabindex="-1"'}>${name}${n == null ? '' : ` <span class="n">${cnt(n)}</span>`}</button>`;
-    }).join('');
+    }).join('') + (TREE_ID ? '' : '<button type="button" class="twin" data-win title="이 요청만 새 창에서 크게 봅니다 (지금 보는 탭으로 열립니다)">⧉ 새 창에서 크게 보기</button>');
   }
   function subbar(x) {
     const now = mainOf(x, last), list = tabs(x).filter((t) => t[3] === now);
@@ -223,7 +223,7 @@
     retab();
     const b = box.querySelector('.txtabs'), high = () => box.style.setProperty('--tabh', `${b.offsetHeight - 13}px`); // 트리의 버튼 줄이 탭 바로 아래에 붙게 한다
     high(); new ResizeObserver(high).observe(b);
-    b.addEventListener('click', (e) => { const t = e.target.closest('[data-main]'); if (t) open1(t.dataset.main); });
+    b.addEventListener('click', (e) => { if (e.target.closest('[data-win]')) return window.openTree(st.x.id, last); const t = e.target.closest('[data-main]'); if (t) open1(t.dataset.main); });
     box.querySelector('.txsub').addEventListener('click', (e) => { const t = e.target.closest('[data-tab]'); if (t) show(t.dataset.tab); });
     b.addEventListener('keydown', (e) => {
       if (e.key !== 'ArrowRight' && e.key !== 'ArrowLeft') return;

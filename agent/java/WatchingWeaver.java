@@ -47,6 +47,9 @@ final class WatchingWeaver implements ClassFileTransformer {
     { "jakarta/servlet/http/HttpServlet", Hooks.SERVLET, "service", "(Ljakarta/servlet/ServletRequest;Ljakarta/servlet/ServletResponse;)" },
     { "javax/servlet/http/HttpServlet", Hooks.SERVLET, "service", "(Ljavax/servlet/http/HttpServletRequest;Ljavax/servlet/http/HttpServletResponse;)" },
     { "jakarta/servlet/http/HttpServlet", Hooks.SERVLET, "service", "(Ljakarta/servlet/http/HttpServletRequest;Ljakarta/servlet/http/HttpServletResponse;)" },
+    // Jersey(JAX-RS): ServletContainer 는 service(ServletRequest, ServletResponse) 를 덮어쓰고 위의 것을 부르지 않는다
+    { "org/glassfish/jersey/servlet/ServletContainer", Hooks.SERVLET, "service", "(Ljavax/servlet/ServletRequest;Ljavax/servlet/ServletResponse;)" },
+    { "org/glassfish/jersey/servlet/ServletContainer", Hooks.SERVLET, "service", "(Ljakarta/servlet/ServletRequest;Ljakarta/servlet/ServletResponse;)" },
     // JSP: 컴파일된 JSP 는 HttpServlet.service 를 덮어쓴 이 클래스로 바로 들어온다 (Tomcat · JBoss 의 Jasper)
     { "org/apache/jasper/runtime/HttpJspBase", Hooks.SERVLET, "service", "(Ljavax/servlet/http/HttpServletRequest;Ljavax/servlet/http/HttpServletResponse;)" },
     { "org/apache/jasper/runtime/HttpJspBase", Hooks.SERVLET, "service", "(Ljakarta/servlet/http/HttpServletRequest;Ljakarta/servlet/http/HttpServletResponse;)" },
@@ -109,6 +112,9 @@ final class WatchingWeaver implements ClassFileTransformer {
     // RabbitMQ (amqp-client 5): 받는 쪽(handleDelivery)은 이름이 정해져 있지 않아 아래 transform 에서 찾는다
     { "com/rabbitmq/client/impl/ChannelN", Hooks.RABBITPUB, "basicPublish", "(Ljava/lang/String;Ljava/lang/String;ZZLcom/rabbitmq/client/AMQP$BasicProperties;[B)" },
     { "com/rabbitmq/client/impl/ChannelN", Hooks.RABBITSUB, "basicConsume", "(Ljava/lang/String;ZLjava/lang/String;ZZLjava/util/Map;Lcom/rabbitmq/client/Consumer;)" },
+    // JMS (ActiveMQ Artemis · WildFly): 모든 send 가 거쳐 가는 자리. 추적 번호를 실어 받는 쪽의 기록과 잇는다
+    { "org/apache/activemq/artemis/jms/client/ActiveMQMessageProducer", Hooks.JMSSEND, "doSendx", "(Lorg/apache/activemq/artemis/jms/client/ActiveMQDestination;Ljakarta/jms/Message;" },
+    { "org/apache/activemq/artemis/jms/client/ActiveMQMessageProducer", Hooks.JMSSEND, "doSendx", "(Lorg/apache/activemq/artemis/jms/client/ActiveMQDestination;Ljavax/jms/Message;" },
     // Spring AMQP: 메시지를 @RabbitListener 에 건네는 자리 (받는 스레드와 처리하는 스레드가 다르다)
     { "org/springframework/amqp/rabbit/listener/AbstractMessageListenerContainer", Hooks.RABBITLISTEN, "executeListener", "(Lcom/rabbitmq/client/Channel;" },
     // Kafka (kafka-clients) 와 Spring Kafka 가 @KafkaListener 에 건네는 자리 (기록 하나씩 · 묶음)
@@ -122,6 +128,8 @@ final class WatchingWeaver implements ClassFileTransformer {
   static final String TAKES = "(Ljava/lang/String;Lcom/rabbitmq/client/Envelope;Lcom/rabbitmq/client/AMQP$BasicProperties;[B)V";
   // 받기만 하고 처리는 다른 데서 하는 것은 뺀다: Spring 의 것(위의 executeListener 에서 잰다) · 답을 기다리는 RPC · 아무 일도 하지 않는 부모 클래스
   static boolean taker(String name) { return mq && !name.startsWith("org/springframework/amqp/") && !name.startsWith("com/rabbitmq/client/Rpc") && !name.equals("com/rabbitmq/client/DefaultConsumer"); }
+
+  static boolean library(String name) { for (String l : LIBS) if (name.startsWith(l)) return true; return false; }
 
   // 캐시 · 문서 저장소 · 메시지 큐의 클래스인가
   static boolean isMq(String name) {
@@ -170,6 +178,7 @@ final class WatchingWeaver implements ClassFileTransformer {
       byte[] out = mine(name, pd) ? weaveMethods(buf, name) : null;
       int m = mentions(buf);
       if ((m & 2) != 0 && taker(name)) { byte[] b = weave(out == null ? buf : out, name, 0, new Object[][] { { name, Hooks.RABBITGOT, "handleDelivery", TAKES } }); if (b != null) out = b; }
+      if ((m & 4) != 0 && mq && !library(name)) { byte[] b = weave(out == null ? buf : out, name, 0, new Object[][] { { name, Hooks.JMSLISTEN, "onMessage", "(Ljakarta/jms/Message;)" }, { name, Hooks.JMSLISTEN, "onMessage", "(Ljavax/jms/Message;)" } }); if (b != null) out = b; }
       if (out != null) return done(name, out);
       if ((m & 1) == 0) return null; // 대부분의 클래스는 여기서 끝난다
       ClassReader cr = new ClassReader(buf);
@@ -363,8 +372,9 @@ final class WatchingWeaver implements ClassFileTransformer {
   // 클래스 파일 안에 있는 글자. 1: "execute" · "prepare" · "ResultS" · "sql/Driv" (없으면 JDBC 구현일 수 없다), 2: "handleDe" (없으면 RabbitMQ 의 받는 객체일 수 없다)
   static int mentions(byte[] b) {
     int n = b.length - 7, got = 0;
-    for (int i = 10; i < n && got != 3; i++) {
+    for (int i = 10; i < n && got != 7; i++) {
       byte c = b[i];
+      if (c == 'j' && b[i + 1] == 'm' && b[i + 2] == 's' && b[i + 3] == '/' && b[i + 4] == 'M' && b[i + 5] == 'e' && b[i + 6] == 's') got |= 4; // jms/Message (JMS 처리 함수)
       if (c == 'h' && b[i + 1] == 'a' && b[i + 2] == 'n' && b[i + 3] == 'd' && b[i + 4] == 'l' && b[i + 5] == 'e' && b[i + 6] == 'D' && b[i + 7] == 'e') got |= 2;
       if (c == 'e' && b[i + 1] == 'x' && b[i + 2] == 'e' && b[i + 3] == 'c' && b[i + 4] == 'u' && b[i + 5] == 't' && b[i + 6] == 'e') got |= 1;
       if (c == 'p' && b[i + 1] == 'r' && b[i + 2] == 'e' && b[i + 3] == 'p' && b[i + 4] == 'a' && b[i + 5] == 'r' && b[i + 6] == 'e') got |= 1;

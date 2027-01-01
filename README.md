@@ -126,9 +126,13 @@ Java · Node.js · Python 이 같은 이름을 씁니다.
 
 | 환경 변수 | 뜻 |
 |---|---|
+| `WATCHING_JOB_PATTERN=정규식` | (수집 서버) "작업 추적" 이 로그에서 작업 번호를 찾는 규칙. 첫 괄호가 번호이고 여러 개면 `;;` 로 나눕니다. 기본은 `JOB ID - [번호]` |
+| `WATCHING_JOB_DONE` · `WATCHING_JOB_FAIL` | (수집 서버) 작업의 완료 · 실패를 알리는 로그의 정규식. 실패를 먼저 봅니다 |
 | `WATCHING_SQL_PARAMS=1` | SQL 의 `?` 자리에 넣은 값을 남깁니다. 개인정보가 들어 있기 쉬워 기본은 끔입니다 |
 | `WATCHING_SQL_RAW=1` | 값을 `?` 로 가리지 않은 SQL 원문을 남깁니다. 기본은 끔입니다 |
 | `WATCHING_STACK_MS=1000` | 이 시간(ms)을 넘긴 요청이 지금 멈춰 있는 코드 자리(액티브 스택)를 뜹니다. `0` 이면 끔 |
+| `WATCHING_JMS_LOG_ERROR=0` | JMS 처리 중에 남은 ERROR 로그를 실패로 보지 않습니다 (Java. 기본은 실패로 봅니다) |
+| `WATCHING_JMS_IGNORE=A,B*` | 적어 준 JMS 처리 클래스는 기록하지 않습니다 (Java. 그 안에서 보낸 메시지의 연결은 유지) |
 | `WATCHING_MQ=0` | Redis · MongoDB · RabbitMQ · Kafka · Celery 를 기록하지 않습니다 |
 | `WATCHING_PROFILE=0` | 상시 프로파일링을 끕니다. 켜 두어도 앱이 거의 쉬고 있으면 뜨지 않습니다 (Node.js) |
 | `WATCHING_HOLD_MB=20` | 수집 서버에 닿지 않는 동안 앱의 메모리에 모아 둘 기록의 크기(MB, 어림). 넘으면 오래된 것부터 버립니다 (Node.js · Python) |

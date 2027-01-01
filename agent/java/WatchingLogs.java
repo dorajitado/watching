@@ -64,6 +64,7 @@ final class WatchingLogs {
       l.msg = new StringBuilder(m.length() > MAX_CHARS ? m.substring(0, MAX_CHARS) : m);
       l.header = err && !LEVEL.matcher(m).find();
       Q.addLast(l);
+      if ("error".equals(l.lv)) Hooks.logError(m);
     }
   }
 

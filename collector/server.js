@@ -83,6 +83,7 @@ S.otelMore = require('./ingest/otel-more')({ storage, logs, touch, skip: (name) 
 const dbmon = (S.dbmon = require('./monitor/dbmon')({ note: (...a) => S.agents.note(...a), storage, touch, broadcast, setAlert, held, pushEvent, checkCustom, ruleOf, hushAlert: (k) => S.hushAlert(k) }));
 for (const n of dbmon.names()) if (!targets.has(`db:${n}`)) targets.set(`db:${n}`, { kind: 'db', name: n, first: Date.now(), last: 0 });
 S.profiles = require('./app/profiles')({ storage });
+S.jobflow = require('./app/jobflow')({ storage, pattern: process.env.WATCHING_JOB_PATTERN, done: process.env.WATCHING_JOB_DONE, fail: process.env.WATCHING_JOB_FAIL });
 S.procs = require('./monitor/procs')({ storage });
 require('./core/agents')(S);
 require('./store/keepconf')(S);

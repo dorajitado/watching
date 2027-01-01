@@ -28,7 +28,8 @@ public final class Hooks {
   public static final int SQL = 1, SERVLET = 2, EXCHANGE = 3, URLCONN = 4, HTTPCLIENT = 5, POOL = 6, HTTPASYNC = 7, OKHTTP = 8, OKENQ = 9, OKCHAIN = 10, APACHE4 = 11, APACHE5 = 12, URLOPEN = 13, DBCONN = 14;
   // 메시지 · 캐시 · 문서 DB (Mq). 30 부터는 인자를 모두 넘겨받는다 (enterAll)
   public static final int JEDIS = 15, JPIPE = 16, JEXEC = 17, LETTUCE = 18, LETMANY = 19, LETFLUSH = 20, PIPEOPEN = 21, PIPECLOSE = 22, MONGOOP = 23, MONGO = 24, RABBITLISTEN = 25, KAFKAGOT = 26, JCALL = 27, JSEND = 28,
-    RABBITPUB = 30, RABBITSUB = 31, RABBITGOT = 32, KAFKASEND = 33, LETAUTO = 34;
+    RABBITPUB = 30, RABBITSUB = 31, RABBITGOT = 32, KAFKASEND = 33, LETAUTO = 34, JMSSEND = 35;
+  public static final int JMSLISTEN = 29; // enter 로 들어가야 하므로 RABBITPUB(30) 보다 작아야 한다
 
   public static volatile boolean on = false; // 에이전트가 준비를 마치면 켠다
   public static volatile boolean rumLink = true; // WATCHING_RUM_LINK=0: 응답에 브라우저 화면과 잇는 번호를 적지 않는다
@@ -43,15 +44,31 @@ public final class Hooks {
   static final ConcurrentHashMap<Tx, Boolean> ACTIVE = new ConcurrentHashMap<Tx, Boolean>();
   static final AtomicLong DROPPED = new AtomicLong();
   static final Object NESTED_SQL = new Object(), NESTED_API = new Object();
+  static final Object PASSING = new Object(); // 기록하지 않기로 한 JMS 작업을 처리하는 중
+  public static volatile String[] jmsIgnore = new String[0]; // WATCHING_JMS_IGNORE: 기록하지 않을 JMS 처리 클래스 이름 (끝에 * 가능)
 
   // 이 스레드가 처리 중인 요청의 번호 (없으면 null). 로그 줄을 요청과 잇는 데 쓴다
   public static String txId() { Tx tx = TL.get().tx; return tx == null ? null : tx.id; }
+
+  public static volatile boolean jmsLogError = true; // WATCHING_JMS_LOG_ERROR=0: JMS 처리 중의 에러 로그를 실패로 보지 않는다
+  static final String JMS_TP = "watching_tp"; // JMS 의 속성 이름에는 - 를 쓸 수 없다
+
+  // JMS 처리 함수는 예외를 안에서 잡고 로그만 남기는 일이 많다 (돌려줄 응답이 없다). 처리 중에 남긴 첫 에러 로그를 그 건의 에러로 적는다
+  public static void logError(String line) {
+    Tx tx = TL.get().tx;
+    if (!jmsLogError || tx == null || tx.kind != JMSLISTEN || tx.error != null) return;
+    int at = line.lastIndexOf(" | ");
+    String m = (at < 0 ? line : line.substring(at + 3)).trim();
+    if (!m.isEmpty()) tx.error = cut(m, 300);
+  }
 
   static final class State {
     Tx tx; // 이 스레드가 처리 중인 요청
     int sqlDepth, apiDepth; // 드라이버가 안에서 자기 메서드를 다시 부를 때 두 번 세지 않으려고
     long rs0; // 조회 결과의 다음 줄을 읽기 시작한 시각 (0: 읽는 중이 아니다)
     int connDepth; // 풀이 안에서 드라이버의 연결을 부를 때 두 번 세지 않으려고
+    boolean passing; // 기록하지 않는 JMS 작업 안에 있다
+    String carry; // 그 작업이 받은 추적 번호: 여기서 다시 보내는 메시지에 그대로 실어 흐름이 끊기지 않게 한다
     boolean busy; // 훅 안에서 부른 코드가 다시 훅으로 들어오는 것을 막는다
   }
 
@@ -235,6 +252,7 @@ public final class Hooks {
         if (result != null && s.tx != null && s.tx.current != null) keepRs(s.tx, result, s.tx.current); // 풀이 감싼 안쪽 결과도 같은 SQL 의 것이다
         return;
       }
+      if (ctx == PASSING) { s.passing = false; s.carry = null; return; }
       if (ctx == NESTED_API) { if (s.apiDepth > 0) s.apiDepth--; return; }
       boolean was = s.busy;
       s.busy = true;

@@ -1036,7 +1036,7 @@ function treeTo(app, page, t) {
   const now = Date.now();
   window.open(`/#/app/${encodeURIComponent(app || '')}/${page}${now - t < 240000 ? '' : `?t=${t - 1200000}-${Math.min(now, t + 1200000)}`}`, '_blank');
 }
-window.openTree = (id) => { const w = window.open('/#/tree/' + encodeURIComponent(id), '_blank', 'popup,width=1280,height=900'); if (!w) location.hash = '#/tree/' + encodeURIComponent(id); };
+window.openTree = (id, tab) => { const h = '#/tree/' + encodeURIComponent(id) + (tab ? '/' + tab : ''); const w = window.open('/' + h, '_blank', 'popup,width=1280,height=900'); if (!w) location.hash = h; };
 // 새 창이면 창을 닫고, 새 창을 막아 같은 자리에서 연 것이면 그 애플리케이션 화면으로 돌아간다
 let treeApp = '';
 const closeTree = () => { if (window.opener) window.close(); else location.hash = treeApp ? '#/app/' + encodeURIComponent(treeApp) + '/tx' : '#/home'; };
@@ -1111,6 +1111,12 @@ async function loadTx(id) {
   if (!res.ok) { box.innerHTML = `<div class="empty">이 번호의 요청을 찾을 수 없습니다. 보관 기간(${keepTx()})이 지났거나 번호가 다릅니다</div>`; return; }
   const x = await res.json();
   if (x.id !== id) { selectedTx = id = x.id; } // 추적 번호로 열었다: 그 흐름의 첫 요청이 온다
+  if (!TREE_ID) fetch(`/api/work-of/${encodeURIComponent(id)}`).then((r) => (r.ok ? r.json() : null)).then((w) => {
+    if (!w || !w.ids.length || selectedTx !== id) return;
+    box.querySelectorAll('.workLink').forEach((b) => b.remove());
+    box.insertAdjacentHTML('afterbegin', `<div class="workLink quick" style="margin-bottom:8px">${w.ids.map((k) => `<button type="button" class="chip" data-work="${esc(k)}">⇄ 작업 ${esc(k)} 전체 보기</button>`).join('')}</div>`);
+    box.querySelector('.workLink').onclick = (e) => { const b = e.target.closest('[data-work]'); if (!b) return; window.workView.pick(b.dataset.work); closeDrawer(); goAt('app', x.agent, 'work', x.start); };
+  }).catch(() => {});
   if (TREE_ID) { history.replaceState(null, '', '#/tree/' + encodeURIComponent(id)); document.title = `${x.service} · 요청 상세`; $('drawerSub').textContent = treeApp = x.agent || ''; }
   const total = Math.max(x.elapsed, 1);
   // 결론: 얼마나 걸렸고, 그 시간을 어디서 썼는가
@@ -2495,6 +2501,12 @@ const SIDE_ICON = {
 };
 // ---- 왼쪽 목록에서 찾기 · 접기 ----
 let sideQ = '';
+// 접어 둔 묶음 (브라우저에 기억)
+const GRP_SHUT = new Set((() => { try { return JSON.parse(localStorage.getItem('watching.grpShut')) || []; } catch { return []; } })());
+// + 로 만들었지만 아직 대상이 없는 묶음. 서버에는 대상에 적은 묶음만 남으므로 이 브라우저에 기억한다
+const GRP_EMPTY = (() => { try { return JSON.parse(localStorage.getItem('watching.grpEmpty')) || {}; } catch { return {}; } })();
+const saveEmpty = () => { try { localStorage.setItem('watching.grpEmpty', JSON.stringify(GRP_EMPTY)); } catch { /* 이번만 */ } };
+let sideDrag = null; // 끌고 있는 대상. 끄는 동안 목록을 다시 그리면 끌기가 끊긴다
 let GROUP = ''; // 골라 둔 묶음 (비면 전체)
 try { GROUP = localStorage.getItem('watching.group') || ''; } catch (e) { /* 전체로 연다 */ }
 const groupsOf = (list) => [...new Set(list.map((t) => metaOf(t).group).filter(Boolean))].sort((a, b) => a.localeCompare(b));
@@ -2525,6 +2537,7 @@ $('side').addEventListener('click', (e) => {
 });
 const sideRow = (icon, to, label, on, tag = '') => `<button data-go="${to}/" aria-current="${on}"><svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><path d="${SIDE_ICON[icon]}"/></svg><span class="nm">${label}</span>${tag}</button>`;
 function renderSide() {
+  if (sideDrag) return;
   if (document.activeElement && ['projSel', 'groupSel'].includes(document.activeElement.id) && !renderSide.force) return; // 프로젝트를 고르는 중에는 목록을 다시 그리지 않는다 (펼친 칸이 닫히지 않게)
   const inProj = [...D.targets.values()].filter((t) => !window.PROJECT || (t.project || 'default') === window.PROJECT); // 프로젝트를 골랐으면 그 프로젝트의 대상만
   const groups = groupsOf(inProj);
@@ -2555,18 +2568,27 @@ function renderSide() {
     if (q && !list.length) continue;
     shownN += list.length;
     const folded = !q && all.length > 0 && FOLD.has(kind), badN = all.filter(isBad).length;
+    const canDrag = !q && !!ME && ME.role === 'admin';
     html += all.length
-      ? `<button class="fold" type="button" data-fold="${kind}" aria-expanded="${!folded}" title="${folded ? '펼치기' : '접기'}"><span class="tw" aria-hidden="true">${folded ? '▶' : '▼'}</span>${KIND[kind]} <span class="note">${q ? `${list.length} / ${all.length}` : all.length}</span>${folded && badN ? `<span class="bad c-critical">문제 ${badN}</span>` : ''}</button>`
+      ? `<div class="kindRow" data-drop="${kind}:"><button class="fold" type="button" data-fold="${kind}" aria-expanded="${!folded}" title="${folded ? '펼치기' : '접기'}"><span class="tw" aria-hidden="true">${folded ? '▶' : '▼'}</span>${KIND[kind]} <span class="note">${q ? `${list.length} / ${all.length}` : all.length}</span>${folded && badN ? `<span class="bad c-critical">문제 ${badN}</span>` : ''}</button>${canDrag ? `<button class="grpAdd" type="button" data-addgrp="${kind}" title="묶음 만들기" aria-label="${KIND[kind]} 묶음 만들기">+</button>` : ''}</div>`
       : `<h3>${KIND[kind]}</h3>`;
     if (folded) continue;
-    html += list.length
-      ? list.map((t) => {
+    const row = (t) => {
           const h = hs.get(t);
           const cls = h.level === 'off' ? 'critical' : h.level;
           const why = h.level !== 'ok' && h.reasons.length ? `<small class="c-${cls}">${esc(h.reasons[0])}</small>` : '';
-          return `<button data-go="${kind}/${esc(t.name)}" aria-current="${cur.kind === kind && cur.name === t.name}" title="${LV[h.level][1]}${h.reasons.length ? ' · ' + esc(h.reasons.join(' · ')) : ''}"><i class="hd ${cls}" aria-label="${LV[h.level][1]}">${LV[h.level][0]}</i><span class="nm">${esc(nameOf(t))}${why}</span>${t.os ? `<span class="tag">${esc(t.os)}</span>` : ''}</button>`;
-        }).join('')
-      : '<div class="none">없음</div>';
+          return `<button${canDrag ? ' draggable="true"' : ''} data-go="${kind}/${esc(t.name)}" aria-current="${cur.kind === kind && cur.name === t.name}" title="${LV[h.level][1]}${h.reasons.length ? ' · ' + esc(h.reasons.join(' · ')) : ''}"><i class="hd ${cls}" aria-label="${LV[h.level][1]}">${LV[h.level][0]}</i><span class="nm">${esc(nameOf(t))}${why}</span>${t.os ? `<span class="tag">${esc(t.os)}</span>` : ''}</button>`;
+    };
+    // 묶음이 있으면 묶음 이름 아래에 모아 보여 준다. 묶음이 없는 대상은 맨 뒤에 그대로 둔다
+    const byGroup = (g) => list.filter((t) => (metaOf(t).group || '') === g);
+    const used = groupsOf(list), empty = canDrag ? (GRP_EMPTY[kind] || []).filter((g) => !used.includes(g)) : [];
+    const inKind = [...used, ...empty].sort((a, b) => a.localeCompare(b));
+    html += !list.length && !inKind.length ? '<div class="none">없음</div>' : inKind.map((g) => {
+      const members = byGroup(g), key = `${kind}:${g}`, shut = !q && GRP_SHUT.has(key), bad = members.filter(isBad).length;
+      return `<div class="grpBox" data-drop="${esc(key)}"><div class="grpRow"><button class="grp" type="button" data-grp="${esc(key)}" aria-expanded="${!shut}"><span class="tw" aria-hidden="true">${shut ? '▶' : '▼'}</span><span class="nm">${esc(g)}</span> <span class="note">${members.length}</span>${shut && bad ? `<span class="bad c-critical">문제 ${bad}</span>` : ''}</button>` +
+        (canDrag ? `<button class="grpX" type="button" data-delgrp="${esc(key)}" title="묶음 지우기 (대상은 남습니다)" aria-label="${esc(g)} 묶음 지우기">×</button>` : '') + '</div>' +
+        (shut ? '' : `<div class="grpIn">${members.length ? members.map(row).join('') : '<div class="none">여기로 끌어다 놓으세요</div>'}</div>`) + '</div>';
+    }).join('') + `<div data-drop="${kind}:">${byGroup('').map(row).join('')}</div>`;
   }
   if (q && !shownN) html += `<div class="none">"${esc(sideQ.trim())}" 와 맞는 대상이 없습니다</div>`;
   html += `<div class="spacer"></div><div class="foot"><div class="sep"></div>${sideRow('add', 'add', '대상 추가', cur.kind === 'add')}${sideRow('admin', adminMenu()[0][0], '관리', inAdmin())}${sideRow('guide', 'guide', '사용자 가이드', cur.kind === 'guide')}</div>`;
@@ -2577,16 +2599,81 @@ function renderSide() {
   $('sideList').innerHTML = html;
   if (at) { const el = [...$('side').querySelectorAll('button[data-go]')].find((x) => x.dataset.go === at); if (el) el.focus(); }
 }
+$('side').addEventListener('mousedown', (e) => {
+  const b = e.target.closest('button[data-grp]');
+  if (!b) return;
+  if (!GRP_SHUT.delete(b.dataset.grp)) GRP_SHUT.add(b.dataset.grp);
+  try { localStorage.setItem('watching.grpShut', JSON.stringify([...GRP_SHUT])); } catch { /* 이번만 */ }
+  renderSide();
+});
 // 목록은 주기적으로 다시 그려지므로, 누르는 순간(mousedown)에 바로 반응한다
 $('side').addEventListener('mousedown', (e) => {
   const b = e.target.closest('button[data-go]');
-  if (!b) return;
+  if (!b || (b.draggable && e.isTrusted)) return;
   const [kind, ...rest] = b.dataset.go.split('/');
   go(kind, rest.join('/'));
 });
+$('side').addEventListener('click', (e) => {
+  const b = e.target.closest('button[data-go]');
+  if (b && b.draggable) { const [kind, ...rest] = b.dataset.go.split('/'); return go(kind, rest.join('/')); }
+  const add = e.target.closest('button[data-addgrp]'), del = e.target.closest('button[data-delgrp]');
+  if (add) {
+    return addGroup(add.dataset.addgrp);
+  } else if (del) {
+    const [kind, ...rest] = del.dataset.delgrp.split(':');
+    return dropGroup(kind, rest.join(':'));
+  } else return;
+  saveEmpty(); renderSide();
+});
+async function addGroup(kind) {
+  const g = await askConfirm('만든 뒤에 대상을 끌어다 넣으세요.', { title: `${KIND[kind]} 묶음 만들기`, ok: '만들기', input: { label: '묶음 이름 (30자까지)', max: 30 } });
+  if (!g) return;
+  if ([...D.targets.values()].some((t) => t.kind === kind && metaOf(t).group === g) || (GRP_EMPTY[kind] || []).includes(g)) return tell(`"${g}" 묶음이 이미 있습니다.`);
+  GRP_EMPTY[kind] = [...(GRP_EMPTY[kind] || []), g];
+  FOLD.delete(kind); GRP_SHUT.delete(`${kind}:${g}`);
+  saveEmpty(); renderSide();
+}
+// 묶음 지우기: 대상은 지우지 않고 묶음에서만 뺀다
+async function dropGroup(kind, group) {
+  const members = [...D.targets.values()].filter((t) => t.kind === kind && metaOf(t).group === group);
+  if (members.length && !(await askConfirm(`"${group}" 묶음을 지울까요?\n대상 ${members.length}개는 지워지지 않고 묶음에서만 빠집니다.`, { title: '묶음 지우기', ok: '지우기', danger: true }))) return;
+  for (const t of members) {
+    const key = `${kind}:${t.name}`, r = await postJson('/api/target-meta', { ...META[key], kind, name: t.name, group: '' }).catch(() => ({ ok: false }));
+    if (!r.ok) { await tell(r.error || '묶음을 지우지 못했습니다'); return renderSide(); }
+    if (r.meta) META[key] = r.meta; else delete META[key];
+  }
+  GRP_EMPTY[kind] = (GRP_EMPTY[kind] || []).filter((g) => g !== group); saveEmpty();
+  renderSide(); renderHead(); renderHome();
+}
+// 대상을 묶음으로 끌어다 놓기. 종류 제목에 놓으면 묶음에서 뺀다. 같은 종류 안에서만
+const dropAt = (e) => { const d = sideDrag && e.target.closest('[data-drop]'); return d && d.dataset.drop.startsWith(`${sideDrag.kind}:`) ? d : null; };
+const dropMark = (el) => $('side').querySelectorAll('.dropOn').forEach((x) => { if (x !== el) x.classList.remove('dropOn'); });
+$('side').addEventListener('dragstart', (e) => {
+  const b = e.target.closest && e.target.closest('button[data-go][draggable="true"]');
+  if (!b) return;
+  const [kind, ...rest] = b.dataset.go.split('/');
+  sideDrag = { kind, name: rest.join('/') };
+  e.dataTransfer.effectAllowed = 'move'; e.dataTransfer.setData('text/plain', sideDrag.name);
+});
+$('side').addEventListener('dragover', (e) => { const d = dropAt(e); dropMark(d); if (!d) return; e.preventDefault(); d.classList.add('dropOn'); });
+$('side').addEventListener('dragend', () => { sideDrag = null; dropMark(null); renderSide(); });
+$('side').addEventListener('drop', async (e) => {
+  const d = dropAt(e);
+  if (!d) return;
+  e.preventDefault();
+  const { kind, name } = sideDrag, group = d.dataset.drop.slice(kind.length + 1), was = META[`${kind}:${name}`] || {};
+  sideDrag = null; dropMark(null);
+  if ((was.group || '') === group) return renderSide();
+  // 저장은 이름표 · 담당 · 메모까지 통째로 바꾸므로 지금 값을 함께 보낸다
+  const r = await postJson('/api/target-meta', { ...was, kind, name, group }).catch(() => ({ ok: false }));
+  if (!r.ok) { await tell(r.error || '묶음을 저장하지 못했습니다'); return renderSide(); }
+  if (r.meta) META[`${kind}:${name}`] = r.meta; else delete META[`${kind}:${name}`];
+  if (group) { GRP_EMPTY[kind] = (GRP_EMPTY[kind] || []).filter((g) => g !== group); saveEmpty(); }
+  renderSide(); renderHead(); renderHome();
+});
 // 목록 · 탭 · 카드는 누르는 순간(mousedown)에 반응하므로, 키보드(Tab → Enter · 스페이스)로도 똑같이 열리게 한다
 document.addEventListener('keydown', (e) => {
-  if ((e.key !== 'Enter' && e.key !== ' ') || e.repeat || !e.target.matches || !e.target.matches('[data-go], #menu button, #summary button[data-page]')) return;
+  if ((e.key !== 'Enter' && e.key !== ' ') || e.repeat || !e.target.matches || !e.target.matches('[data-go], [data-grp], #menu button, #summary button[data-page]')) return;
   e.preventDefault();
   e.target.dispatchEvent(new MouseEvent('mousedown', { bubbles: true }));
 });
@@ -2750,6 +2837,7 @@ function go(kind, name, page) {
   if (id === 'users') loadUsers();
   if (id === 'app-tx') { fillServices(); lastSearch = []; $('txCount').textContent = ''; runSearch(); }
   if (id === 'app-stats' || id === 'app-err') loadStats();
+  if (id === 'app-work' && window.workView) window.workView.load();
   if (id === 'app-map' && window.mapView) window.mapView.load();
   if (id === 'app-dash' && window.appRun) window.appRun.load();
   if (id === 'app-dash') { $('aTop').innerHTML = ''; topAt.key = ''; loadDashTop(); }
