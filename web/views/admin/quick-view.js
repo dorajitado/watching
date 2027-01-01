@@ -14,12 +14,6 @@
     try { localStorage.setItem('watching.recent', JSON.stringify(recent)); } catch (e) { /* 이번에만 기억한다 */ }
   };
 
-  const PAGES = [
-    ['home', '전체 현황', '처음 화면 홈 요약'], ['boards', '내 대시보드', '화면 만들기 위젯'], ['explore', '지표 탐색', '그래프 겹쳐 보기 비교'], ['report', '보고서', '일간 주간 월간 서버 애플리케이션 DB 알림 예방 점검 인쇄 pdf csv'], ['events', '알림 기록', '이벤트 경보 이력'], ['add', '대상 추가', '서버 등록 에이전트 설치'],
-  ];
-  // 화면에 적힌 말과 달라도 찾을 수 있게, 흔히 쓰는 다른 말을 함께 둔다
-  const ALSO = { tx: '트랜잭션 느린 요청 검색', stats: 'sql 쿼리 순위', err: '예외 exception 실패', map: '토폴로지 연결', logs: 'log', runtime: '힙 gc 스레드 jvm 메모리', prof: 'cpu 함수', rel: '버전', control: '유량 제어 대기실', proc: '프로그램', watch: '프로세스 포트 감시', disk: '용량', sessions: '락 lock 접속', slow: '느린 쿼리 sql', visits: '방문자 리플레이', errors: '자바스크립트 에러' };
-  const ADMIN_ALSO = { alerts: '기준값 메일 웹훅 임계치', users: '계정 비밀번호 권한', api: '키 연동', ai: 'llm gpt 제미나이 클로드 로컬 ollama 원인 분석', system: '백업 이중화 인증서', usage: '요금 용량', audit: '감사 접속 기록', roadmap: '기능 목록' };
   const menuOf = (kind) => (MENUS[kind] || []).map(([id, label]) => [id, String(label)]);
 
   function all() {

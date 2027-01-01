@@ -63,18 +63,18 @@ module.exports = function createTemplates(dirs) {
     if (Date.now() - at < 3000 && at) return;
     at = Date.now();
     const files = [];
-    for (const dir of dirs) { let names = []; try { names = fs.readdirSync(dir); } catch { continue; } for (const n of names.filter((x) => x.endsWith('.json')).sort()) { try { files.push([path.join(dir, n), n, fs.statSync(path.join(dir, n)).mtimeMs]); } catch { } } }
+    for (const [i, dir] of dirs.entries()) { let names = []; try { names = fs.readdirSync(dir); } catch { continue; } for (const n of names.filter((x) => x.endsWith('.json')).sort()) { try { files.push([path.join(dir, n), n, fs.statSync(path.join(dir, n)).mtimeMs, i > 0]); } catch { } } }
     const now = JSON.stringify(files);
     if (now === sign) return; // 바뀐 파일이 없다
     sign = now;
     const next = new Map(), bad = [];
-    for (const [full, file] of files) {
+    for (const [full, file, , own] of files) {
       const id = file.slice(0, -5);
       try {
         if (!/^[a-z0-9][a-z0-9-]{0,30}$/.test(id)) throw new Error('파일 이름은 영문 소문자 · 숫자 · - 만 쓸 수 있습니다');
         const raw = fs.readFileSync(full, 'utf8').replace(/^\ufeff/, ''), t = JSON.parse(raw), why = check(t);
         if (why) throw new Error(why);
-        next.set(id, { ...t, id, raw });
+        next.set(id, { ...t, id, raw, own }); // own: 고객이 직접 만든 것
       } catch (e) { bad.push({ file, error: String(e.message || e).slice(0, 200) }); console.error(`템플릿을 읽지 못했습니다: ${full} — ${e.message}`); }
     }
     list = next;

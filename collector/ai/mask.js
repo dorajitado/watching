@@ -9,6 +9,7 @@ const ID = /^(?:[0-9a-f]{12}|[0-9a-f]{32})$/; // 요청 번호 · 추적 번호:
 const KEYS = /\b(?:sk|rk|pk)[-_][\w-]{16,}|\b(?:AKIA|ASIA)[0-9A-Z]{16}\b|\bgh[pousr]_\w{20,}|\bgithub_pat_\w{20,}|\bxox[a-z]-[\w-]{10,}|\bAIza[\w-]{30,}|\bw[kp]_[0-9a-f]{20,}/g;
 const PEM = /-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z ]*PRIVATE KEY-----|$)/g;
 const PAIR = /([\w.\-가-힣]{2,40})(["']?\s*[:=]\s*)("(?:[^"\\]|\\.)*"?|'(?:[^'\\]|\\.)*'?|[^\s,;&)}\]"']+)/g;
+const BLANK = /^['"]?<[가-힣 ]{1,20}>['"]?$/; // <비밀번호> 처럼 사람이 채울 자리는 비밀이 아니다
 const KO_SECRET = /비밀번호|암호|인증\s?번호|주민|카드\s?번호|계좌/;
 const LAN = /^(?:10\.|127\.|0\.|169\.254\.|192\.168\.|172\.(?:1[6-9]|2\d|3[01])\.|100\.(?:6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.)/;
 
@@ -17,8 +18,8 @@ function maskText(v) {
   if (ID.test(s)) return s;
   return maskAll(s.replace(PEM, MASK).replace(KEYS, MASK)
     .replace(/\b(Bearer|Basic|Digest)\s+[\w.~+/=-]{6,}/gi, `$1 ${MASK}`)
-    .replace(/([a-z][a-z0-9+.-]*:\/\/)[^/\s?#@"']*@/gi, `$1${MASK}@`)
-    .replace(PAIR, (all, k, eq, val) => (isSecret(k) || KO_SECRET.test(k) ? `${k}${eq}${MASK}` : all)))
+    .replace(/([a-z][a-z0-9+.-]*:\/\/)([^/\s?#@"']*)@/gi, (all, head, who) => (/^(?:[\w.-]+|<[가-힣]+>):<[가-힣]+>$/.test(who) ? all : `${head}${MASK}@`))
+    .replace(PAIR, (all, k, eq, val) => ((isSecret(k) || KO_SECRET.test(k)) && !BLANK.test(val) ? `${k}${eq}${MASK}` : all)))
     // 바깥의 접속 주소는 끝자리를 가린다. 사내 주소는 서버를 찾는 데 필요해 그대로 둔다
     .replace(/(?<![\d.])(\d{1,3}\.\d{1,3}\.\d{1,3})\.\d{1,3}(?![\d.])/g, (all, head) => (net.isIPv4(all) && !LAN.test(all) ? `${head}.x` : all))
     .replace(/(?<![\w:])[0-9a-f]{1,4}(?::[0-9a-f]{0,4}){2,7}(?![\w:])/gi, (all) => (net.isIPv6(all) && !/^(?:::1$|f[cde])/i.test(all) ? `${all.split(':').slice(0, 3).join(':')}::x` : all));

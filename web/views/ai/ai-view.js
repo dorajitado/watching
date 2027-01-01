@@ -28,7 +28,7 @@
   function inline(s, refs) {
     // 코드를 먼저 떼어 둔다: 그 안의 * 가 굵은 글씨 표시와 섞이지 않게. \\* 처럼 역슬래시로 막은 기호는 기호만 남긴다
     const code = [], mark = (n) => `\u0001${n}\u0002`;
-    return esc(String(s).replace(/[\u0001\u0002]/g, '')).replace(/`([^`]+)`/g, (_, x) => mark(code.push(`<code>${x}</code>`) - 1)).replace(/\\([\\*_#[\]()|~.+!-])/g, (_, x) => mark(code.push(x) - 1))
+    return esc(String(s).replace(/[\u0001\u0002]/g, '')).replace(/(`+)(?!`)(.+?)(?<!`)\1(?!`)/g, (_, q, x) => mark(code.push(`<code>${x.trim()}</code>`) - 1)).replace(/\\([\\*_#[\]()|~.+!-])/g, (_, x) => mark(code.push(x) - 1))
       .replace(/\*\*(.+?)\*\*/g, '<b>$1</b>')
       .replace(/\[(R\d+)\]/g, (all, id) => (refs[id] ? `<button type="button" class="airef" data-airef="${id}" title="${esc(refs[id].label)} 화면을 엽니다">근거 ${id.slice(1)}</button>` : ''))
       .replace(/\u0001(\d+)\u0002/g, (_, n) => code[n]);
@@ -39,7 +39,8 @@
     const close = () => { if (open) out.push(`</${open}>`); open = ''; };
     for (let i = 0; i < L.length; i++) {
       const s = L[i];
-      if (/^\s*```/.test(s)) { close(); const code = []; while (++i < L.length && !/^\s*```/.test(L[i])) code.push(L[i]); out.push(`<pre>${esc(code.join('\n'))}</pre>`); continue; }
+      if (/^\s*(?:(?:[-*•]|\d+[.)])\s+)*```[^`]*$/.test(s)) { // 한 줄 안에서 열고 닫은 ``` 는 글 속의 코드로 본다
+        close(); const code = []; while (++i < L.length && !/^\s*```/.test(L[i])) code.push(L[i]); out.push(`<pre>${esc(code.join('\n'))}</pre>`); continue; }
       if (/^\s*\|.*\|\s*$/.test(s) && /^\s*\|[\s:|-]+\|\s*$/.test(L[i + 1] || '')) {
         close();
         const row = (x, tag) => `<tr>${x.trim().slice(1, -1).split('|').map((c) => `<${tag}>${inline(c.trim(), refs)}</${tag}>`).join('')}</tr>`;
@@ -61,16 +62,17 @@
   function turnHtml(t, i, refs) {
     const run = t.state === 'run', fold = folded.has(i) ? folded.get(i) : run;
     const steps = t.steps.map((s) => `<li class="${s.state}">${s.ref ? `<button type="button" class="lnk" data-airef="${s.ref}" title="${esc(refs[s.ref].label)} 화면을 엽니다">${esc(s.say)}</button> <span class="note">근거 ${s.ref.slice(1)}</span>` : `${esc(s.say)} ${s.state === 'miss' ? '<span class="note">찾지 못함</span>' : ''}`}</li>`).join('');
-    const use = t.use && t.use.in + t.use.out;
+    const use = t.use && t.use.in + t.use.out, way = t.state === 'done' && t.steps.find((s) => s.ref && refs[s.ref].go), tell = t.state === 'done' && t.steps.find((s) => s.ref && refs[s.ref].tell); // 사용법 답: 모델이 근거를 적지 않아도 그 화면으로 가는 단추를 붙인다
     return `<div class="aiq">${t.about ? `<div class="note">${esc(label(t.about))}</div>` : ''}${esc(t.q)}</div>
       ${t.steps.length ? `<details class="aist" data-turn="${i}"${fold ? ' open' : ''}><summary>${run ? '조사하고 있습니다' : `조사한 것 ${t.steps.length}가지`}</summary><ol>${steps}</ol></details>` : ''}
       ${run ? `<div class="aiwait"><i></i><span>${DOING[t.now] || (t.steps.length ? '확인한 내용을 살펴보고 있습니다' : '무엇을 볼지 정하고 있습니다')}</span><span class="note aiage" aria-hidden="true"></span></div><div class="note ailate"></div>` : ''}
-      ${t.state === 'done' ? `<div class="aia">${md(t.answer, refs)}</div>${t.odd ? `<div class="note">▲ 조회한 내용에 그대로 없는 숫자입니다: <b>${t.odd.map(esc).join(', ')}</b>. AI 가 계산했거나 잘못 옮긴 것일 수 있으니 근거 화면에서 확인하세요.</div>` : ''}${t.mixed ? '<div class="note">▲ 모델이 다른 나라 말을 섞어 썼습니다. 뜻이 분명하지 않으면 다시 물어봐 주세요.</div>' : ''}${t.cut ? '<div class="note">답이 길어 뒷부분이 잘렸습니다</div>' : ''}` : ''}
+      ${tell ? `<p class="aitell"><b>${esc(refs[tell.ref].tell)}</b></p>` : ''}${t.state === 'done' ? `<div class="aia">${md(t.answer, refs)}</div>${t.odd ? `<div class="note">▲ 조회한 내용에 그대로 없는 숫자입니다: <b>${t.odd.map(esc).join(', ')}</b>. AI 가 계산했거나 잘못 옮긴 것일 수 있으니 근거 화면에서 확인하세요.</div>` : ''}${t.mixed ? '<div class="note">▲ 모델이 다른 나라 말을 섞어 썼습니다. 뜻이 분명하지 않으면 다시 물어봐 주세요.</div>' : ''}${t.cut ? '<div class="note">답이 길어 뒷부분이 잘렸습니다</div>' : ''}${way ? `<div class="quick"><button type="button" class="btn primary" data-airef="${way.ref}">${esc(refs[way.ref].go)}</button></div>` : ''}` : ''}
       ${t.state === 'stop' ? '<div class="note">멈췄습니다</div>' : t.state === 'error' ? `<div class="aierr"><span class="st critical">✕ ${esc(t.error)}</span>${t.detail ? `<div class="note mono">${esc(t.detail)}</div>` : ''}</div>` : ''}
       ${!run && t.ms ? `<div class="note aifoot">${fmtMs(Math.max(1000, Math.round(t.ms / 1000) * 1000))}${use ? ` · 토큰 ${use.toLocaleString()}` : ''}</div>` : ''}`;
   }
   const refsOf = () => Object.assign({}, ...(chat ? chat.turns.map((t) => t.refs) : []));
   function ideas() {
+    if (cur.kind === 'add') return ['애플리케이션은 어떻게 추가해?', 'MySQL 은 어떻게 연결해?', '추가했는데 데이터가 안 들어와. 왜 그런지 봐 줘', '무엇을 추가할 수 있어?'];
     const o = here(), t = o.kind && D.targets.get(`${o.kind}:${o.name}`), n = t ? nameOf(t) : '';
     return [...(n ? [`${n}에 문제가 있는지 보고, 있으면 원인을 찾아 줘`] : []), '지금 켜진 알림의 원인을 찾아 줘', '최근 1시간 동안 느려진 기능과 이유를 알려 줘', '최근 1시간 동안 난 에러를 정리해 줘'].slice(0, 4);
   }
@@ -88,7 +90,7 @@
     let html;
     if (list) html = `<div class="aih"><b>지난 대화</b> <span class="note">30일 동안 나에게만 보입니다</span></div>${list.length ? list.map((c) => `<div class="ailr"><button type="button" class="lnk" data-aiopen="${c.id}">${esc(c.title)}</button><span class="note">${c.run ? '조사 중' : fmtStamp(c.updated)}</span><button type="button" class="chip" data-aidel="${c.id}" aria-label="${esc(c.title)} 지우기">지우기</button></div>`).join('') : '<div class="empty">아직 물어본 것이 없습니다</div>'}`;
     else if (chat) { const refs = refsOf(); html = chat.turns.map((t, i) => `<div class="ait">${turnHtml(t, i, refs)}</div>`).join(''); }
-    else html = `<div class="aih"><b>무엇이 궁금한가요?</b><p class="note">모아 둔 지표 · 요청 · 로그 · DB 기록을 스스로 찾아보고 원인과 해결 방법을 알려 줍니다. 설정이나 서버는 바꾸지 않습니다.</p>${state.cloud ? '<p class="note">질문과 조회한 내용은 밖의 LLM 회사로 보내집니다. 비밀번호와 개인정보는 가리고 보냅니다.</p>' : ''}</div><div class="aiid">${ideas().map((x) => `<button type="button" class="chip" data-aiidea="${esc(x)}">${esc(x)}</button>`).join('')}</div>`;
+    else html = `<div class="aih"><b>무엇이 궁금한가요?</b><p class="note">모아 둔 지표 · 요청 · 로그 · DB 기록을 스스로 찾아보고 원인과 해결 방법을 알려 줍니다. 대상 추가나 알림 설정 같은 사용법도 물어볼 수 있습니다. 설정이나 서버는 바꾸지 않습니다.</p>${state.cloud ? '<p class="note">질문과 조회한 내용은 밖의 LLM 회사로 보내집니다. 비밀번호와 개인정보는 가리고 보냅니다.</p>' : ''}</div><div class="aiid">${ideas().map((x) => `<button type="button" class="chip" data-aiidea="${esc(x)}">${esc(x)}</button>`).join('')}</div>`;
     if (html === shown) return age();
     const low = log.scrollHeight - log.scrollTop - log.clientHeight < 60;
     shown = html; log.innerHTML = html; age();
@@ -146,6 +148,7 @@
   // 근거: 그때의 그 화면을 연다
   function openRef(r) {
     if (matchMedia('(max-width: 1100px)').matches) show(false);
+    if (r.kind === 'add') { go('add', ''); if (r.add) { if (r.add.tpl) window.openTpl(r.add.tpl); else window.openAdd(r.add.kind, r.add.sample, r.add.db, r.add); } return; }
     if (!MENUS[r.kind]) return go(r.kind, '');
     if (!D.targets.has(`${r.kind}:${r.name}`)) return tell('이 대상은 지금 목록에 없습니다');
     if (r.from) setPeriod({ from: r.from, to: r.to });
