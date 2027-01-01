@@ -182,6 +182,8 @@ const PLACES = [
   ...ADMIN_MENU.map(([id, n]) => ({ id, page: id, title: n, where: `왼쪽 아래 관리 > ${n}`, body: [PAGE_DESC[id], ADMIN_SAY[id], id === 'agents' ? `바꾸는 방법: ${Object.entries(AGENT_UPDATE).map(([k, x]) => `${{ server: '서버', node: 'Node.js 애플리케이션', java: 'Java 애플리케이션', python: 'Python 애플리케이션', db: 'DB', net: '네트워크 장비' }[k]}: ${x}`).join(' / ')} 등록 명령은 "대상 추가" 화면에 있습니다.` : ''].filter(Boolean).join(' '), also: ADMIN_ALSO[id] || '' })),
   ...Object.entries(MENUS).flatMap(([k, l]) => l.map(([id, n]) => ({ id: `${k}.${id}`, kind: k, title: `${KIND_KO[k]} ${n}`, name: n, where: `왼쪽 목록에서 ${KIND_KO[k]} 하나를 고른 뒤 > ${(MORE_TABS[k] || []).includes(id) ? '더 보기 > ' : ''}${n}`, body: [(MENU_HINT[k] || {})[id] || MORE_SAY[id] || '', HOW_MORE[`${k}.${id}`]].filter(Boolean).join(' '), also: ALSO[id] || '' }))),
 ];
+// "지금 상태 → 추이 → 자세한 정보 순서로 읽습니다"를 탭 이름으로 읽는 모델이 있다
+for (const p of PLACES) p.body = String(p.body || '').replace(/^([^.]*?→[^.]*?) 순서로 읽습니다\./, (_, l) => `이 화면 하나를 위에서 아래로 읽습니다: ${l.split(/\s*→\s*/).join(', ')}. 탭 이름이 아니라 놓인 순서입니다.`);
 for (const p of PLACES) if (p.id) p.asked = ASKED[p.id] || '';
 
 // 같은 뜻의 다른 말을 화면에 적힌 말로 바꾼다
@@ -264,9 +266,13 @@ const TELL = /(?:화면에서|단추).{0,12}복사|관리자에게만 보입니�
 const TAG = /^\s*(?:[-*•]\s+)?((?:[가-힣]|Linux|Windows|macOS|Java|Node\.js|Python|Tomcat)[^:"'`=]{0,30}):(?:\s+(\S.*))?$/i;
 // 모델이 자료의 이름(여는_곳)이나 화면이 그리지 않는 꾸밈(*기울임*, [주소](주소))을 그대로 적기도 한다.
 // 별표는 SQL(ON *.*) · 경로(*.log) · 크론에도 쓰이므로, 앞이 빈칸이고 안이 우리말 글일 때만 꾸밈으로 본다
+const TOOL = { overview: '전체 현황', alerts: '알림 기록', metrics: '지표', app_stats: '애플리케이션 통계', app_errors: '애플리케이션 에러', find_requests: '요청 찾기', request_detail: '요청 상세', logs: '로그', database: '데이터베이스', server_processes: '서버 프로세스', releases: '배포 기록', runtime: '프로세스 상태', add_guide: '대상 추가 안내', connections: '관리 > 에이전트', how_to: '사용법 안내', web_summary: '웹사이트 요약' };
+// 모델이 조회 도구의 이름을 화면 이름처럼 쓰면 사람이 아는 말로 바꾼다. 흔한 영어 낱말은 "화면 · 메뉴 · 도구"가 뒤따를 때만 바꾼다
+const TOOLED = new RegExp(`(?<![\\w./-])([\`"']?)(${Object.keys(TOOL).join('|')})\\1(?![\\w./-])(\\s?(?:화면|메뉴|탭|도구))?`, 'g');
+const untool = (s) => s.replace(TOOLED, (m, q, n, next) => (next || n.includes('_') ? TOOL[n] + (next || '') : m));
 function neat(text, seen) {
   const keys = [...new Set([...seen.matchAll(/"([가-힣]+(?:_[가-힣]+)+)":/g)].map((m) => m[1]))].sort((a, b) => b.length - a.length);
-  const fix = (s) => s.split(/(`[^`]*`)/).map((x, i) => (i % 2 ? x : keys.reduce((y, k) => y.replace(new RegExp(`(?<![가-힣_])${k}(?!_)`, 'g'), k.replace(/_/g, ' ')), x)
+  const fix = (s) => untool(s).split(/(`[^`]*`)/).map((x, i) => (i % 2 ? x : keys.reduce((y, k) => y.replace(new RegExp(`(?<![가-힣_])${k}(?!_)`, 'g'), k.replace(/_/g, ' ')), x)
     .replace(/\[([^\[\]]+)\]\((https?:\/\/[^\s()]+)\)/g, (_, t, u) => (t === u ? u : `${t} (${u})`))
     .replace(/(^|\s)\*(?=[가-힣])([^*\n]*[가-힣.!?)])\*(?=$|[\s.,:!?)]|[가-힣])/g, '$1$2'))).join('');
   let code = '';
