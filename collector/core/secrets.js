@@ -200,7 +200,7 @@ function commands(s) {
 
 // ---------- 설정 파일 · SQL · 문장 ----------
 const WORD = 'api[ -]?키|password|passwd|passphrase|passcode|pwd|api[ _-]?key|secret[ _-]?key|access[ _-]?(?:key|token)|token|비밀번호|비번|암호|패스워드|토큰|비밀키';
-const SAID = new RegExp(`((?:^|[^\\w가-힣/.\\-]|[가-힣])(?<!(?:unexpected|unrecognized|illegal|invalid|unknown|next) )(${WORD})(?:입니다|는|은|이|가|를|을)?(?:\\s+(?:(?:(?:was|is|has been)\\s+)?(?:(?:re)?set|changed) to|is|was|to|값은|as)\\s*:?)?\\s+)("[^"\\n]{1,200}"|'[^'\\n]{1,200}'|\`[^\`\\n]{1,200}\`|(?:[!#-&(-\\[\\]-_a-~]|["'\`](?=\\w)|\\\\(?!["nrt]))+)`, 'gi');
+const SAID = new RegExp(`((?:^|[^\\w가-힣/.\\-]|[가-힣])(?<!(?:unexpected|unrecognized|illegal|invalid|unknown|next) )(${WORD})(?:입니다|는|은|이|가|를|을)?(?:\\s{1,8}(?:(?:(?:was|is|has been)\\s{1,8})?(?:(?:re)?set|changed) to|is|was|to|값은|as)\\s{0,8}:?)?\\s{1,8})("[^"\\n]{1,200}"|'[^'\\n]{1,200}'|\`[^\`\\n]{1,200}\`|(?:[!#-&(-\\[\\]-_a-~]|["'\`](?=\\w)|\\\\(?!["nrt]))+)`, 'gi');
 const CONF = new RegExp(`((?:^|[\\s"'])(?:requirepass|masterauth|primaryauth|auth[-_]pass(?:\\s+\\S+(?=\\s+\\S))?|authpass)["']?\\s+)(${V})`, 'gi');
 const SQLPW = /(\bIDENTIFIED\s+(?:WITH\s+\S+\s+)?(?:BY|AS)\s+(?:PASSWORD\s+|VALUES\s+)?|\bPASSWORD(?:\s*=\s*|\s*\(\s*|\s+))(N?)('(?:[^'\\]|\\[\s\S]|'')*(?:'(?!')|\\?$)|"(?:[^"\\]|\\[\s\S])*(?:"|\\?$))/gi;
 const SQLBARE = /(\bIDENTIFIED\s+(?:WITH\s+\S+\s+)?BY\s+)(?!VALUES\b|PASSWORD\b|RANDOM\b)([^\s"'<*;]+)/gi;
@@ -223,7 +223,7 @@ function phrases(s) {
     .replace(/(\bPASSWORD\s+FOR\s+\S+\s*=\s*(?:PASSWORD\s*\(\s*)?)('(?:[^'\\]|\\[\s\S]|'')*(?:'(?!')|\\?$)|"[^"]*")/gi, (all, a, v) => a + star(v))
     .replace(/(\bIDENTIFIED\s[^\n;]*?\bREPLACE\s+)("[^"]*"|'[^']*'|[^\s;]+)/gi, (all, a, v) => a + star(v))
     .replace(/(\bsp_(?:addlogin|password|addlinkedsrvlogin|addapprole)\b)([^\n;]*)/gi, (all, a, rest) => a + rest.replace(/'(?:[^']|'')*'(?!')/g, `'${M}'`))
-    .replace(/([\w.`"\[\]]{1,80})(\s+(?:NOT\s+)?IN\s*\()([^()]{1,2000})(?=\))/gi, (all, k, mid, list) => (kind(k.replace(/[`"\[\]]/g, '')) === 'strong' ? k + mid + list.replace(/'(?:[^']|'')*'(?!')/g, `'${M}'`) : all))
+    .replace(/([\w.`"\[\]]{1,80})(\s+(?:NOT\s+)?IN\s*\()([^()]{1,20000})(?=\))/gi, (all, k, mid, list) => (kind(k.replace(/[`"\[\]]/g, '')) === 'strong' ? k + mid + list.replace(/'(?:[^']|'')*'(?!')/g, `'${M}'`) : all))
     .replace(/((?:비밀번호|비번|암호|패스워드|토큰|password|passwd)\s?[\[(]\s?)([!-~]{6,}?)(?=\s?[\])](?:\W|$))/gi, (all, a, v) => (random(v) ? a + M : all))
     .replace(SAID, (all, a, w, v) => {
       const b = v.replace(/^["'`]|["'`]$/g, ''), quoted = b.length !== v.length;
@@ -261,15 +261,20 @@ const MAYBE = /hashbytes|cryptby|_(?:en|de)crypt|pass|pw|secret|token|key|auth|c
 const CMD = /\s["']?-|\s\/[pr]|jdbc|sqlplus|expdp|impdp|\bexp\b|\bimp\b|rman|sqlldr|add_user|_password|authenticate_user|net1?\s|setx|vault|\becho\b|\baws\b|["']-|^-|[=`(,[]--?\w/i;
 const TALK = /hashbytes|cryptby|_(?:en|de)crypt|pass|pw|secret|token|key|키|auth|비밀|비번|암호|패스|토큰|인증|otp|code|identified|setuser|^[ \t]{0,40}user\s|credential|sp_/im;
 
-const PART = 8000;
+// 받는 글은 거의 20,000자 안이라 한 번에 본다 (나누면 INSERT 의 칸 이름처럼 앞에 적힌 것을 뒤에서 모른다).
+// 그보다 훨씬 긴 글만 줄이나 빈칸에서 나눈다: 걸리는 시간이 길이의 제곱으로 늘지 않게
+const PART = 64000;
 function text(s) {
-  if (s.length > PART + 200) { // 아주 긴 글은 나눠 본다: 걸리는 시간이 길이의 제곱으로 늘지 않게
-    const part = s.slice(0, PART), cut = Math.max(part.lastIndexOf('\n'), 0) > PART / 2 ? part.lastIndexOf('\n') + 1 : Math.max(part.search(/(?<![:=,(]|[a-z가-힣])\s\S*$/i), 0) || PART;
-    let out = '', at = 0;
-    if (cut) { out = text(s.slice(0, cut)); at = cut; }
-    return out + text(s.slice(at));
+  s = s.replace(PEM, M).replace(KEYS, M);
+  let out = '';
+  while (s.length > PART) {
+    const part = s.slice(0, PART), line = part.lastIndexOf('\n') + 1, at = line > PART / 2 ? line : part.lastIndexOf(' ') + 1 || PART;
+    out += rules(s.slice(0, at)); s = s.slice(at);
   }
-  let o = s.replace(PEM, M).replace(KEYS, M);
+  return out + rules(s);
+}
+function rules(s) {
+  let o = s;
   o = o.replace(/\b(Bearer\s+)(?!\w+=[^\s=])([\w.~+\/=-]{8,})/gi, (all, a, t) => (/\d/.test(t) || t.length >= 24 ? a + M : all))
     .replace(/\b(Basic\s+)([A-Za-z0-9+\/]{6,}={0,2})/gi, (all, a, t) => (basic(t) ? a + M : all))
     .replace(/(\bauthorization["']?\s*[:=]\s*["']?(?:Bearer|Basic)\s+)(?!\*\*\*)[^\s"']+/gi, `$1${M}`)

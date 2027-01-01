@@ -10,6 +10,8 @@ const MAX_BODY = 300 * 1024;
 const MAX_PER_MIN = 3000; // 주소(IP) 하나가 1분에 보낼 수 있는 이벤트 수
 const MAX_APPS = 50;
 
+// 아래에서 쓰는 글은 길어야 2,000자다. 공개된 키로 받는 것이라 가리기 전에 줄여, 일부러 길게 보낸 글에 느려지지 않게 한다
+const short = (v, d = 0) => (typeof v === 'string' ? v.slice(0, 4000) : !v || typeof v !== 'object' || d > 6 ? v : Array.isArray(v) ? v.map((x) => short(x, d + 1)) : Object.fromEntries(Object.entries(v).map(([k, x]) => [k, short(x, d + 1)])));
 const cut = (v, n) => String(v == null ? '' : v).replace(/[\u0000-\u001f]/g, ' ').slice(0, n);
 const num = (v, max = 600000) => (Number.isFinite(Number(v)) ? Math.max(0, Math.min(max, Number(v))) : 0);
 
@@ -93,7 +95,7 @@ module.exports = function createRum({ storage, key, touch, broadcast, setAlert, 
 
   function ingest(app, body, place) {
     const now = Date.now();
-    const list = Array.isArray(body.events) ? hideDeep(body.events.slice(0, 200)) : [];
+    const list = Array.isArray(body.events) ? hideDeep(short(body.events.slice(0, 200))) : [];
     if (!list.length) return 0;
     const w = get(app);
     const { ver, ...env } = parseUa(body.ua);
