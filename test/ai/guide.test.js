@@ -166,6 +166,9 @@ test('추가 안내 뒤: 이름과 "추가 · 등록"이 나와도 하려는 말
     assert.equal(l[0], t, q); assert.ok(!l.some((x) => /외부 수신/.test(x)), '"외부 수신"은 관계없다');
   }
   for (const [q, re] of [['수집 서버 포트 바꾸는 방법', /WATCHING_PORT/], ['예비 서버 연결하는 방법', /예비 서버 연결하기/], ['에이전트 자동 업데이트 켜는 방법', /--auto-update/]]) assert.match(JSON.stringify(guide.howTo(q, () => true, true).data.설명서), re, q);
+  // 용어를 물으면 그 말의 줄을 준다. 다른 질문에는 끼어들지 않는다
+  for (const [q, re] of [['iowait 가 뭐야?', /^iowait: /], ['TPS 가 뭐야?', /^TPS: /], ['갭이 뭐야?', /^갭: /], ['데드락이 뭐야?', /^교착 상태/]]) { const d = guide.howTo(q, () => true, true).data.설명서[0]; assert.equal(d.제목, '용어', q); assert.match(d.내용, re, q); }
+  assert.notEqual(guide.howTo('로그 어디서 봐?', () => true, true).data.설명서[0].제목, '용어');
   assert.ok(!JSON.stringify(guide.howTo('이 가이드에서 아직 확인하지 못한 것', () => true, true).data.설명서).includes('아직 확인하지 못한 것'));
 });
 
