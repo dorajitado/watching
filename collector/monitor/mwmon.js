@@ -323,6 +323,11 @@ module.exports = function createMwmon(S) {
       put, test, poll,
       catalog: (admin) => ({ list: templates.all().map((t) => rawOf(t)), errors: admin ? templates.errors() : [] }),
       snapshot: () => Object.fromEntries(S.mws.map((e) => { const L = live.get(e.name); return [e.name, { ...conf(e), last: (L && L.last) || null, spark: L ? L.spark : [], firing: firingOf(e.name, alertsOf(e, tplOf(e))) }]; })),
+      // 켜진 알림이 실제로는 언제부터였는지 셈할 때 쓴다: 알림마다 켜지기까지 기다리는 시간(초)과, 지켜보기 시작한 때
+      waits(name) {
+        const e = S.mws.find((x) => x.name === name);
+        return e ? { every: e.interval, first: db.prepare('SELECT MIN(t) AS t FROM mw_samples WHERE name = ?').get(name).t, alerts: Object.fromEntries(alertsOf(e, tplOf(e)).map((a) => [keyOf(name, a.id), a.for || 0])) } : null;
+      },
       view(name, from, to) {
         const e = S.mws.find((x) => x.name === name);
         if (!e) return null;

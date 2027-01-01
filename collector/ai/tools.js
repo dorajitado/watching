@@ -53,17 +53,18 @@ function fit(data, max) {
 }
 
 const UNIT = {
-  app: { tps: '초당 요청', avg: '평균 응답(ms)', err: '에러 수', errRate: '에러율(%)', active: '처리 중인 요청' },
+  app: { tps: '초당 요청(건/초)', avg: '평균 응답(ms)', err: '에러 수(칸마다 센 수)', errRate: '에러율(%)', active: '처리 중인 요청' },
   server: { cpu: 'CPU(%)', mem: '메모리(%)', disk: '가장 찬 디스크(%)', ioUtil: '디스크 사용률(%)', iow: '디스크 대기(%)', wa: 'CPU 의 입출력 대기(%)', st: '가상 머신에 빼앗긴 CPU(%)', swap: '스왑(%)', rx: '받은 양(바이트/초)', tx: '보낸 양(바이트/초)', gpu: 'GPU(%)', gpuMem: 'GPU 메모리(%)' },
-  db: { conn: '접속 수', maxConn: '접속 한도', tps: '초당 트랜잭션', qps: '초당 쿼리', hit: '캐시 적중률(%)', active: '실행 중 세션', waiting: '락 대기 세션', idleTx: '트랜잭션을 연 채 쉬는 세션', deadlocks: '교착', slowN: '느린 쿼리 수', lag: '복제 지연(초)', down: '응답 없음', rowsRead: '읽은 줄/초', rowsWrite: '쓴 줄/초' },
+  db: { conn: '접속 수', maxConn: '접속 한도', tps: '초당 트랜잭션', qps: '초당 쿼리', hit: '캐시 적중률(%)', active: '실행 중 세션', waiting: '락 대기 세션', idleTx: '트랜잭션을 연 채 쉬는 세션', deadlocks: '교착(칸마다 센 수)', slowN: '느린 쿼리(칸마다 센 수)', lag: '복제 지연(초)', down: '응답 없음', rowsRead: '읽은 줄/초', rowsWrite: '쓴 줄/초' },
   web: { pv: '분당 페이지 뷰', load: '화면 뜨는 시간(ms)', err: '분당 화면 에러', ajaxAvg: '서버 호출 평균(ms)' },
   url: { ms: '응답시간(ms)', mx: '가장 긴 응답(ms)', up: '성공률(%)' },
-  net: { inBps: '받은 양(bps)', outBps: '보낸 양(bps)', up: '켜진 포트', down: '응답 없음', errs: '포트 에러' },
+  net: { inBps: '받은 양(bps)', outBps: '보낸 양(bps)', up: '켜진 포트', down: '응답 없음', errs: '포트 에러(칸마다 센 수)' },
 };
 // 그 DB 에만 있는 지표 (Oracle · SQL Server). 화면의 이름은 web/views/db/db-engines.js 에 있다. 여기에 없는 것은 받은 이름 그대로 준다
 const DB_MORE = { execs: '초당 SQL 실행', hardParse: '초당 하드 파싱', redo: '리두 발생량(바이트/초)', readBytes: '디스크 읽기(바이트/초)', sga: 'SGA 메모리(바이트)', pga: 'PGA 메모리(바이트)', ple: '페이지가 메모리에 머무는 시간(초)', compiles: '초당 컴파일', reads: '초당 페이지 읽기', writes: '초당 페이지 쓰기', log: '로그 쓰기(바이트/초)', mem: '쓰는 메모리(바이트)', grants: '메모리를 기다리는 쿼리' };
 const dbUnits = (rows) => ({ ...UNIT.db, ...Object.fromEntries(Object.keys(rows[0] || {}).filter((k) => k.startsWith('x_')).map((k) => [k, DB_MORE[k.slice(2)] || k.slice(2)])) });
 // 시간순 값을 요약하고 24칸으로 줄인다. 잠깐 튄 값이 사라지지 않게 가장 큰 값과 시각은 줄이기 전의 것으로 적는다
+const COUNT = /칸마다 센 수/; // 평균을 내면 뜻이 없는 것: 합계로 준다
 function series(rows, names, at) {
   const keys = Object.keys(names).filter((k) => rows.some((r) => Number.isFinite(Number(r[k])) && r[k] != null));
   if (!keys.length) return { 안내: '이 기간에 기록이 없습니다' };
@@ -71,14 +72,16 @@ function series(rows, names, at) {
   for (const k of keys) {
     const v = rows.filter((r) => r[k] != null).map((r) => [Number(r[k]), r.t]);
     const top = v.reduce((a, b) => (b[0] > a[0] ? b : a));
+    if (COUNT.test(names[k])) { 요약[names[k]] = { 합계: r2(v.reduce((a, b) => a + b[0], 0)), 가장_많은_칸: r2(top[0]), 그_시각: at(top[1]) }; continue; }
     요약[names[k]] = { 최소: r2(Math.min(...v.map((x) => x[0]))), 평균: r2(v.reduce((a, b) => a + b[0], 0) / v.length), 최대: r2(top[0]), 최대_시각: at(top[1]), 마지막: r2(v[v.length - 1][0]) };
   }
   const main = keys.filter((k) => rows.some((r) => Number(r[k]))).slice(0, 8), n = Math.max(1, Math.ceil(rows.length / 24)), 줄 = [];
   for (let i = 0; i < rows.length; i += n) {
     const part = rows.slice(i, i + n);
-    줄.push([at(part[0].t), ...main.map((k) => { const v = part.filter((r) => r[k] != null).map((r) => Number(r[k])); return v.length ? r2(v.reduce((a, b) => a + b, 0) / v.length) : null; })]);
+    줄.push([at(part[0].t), ...main.map((k) => { const v = part.filter((r) => r[k] != null).map((r) => Number(r[k])); return v.length ? r2(v.reduce((a, b) => a + b, 0) / (COUNT.test(names[k]) ? 1 : v.length)) : null; })]);
   }
-  return { 요약, 추이: { 열: ['시각', ...main.map((k) => names[k])], 줄 } };
+  const has = rows.filter((r) => keys.some((k) => r[k] != null)), sec = keys.some((k) => /초당|\/초/.test(names[k]));
+  return { 자료가_있는_때: `${at(has[0].t)} ~ ${at(has[has.length - 1].t)} (이 밖의 시간은 기록이 없어 알 수 없습니다)`, ...(sec ? { 단위: '"초당"과 "/초"는 1초에 몇인지입니다. 시간당이나 분당이 아닙니다' } : {}), 요약, 추이: { 열: ['시각', ...main.map((k) => names[k])], 줄 } };
 }
 
 class Miss extends Error {} // 모델이 고쳐서 다시 부를 수 있는 잘못
@@ -163,7 +166,7 @@ async function run(name, a, ctx) {
     const n = target(kind, text('name'));
     const ref = see(kind, n, 'dash', '추이'), say = `${n} 지표`;
     if (kind === 'db') { const { rows } = await get(`/api/db/${enc(n)}?${span}`); return give(say, ref, { 기간, ...series(rows, dbUnits(rows), at) }); }
-    if (kind === 'net') { const v = await get(`/api/net/${enc(n)}?${span}`); return give(say, ref, { 기간, ...series(v.rows, UNIT.net, at), 장비: series(v.health, { cpu: 'CPU(%)', mem: '메모리(%)', temp: '온도' }, at).요약 }); }
+    if (kind === 'net') { const v = await get(`/api/net/${enc(n)}?${span}`); return give(say, ref, { 기간, ...series(v.rows, UNIT.net, at), 장비: series(v.health, { cpu: 'CPU(%)', mem: '메모리(%)', temp: '온도(°C)' }, at).요약 }); }
     if (kind === 'job') { const v = await get(`/api/job/${enc(n)}?${span}`); return give(say, ref, { 기간, 상태: v.state, 실행_기록: v.history.slice(0, 40).map((h) => drop({ 시각: at(h.t), 걸린_ms: h.ms, 결과: h.ok ? '성공' : '실패', 종료_코드: h.code, 메모: clip(h.note, 200) })) }); }
     if (kind === 'mw') {
       const v = await get(`/api/mw/${enc(n)}?${span}`), names = Object.fromEntries(v.values.map((x) => [x.id, x.title + (x.unit ? `(${x.unit})` : '')]));
@@ -220,7 +223,7 @@ async function run(name, a, ctx) {
     const m = (d.last && d.last.m) || {}, blind = !!d.last && !d.last.down && !d.last.sessions.length && d.last.limits.includes('process');
     const full = ((d.stats && d.stats.spaces) || []).filter((x) => x.max > 0 && x.used / x.max >= 0.8).sort((x, y) => y.used / y.max - x.used / x.max);
     return give(`${n} 데이터베이스`, see('db', n, 'sessions', '세션 · 락', { at: s.t || undefined }), {
-      기간, 제품: d.info && `${d.info.engine} ${d.info.version}`, 지금: drop({ 접속: m.conn, 접속_한도: m.maxConn, 초당_쿼리: r2(m.qps), 캐시_적중률: r2(m.hit) }), 기간_요약: series(d.rows, dbUnits(d.rows), at).요약,
+      기간, 제품: d.info && `${d.info.engine} ${d.info.version}`, 지금: drop({ 접속: m.conn, 접속_한도: m.maxConn, 초당_쿼리: r2(m.qps), 캐시_적중률: r2(m.hit) }), ...(({ 자료가_있는_때, 단위, 요약 }) => ({ 자료가_있는_때, 단위, 기간_요약: 요약 }))(series(d.rows, dbUnits(d.rows), at)),
       권한_부족: blind ? '모니터링 계정의 권한이 모자라 다른 세션과 락을 볼 수 없습니다. 세션과 락이 0 으로 보여도 없다는 뜻이 아닙니다' : '',
       거의_찬_저장_공간: full.slice(0, 8).map((x) => ({ 이름: x.name, 종류: { data: '데이터', log: '로그', temp: '임시', undo: 'UNDO' }[x.kind], 사용률: r2((x.used / x.max) * 100) })),
       느린_쿼리: d.slow.slice(0, 8).map((q) => drop({ SQL: clip(sqlShape(q.shape || q.sample), 500), 횟수: q.n, 평균_ms: r2(q.avg), 최대_ms: r2(q.max), 락을_기다린_횟수: q.locked })),

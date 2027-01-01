@@ -15,7 +15,7 @@ const crypto = require('node:crypto');
 const { CLOUD, LOCAL, AiError, create } = require('./providers');
 const { DEFS, KINDS, Miss, run, fit } = require('./tools');
 const { scrub, maskText } = require('./mask');
-const { strange } = require('./numbers');
+const { strange, perSecond } = require('./numbers');
 const { mixed, mend } = require('./language');
 const { intent, fences, unmix, neat, chatty, pick, slim, MW_WORDS } = require('./guide');
 const { unseen, admit } = require('./unseen');
@@ -284,8 +284,9 @@ module.exports = function createAi(S) {
     }
     const dark = way ? null : unseen(turn.q); // 사용법을 물은 것이면 붙이지 않는다
     if (dark) found += `\n\n${dark.know}은 Watching 으로 알 수 없습니다. 이 말은 화면이 답의 앞에 따로 붙이므로 쓰지 않습니다. 그렇다거나 아니라는 쪽으로 기울여 말하지도 않습니다. 볼 수 있는 상태에서 확인한 것만 적습니다.`.replace('는은 ', '는 ');
+    const held = (x) => { const w = S.mwmon.waits(x.target.name), sec = w && w.alerts[x.key]; return { wait: Number.isFinite(sec) ? (sec + w.every) * 1000 : NaN, first: w && w.first }; };
     const mws = S.mwmon.snapshot(), labels = new Map(S.mwmon.catalog(false).list.map((x) => [x.id, x.name]));
-    const lates = way ? [] : later(S.firingList().filter((x) => x.target && S.can(me, x.target.kind, x.target.name)).map((x) => ({ ...x.target, key: x.key, since: x.since, words: [x.target.name, (S.meta.of(x.target.kind, x.target.name) || {}).alias, ...(x.target.kind === 'mw' && mws[x.target.name] ? [mws[x.target.name].tpl, labels.get(mws[x.target.name].tpl), ...(MW_WORDS[mws[x.target.name].tpl] || '').split(' ')] : [])] })), (t) => new Date(t + tz * 60000).toISOString().slice(11, 19));
+    const lates = way ? [] : later(S.firingList().filter((x) => x.target && S.can(me, x.target.kind, x.target.name)).map((x) => ({ ...x.target, key: x.key, since: x.since, ...(x.target.kind === 'mw' ? held(x) : {}), words: [x.target.name, (S.meta.of(x.target.kind, x.target.name) || {}).alias, ...(x.target.kind === 'mw' && mws[x.target.name] ? [mws[x.target.name].tpl, labels.get(mws[x.target.name].tpl), ...(MW_WORDS[mws[x.target.name].tpl] || '').split(' ')] : [])] })), (t) => new Date(t + tz * 60000).toISOString().slice(11, 19));
     if (lates.length) { const say = lates.map((x) => x.say).join('\n'); found += `\n\n알림이 켜진 순서:\n${say}`; seen.push(say); }
     const talk = conn(conf.provider, set).session({ system: SYSTEM, tools: DEFS, history: scrub(history), user: maskText(user) + found });
     const early = []; // 조회를 부르면서 함께 쓴 글
@@ -316,7 +317,7 @@ module.exports = function createAi(S) {
           }).catch((e) => { if (job.abort.signal.aborted) throw e; return text; }); // 고치지 못하면 쓴 그대로 보여 준다
           who();
         }
-        text = order(text, lates);
+        text = order(perSecond(text, seen), lates);
         if (dark) text = admit(text, dark, turn.q);
         const odd = strange(text, seen);
         Object.assign(turn, { state: 'done', answer: text.slice(0, 30000), ...(odd.length ? { odd } : {}), ...(r.cut ? { cut: true } : {}), ...(mixed(text, turn.q, all).length ? { mixed: true } : {}) });

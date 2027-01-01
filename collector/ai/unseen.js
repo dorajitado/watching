@@ -39,8 +39,8 @@ const RULES = new Map(TOPICS.filter((t) => t.body).map((t) => [t, ENDS.map(([e, 
 // "해킹의 징후보다는 배포 문제" : 아닌 쪽으로 기울인 말
 const LEAN = [/(?<![가-힣])(?:해킹|침입|침투|유출|공격)(?:의|이라기|이)?\s?(?:흔적|정황|징후|증거|문제)?보다는?(?=\s)/g, '침입이나 유출이 있었는지는 알 수 없지만,'];
 // 해킹 · 침입을 말한 뒤 바로 부정하면 말이 어떻든 아닌 쪽으로 기울인 것이다. 그 마디만 모른다는 말로 바꾸고 앞뒤의 근거는 둔다
-const LEANED = /(?<![가-힣])(?<!(?:메모리|커넥션|연결|세션|스레드) )(?:해킹|해커|침입|침투|유출|악성\s?코드)(?!\s?(?:탐지|방지|차단|여부))[^,.!?\n]{0,40}?(?:보다는|아닌|아니라|아니고|아니며|아닙니다|없이|없는|없고|없었고|없으며|없었으며|없지만|없으나|없습니다|없었습니다|않은|않고|않았고|않으며|않았으며|않지만|않았지만|않으나|않았으나|않습니다|않았습니다)(?![가-힣])(?:\s(?:것으로|듯)\s?[가-힣]+)?(?=([,.!?]|\s*\[R|\s*$)?)/g;
-const level = (s, t) => s.replace(LEANED, (m, end) => (/알\s?수|여부|확인하|직접|되면|당하면/.test(m) ? m : `${t.know} 알 수 ${end === undefined || end === ',' ? '없지만' : '없습니다'}`)).replace(/(알 수 없지만)(,?)\s*/g, '$1$2 ');
+const LEANED = /(?<![가-힣])(?<!(?:메모리|커넥션|연결|세션|스레드) )(?:해킹|해커|침입|침투|유출|악성\s?코드)(?!\s?(?:탐지|방지|차단|여부))(?:[가-힣\s]{0,12}?|[^,.!?\n]{0,30}?(?:흔적|증거|징후|정황|시도|근거)[은는이가을를의]?\s?(?:[가-힣]+\s){0,2}?)(?:보다는|아닌|아니라|아니고|아니며|아닙니다|없이|없는|없고|없었고|없으며|없었으며|없지만|없으나|없습니다|없었습니다|않은|않고|않았고|않으며|않았으며|않지만|않았지만|않으나|않았으나|않습니다|않았습니다)(?![가-힣])(?:\s(?:것으로|듯)\s?[가-힣]+)?(?=([,.!?]|\s*\[R|\s*$)?)/g;
+const level = (s, t) => s.replace(LEANED, (m, end) => (/알\s?수|여부|확인하|직접|의심|되면|면\s/.test(m) ? m : `${t.know} 알 수 ${end === undefined || end === ',' ? '없지만' : '없습니다'}`)).replace(/(알 수 없지만)(,?)\s*/g, '$1$2 ');
 // 붙이는 안내와 거의 같은 문장인지: 두 글자씩 끊어 겹치는 정도를 본다
 const pairs = (s) => { const t = s.toLowerCase().replace(/[^가-힣a-z0-9]/g, ''); return new Set(Array.from({ length: Math.max(0, t.length - 1) }, (_, i) => t.slice(i, i + 2))); };
 const same = (a, b) => { const y = pairs(b); return pairs(a).size >= 6 && a.split(/,\s*/).every((c) => { const x = pairs(c); let n = 0; for (const k of x) if (y.has(k)) n++; return n >= x.size * 0.8; }); };
@@ -52,6 +52,7 @@ function admit(text, t, q) {
     if (/^\s*(?:```|~~~)/.test(l)) { code = !code; return [l]; }
     if (code || /^\s*(?:#|$)/.test(l)) return [l];
     let s = l; if (RULES.has(t)) for (const [re, to] of RULES.get(t)) s = s.replace(re, (m, ...r) => (t.free.test(s.slice(0, r.find((x) => typeof x === 'number'))) || t.subj.test(m) ? (/^\s/.exec(m) || [''])[0] + `${t.know} ${to}` : m));
+    if (!/[가-힣]/.test(s) && !/cannot|can't|unable|whether|unknown/i.test(s)) s = s.replace(t.know.startsWith('침입') ? /[^.!?\n]*\b(?:no|not|never|\w+n't)\b[^.!?\n]{0,30}\b(?:hack\w*|breach\w*|intru\w+|leak\w*|compromised)\b[^.!?\n]*/gi : t.know.startsWith('데이터') ? /[^.!?\n]*\b(?:no|not|never|\w+n't)\b[^.!?\n]{0,30}\b(?:deleted|lost|missing|gone|removed|loss)\b[^.!?\n]*/gi : /(?!)/, (m) => `${/^\s*(?:[-*]\s+)?/.exec(m)[0]}Watching cannot tell this`);
     if (t.know.startsWith('침입')) s = level(s.replace(...LEAN), t);
     const m = /^(\s*(?:[-*>]\s+|\d+[.)]\s+)?)([\s\S]*)$/.exec(s), parts = m[2].split(/(?<=[.!?])\s+(?!\[R)/), kept = /^\s*\d/.test(m[1]) ? parts : parts.filter((p) => !again(p));
     return kept.length === parts.length ? [s] : kept.length ? [m[1] + kept.join(' ')] : [];

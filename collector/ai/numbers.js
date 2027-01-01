@@ -21,4 +21,14 @@ function strange(answer, seen) {
   const plain = String(answer).replace(/```[\s\S]*?(?:```|$)/g, ' ').replace(/`[^`]*`/g, ' ');
   return [...new Set(numbers(plain).filter(([n, , by]) => n >= 1000 && !near(n, by)).map(([, s]) => s))].slice(0, 5);
 }
-module.exports = { strange };
+// 1초에 몇인지인 값을 "시간당 200건"처럼 적은 것을 바로잡는다. 그 수가 초당 지표에 그대로 있고 분당 지표에는 없을 때만이다
+function perSecond(text, seen) {
+  const sec = new Set(), min = new Set();
+  for (const s of seen) for (const [, label, body] of String(s).matchAll(/"([^"]{1,80})":\{("최소":[^{}]*)\}/g)) {
+    const to = /초당|\/초/.test(label) ? sec : /분당|시간당/.test(label) ? min : null;
+    if (to) for (const m of body.replace(/:"[^"]*"/g, ':0').matchAll(/:(\d+(?:\.\d+)?)/g)) if (Number(m[1]) > 0) to.add(Number(m[1]));
+  }
+  const near = (set, n) => [...set].some((h) => Math.abs(h - n) <= Math.max(h * 0.01, 0.005));
+  return sec.size ? String(text).replace(/(시간당|분당|매시간|매분)((?:\s?(?:평균|최대|최소|약|대략|현재))*\s?)(\d[\d,]*(?:\.\d+)?)/g, (m, u, mid, n) => { const v = Number(n.replace(/,/g, '')); return near(sec, v) && !near(min, v) ? `초당${mid}${n}` : m; }) : text;
+}
+module.exports = { strange, perSecond };
