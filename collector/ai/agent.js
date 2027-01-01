@@ -188,7 +188,7 @@ module.exports = function createAi(S) {
     const tz = int(b.tz, 540, [-840, 840]), f = Number(o.from), t = Number(o.to);
     const win = f > 1e12 && t > f && t <= now + 60000 ? { from: Math.max(f, t - 7 * DAY), to: Math.min(t, now) } : { from: now - 1800000, to: now };
     const about = ok || o.title ? { ...(ok ? { kind: o.kind, name: String(o.name), page: line(o.page, 20) } : {}), ...(o.title ? { title: line(o.title, 300) } : {}), ...(/^[0-9a-f]{12}$/.test(o.tx) ? { tx: o.tx } : {}) } : null;
-    const turn = { q: text, about, t: now, state: 'run', steps: [], refs: {}, use: { in: 0, out: 0 } };
+    const turn = { q: hide(text), about, t: now, state: 'run', steps: [], refs: {}, use: { in: 0, out: 0 } };
     chat.turns.push(turn);
     const job = { chat, turn, me: me.name, sig: `${me.role}|${sigOf(me)}`, ip, tz, win, abort: new AbortController(), why: '' };
     jobs.set(chat.id, job);

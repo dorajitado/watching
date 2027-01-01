@@ -3,7 +3,7 @@ const { dec } = require('../core/clean');
 const { callerOf } = require('../app/caller');
 const { openStream } = require('./send');
 const live = require('../core/live');
-const { hideDeep } = require('../core/secrets');
+const { hide, hideDeep } = require('../core/secrets');
 
 module.exports = function createReadRoutes(S) {
   const { PORT, project, HOST, lanIps, tlsFiles, SCHEME, tlsInfo, RETENTION_MS, storage, auth, targets, servers, apps, games, txById, urlChecks, events, clients, scoped, can, txPoint, publicRules, anomaly, otelMore, report, ops, logs, releases, dbmon, netmon, sourcemaps, funnelsOf, geo, TRUST_PROXY, rum, customState, topology, rtInfo, sendJson, PASS } = S;
@@ -22,7 +22,7 @@ module.exports = function createReadRoutes(S) {
   function snapshot(me, open) {
     const now = Date.now(), cut = live.pick(servers, apps, open, now);
     const out = { now, full: cut.all, open: open || '', mute: S.muteState(), meta: S.meta.view(me), targets: [...targets.values()], events, servers: {}, apps: {}, games: {}, urls: {}, webs: rum.snapshot(), dbs: dbmon.snapshot(), nets: netmon.snapshot(), mws: S.mwmon.snapshot(), jobs: S.jobmon.snapshot() };
-    for (const u of S.urls) out.urls[u.name] = { url: u.url, interval: u.interval, slowMs: u.slow || 0, expect: u.expect || '', off: !!u.off, checks: urlChecks.get(u.name) || [] };
+    for (const u of S.urls) out.urls[u.name] = { url: me.role === 'admin' ? u.url : hide(u.url), interval: u.interval, slowMs: u.slow || 0, expect: u.expect || '', off: !!u.off, checks: urlChecks.get(u.name) || [] };
     for (const [n, s] of servers) if (can(me, 'server', n)) out.servers[n] = { ...s, samples: cut.samplesOf(n, s) };
     for (const [n, a] of apps) if (can(me, 'app', n)) out.apps[n] = { tx: cut.txOf(n, a).map(txPoint), stats: a.stats, active: a.active, topology: S.seeEdges(me, topology(n, a)), home: S.homeOf(n) };
     for (const [n, g] of games) out.games[n] = { series: g.series, frames: g.frames, spikes: g.spikes, logs: g.logs, spans: g.spans, notes: g.notes };
@@ -43,7 +43,7 @@ module.exports = function createReadRoutes(S) {
   const when = (v) => { const n = Number(v); return Number.isFinite(n) && n > 0 && n < 1e14 ? n : 0; };
 
   // 가리기 전에 저장한 기록(에러 · SQL · 알림 · 작업의 출력)이 있을 수 있어, 기록을 보여 주는 조회는 내보낼 때 한 번 더 가린다. 설정을 읽는 조회는 저장할 때 값이 바뀌지 않게 뺀다
-  const RECORDS = /^\/api\/(?:events|incidents|firing|history|url-checks|report|checkup|send-log|(?:trace|rum|diag|db-cmd|job)\/|db\/|app\/[^/]+\/(?:stats|trend|tx|services|errors|map|range|releases|runtime|profile|live)$|web\/[^/]+\/(?:summary|list|sessions|session|releases)$)/;
+  const RECORDS = /^\/api\/(?:events|incidents|firing|history|url-checks|report|checkup|send-log|(?:trace|rum|diag|db-cmd|job)\/|db\/|app\/[^/]+\/(?:stats|trend|tx|services|errors|map|range|releases|runtime|profile|live)$|web\/[^/]+\/(?:summary|list|sessions|session|paths|releases)$)/;
 
   // 처리했으면 그 결과를, 맡는 주소가 아니면 PASS 를 돌려준다 (그러면 화면 파일을 찾는다)
   function readRoutes(req, res, url, me) {
@@ -196,7 +196,7 @@ module.exports = function createReadRoutes(S) {
       pr.mail = blank(pr.mail);
       pr.notify = { ...pr.notify, routes: [] };
       pr.overrides = Object.fromEntries(Object.entries(pr.overrides || {}).filter(([k]) => { const i = k.indexOf(':'); return can(me, k.slice(0, i), k.slice(i + 1)); }));
-      return sendJson(res, 200, { rules: pr, urls: S.urls.filter((u) => can(me, 'url', u.name)), watches: S.watches.filter((w) => can(me, 'server', w.server || w.agent || w.target || '')), webhookLast: null, mailLast: null });
+      return sendJson(res, 200, { rules: pr, urls: S.urls.filter((u) => can(me, 'url', u.name)).map((u) => ({ ...u, url: hide(u.url) })), watches: S.watches.filter((w) => can(me, 'server', w.server || w.agent || w.target || '')), webhookLast: null, mailLast: null });
     }
 
     // "대상 추가" 안내에 쓰는 값

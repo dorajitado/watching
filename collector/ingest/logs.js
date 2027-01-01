@@ -242,14 +242,14 @@ module.exports = function createLogs({ storage, setAlert, txFind }) {
     const before = Math.max(0, Math.round(Number(p.before)) || 0);
     const rows = db.prepare(`SELECT id, t, src, lv, tx, msg, kind, name FROM logs WHERE ${Q}${before ? ' AND id < ?' : ''} ORDER BY id DESC LIMIT ?`).all(...args, ...(before ? [before] : []), limit);
     if (p.tx) return { rows: rows.reverse(), total: rows.length };
-    for (const r of rows) { const { f, a } = W.read(r.msg, planOf(r.kind, r.name, r.src).how); if (a && a.route === a.path) delete f.route; if (Object.keys(f).length) r.f = f; if (a) r.web = 1; }
+    for (const r of rows) { r.msg = hide(r.msg); const { f, a } = W.read(r.msg, planOf(r.kind, r.name, r.src).how); if (a && a.route === a.path) delete f.route; if (Object.keys(f).length) r.f = f; if (a) r.web = 1; }
     const [from, to] = range;
     // by: 이 항목의 값이 무엇이 많은지 (조건에 맞는 최근 2만 줄에서)
     if (p.by) {
       const by = new Map(); let n = 0, num = 0, sum = 0, max = -Infinity;
       for (const r of db.prepare(`SELECT kind, name, src, msg FROM logs WHERE ${Q} ORDER BY id DESC LIMIT 20000`).iterate(...args)) {
         n++;
-        const v = F.pick(W.read(r.msg, planOf(r.kind, r.name, r.src).how).f, String(p.by)); if (v == null) continue;
+        const v = F.pick(W.read(hide(r.msg), planOf(r.kind, r.name, r.src).how).f, String(p.by)); if (v == null) continue;
         by.set(v, (by.get(v) || 0) + 1);
         if (typeof v === 'number') { num++; sum += v; if (v > max) max = v; }
       }

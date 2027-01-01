@@ -10,7 +10,7 @@
 //   - 요약(시각·서비스·응답시간·에러)은 전부 남긴다 → 검색과 통계가 정확하다
 //   - 구간 상세(SQL·외부 호출)는 에러, 느린 요청(300ms 이상), 그 밖에는 10건 중 1건만 남긴다
 //   - SQL별 통계는 분 단위로 따로 합산해 두므로 표본과 무관하게 정확하다
-const { hide, hideDeep } = require('../core/secrets');
+const { hide, hideDeep, hideStep } = require('../core/secrets');
 const fs = require('node:fs');
 const { errKey } = require('../app/errkey');
 const diskPct = require('../core/disk');
@@ -107,7 +107,7 @@ const fromJson = {
 const fullAt = new Map(); // 서버 → 전체를 적은 때
 // 상세(구간)를 남기지 않은 요청: 열에 있는 것만으로 되살린다
 const { withLeaves } = require('../app/trace.js');
-const oldTx = (x) => hideDeep(x, false); // 가리기 전에 저장한 요청
+const oldTx = (x) => hideDeep({ ...x, steps: Array.isArray(x.steps) ? x.steps.map(hideStep) : x.steps }, false); // 가리기 전에 저장한 요청
 const slimTx = (r) => ({ id: r.id, agent: r.name, service: r.service, start: r.t_end - r.elapsed, end: r.t_end, elapsed: r.elapsed, error: r.error, trace: r.trace || undefined, parent: r.parent || undefined, http: r.url ? { m: /^[A-Z]+ /.test(r.service || '') ? r.service.split(' ')[0] : 'GET', url: r.url, st: r.st || undefined } : undefined, sqlTime: r.sql_time, sqlCount: 0, apiTime: r.api_time, steps: [], sampledOut: true, inst: r.inst || undefined });
 function sampleJson(m) {
   const at = fullAt.get(m.agent) || 0;

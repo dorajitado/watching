@@ -1,5 +1,5 @@
 // 밖에서 온 값을 믿을 수 있는 모양으로 다듬는 함수들. 상태가 없어서 따로 떼어 시험할 수 있다.
-const { hide, hideSame, hideParams, hideRows } = require('./secrets');
+const { hide, hideSame, hideStep } = require('./secrets');
 
 // 같은 PC 에서 직접 온 요청만 "이 PC" 로 본다. 같은 PC 의 프록시(nginx 등)를 거친 요청은 밖에서 온 것일 수 있으므로 키 · 로그인 검사를 건너뛰지 않는다.
 const viaProxy = (req) => !!(req.headers['x-forwarded-for'] || req.headers.forwarded || req.headers['x-real-ip'] || req.headers.via);
@@ -105,7 +105,7 @@ function cleanStack(v) {
 }
 // 처리 중인 요청 한 건
 function cleanActive(a) {
-  const o = { id: String(a.id == null ? '' : a.id).slice(0, 64), service: String(a.service == null ? '' : a.service).slice(0, 300), elapsed: Math.max(0, num(a.elapsed)), step: hideSame(String(a.step == null ? '' : a.step).slice(0, 2100)) };
+  const o = { id: String(a.id == null ? '' : a.id).slice(0, 64), service: hideSame(String(a.service == null ? '' : a.service).slice(0, 300)), elapsed: Math.max(0, num(a.elapsed)), step: hideSame(String(a.step == null ? '' : a.step).slice(0, 2100)) };
   for (const k of ['start', 'sqlCount', 'apiCount']) if (a[k] != null) o[k] = Math.max(0, num(a[k]));
   for (const [k, max] of [['on', 200], ['ip', 64], ['fwd', 500], ['trace', 32], ['th', 120]]) if (typeof a[k] === 'string' && a[k]) o[k] = a[k].slice(0, max);
   const stk = cleanStack(a.stk);
@@ -119,19 +119,16 @@ function cleanTx(x) {
   const end = num(x.end, Date.now());
   const elapsed = Math.min(86400000, Math.max(0, num(x.elapsed))); // 하루를 넘는 값은 잘못된 값으로 본다
   const steps = (Array.isArray(x.steps) ? x.steps : []).filter((st) => st && typeof st === 'object' && !Array.isArray(st)).slice(0, 500).map((st) => ({
-    ...st, t: String(st.t || 'method').slice(0, 20), name: hideSame(String(st.name == null ? '' : st.name).slice(0, 20000)), target: st.target == null ? undefined : hideSame(String(st.target).slice(0, 200)),
-    off: Math.max(0, num(st.off)), el: Math.max(0, num(st.el)), err: st.err == null || st.err === false ? null : hide(String(st.err).slice(0, 2000)),
+    ...st, t: String(st.t || 'method').slice(0, 20), name: String(st.name == null ? '' : st.name).slice(0, 20000), target: st.target == null ? undefined : String(st.target).slice(0, 200),
+    off: Math.max(0, num(st.off)), el: Math.max(0, num(st.el)), err: st.err == null || st.err === false ? null : String(st.err).slice(0, 2000),
   }));
   steps.forEach((st, i) => {
     numKeys(st);
-    const sql = typeof st.raw === 'string' ? st.raw : st.name;
-    for (const k of ['raw', 'stack']) if (typeof st[k] === 'string') st[k] = hide(st[k]);
-    if (st.preview) st.preview = hideRows(st.preview);
     if (st.p !== undefined && !(Number.isInteger(st.p) && st.p >= 0 && st.p < i)) delete st.p; // 이 구간을 부른 함수의 번호: 반드시 앞에 있다 (서로를 가리켜 화면이 끝없이 돌지 않게)
     if (st.kind !== undefined && !['redis', 'mongodb', 'rabbitmq', 'kafka'].includes(st.kind)) delete st.kind;
     if (st.src !== undefined) st.src = String(st.src).slice(0, 300);
     if (st.params !== undefined) st.params = Array.isArray(st.params) ? st.params.slice(0, 50).map((v) => (v == null || typeof v === 'number' || typeof v === 'boolean' ? v : String(typeof v === 'object' ? JSON.stringify(v) : v).slice(0, 400))) : undefined;
-    if (st.params) st.params = hideParams(sql, st.params).map((v) => (typeof v === 'string' ? hide(v) : v));
+    Object.assign(st, hideStep(st));
   });
   const stk = (Array.isArray(x.stk) ? x.stk : []).slice(0, 20).map(cleanStack).filter(Boolean);
   for (const k of ['ip', 'fwd', 'from', 'parent']) if (x[k] != null) x[k] = typeof x[k] === 'string' ? x[k].slice(0, k === 'fwd' ? 500 : 64) : undefined;
