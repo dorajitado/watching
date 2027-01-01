@@ -148,7 +148,7 @@
   // 근거: 그때의 그 화면을 연다
   function openRef(r) {
     if (matchMedia('(max-width: 1100px)').matches) show(false);
-    if (r.kind === 'add') { go('add', ''); if (r.add) { if (r.add.tpl) window.openTpl(r.add.tpl); else window.openAdd(r.add.kind, r.add.sample, r.add.db); } return; }
+    if (r.kind === 'add') { go('add', ''); if (r.add) { if (r.add.tpl) window.openTpl(r.add.tpl); else window.openAdd(r.add.kind, r.add.sample, r.add.db, r.add); } return; }
     if (!MENUS[r.kind]) return go(r.kind, '');
     if (!D.targets.has(`${r.kind}:${r.name}`)) return tell('이 대상은 지금 목록에 없습니다');
     if (r.from) setPeriod({ from: r.from, to: r.to });

@@ -35,7 +35,7 @@
   const ui = { seg, code, field, step, more, head };
 
   // ---------- 시작 ----------
-  window.openAdd = (kind, sample, dbType) => {
+  window.openAdd = (kind, sample, dbType, where) => { // where: AI 조사가 안내한 곳과 운영체제. 안내와 같은 명령이 나오게 한다
     const p = P();
     S = {
       kind, place: 'here', os: (p.platform ? p.platform === 'win32' : /Windows/.test(navigator.userAgent)) ? 'win' : 'unix', addr: '', name: '', named: false, cmd: '', sample: sample || 'java',
@@ -43,6 +43,7 @@
       opened: Date.now(), was: new Set([...D.targets.values()].filter((t) => t.kind === kind && alive(t)).map((t) => t.name)), found: '', rejected: null,
     };
     if (!LOCAL.test(location.hostname) || kind === 'web') S.place = 'other';
+    if (where && ['here', 'docker', 'other'].includes(where.place)) { S.place = where.place; S.os = where.os === 'win' ? 'win' : 'unix'; }
     S.addr = addrOf(S.place);
     G = AddGuide.create(S, { P, esc, ui });
     draw();

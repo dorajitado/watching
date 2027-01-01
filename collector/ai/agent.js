@@ -15,7 +15,7 @@ const { DEFS, KINDS, Miss, run, fit } = require('./tools');
 const { scrub, maskText } = require('./mask');
 const { strange } = require('./numbers');
 const { mixed, mend } = require('./language');
-const { intent, fences, unmix, slim } = require('./guide');
+const { intent, fences, unmix, neat, pick, slim } = require('./guide');
 const SYSTEM = require('./prompt');
 
 const DAY = 86400000, KEEP = 30 * DAY;
@@ -236,7 +236,7 @@ module.exports = function createAi(S) {
       turn.steps.push(step);
       try {
         const cur = who(), x = await run(name, args, { S, me: cur, tz, win, ask: (p) => ask(cur, p, job.ip) }), id = `R${++ref}`;
-        turn.refs[id] = x.ref; done.set(`${name} ${JSON.stringify(args)}`, id);
+        turn.refs[id] = ['add_guide', 'how_to', 'connections'].includes(name) ? { ...x.ref, guide: true } : x.ref; done.set(`${name} ${JSON.stringify(args)}`, id);
         Object.assign(step, { say: x.say, ref: id, state: 'done' });
         return [{ ref: id, 남은_조회: most - used, ...fit(x.ours ? slim(x.data, room) : x.data, room) }, false, x.ours];
       } catch (e) {
@@ -252,14 +252,21 @@ module.exports = function createAi(S) {
       const callers = new Set([...apps].flatMap((n) => (S.apps.has(n) ? S.topology(n, S.apps.get(n)) : [])).filter((e) => e.kind === 'app' && e.from !== e.to && apps.has(e.to)).map((e) => e.from));
       return f.find((x) => x.kind === 'app' && !callers.has(x.name)) || f.find((x) => x.kind === 'app') || f.find((x) => x.kind === 'db') || f.find((x) => x.kind === 'server');
     };
+    // "redis 메모리 꽉 찼어": 이름 대신 제품을 말했으면 그 제품의 대상을 본다. 여럿이면 알림이 켜진 것이 먼저다
+    const product = () => {
+      const p = pick(turn.q, S.mwmon.catalog(false).list); if (!p || !(p.tpl || p.db)) return null;
+      const all = p.tpl ? S.mwmon.snapshot() : S.dbmon.snapshot(), is = (x) => (p.tpl ? x.tpl === p.tpl : x.last && (p.db === 'pg' ? 'postgresql' : p.db === 'maria' ? 'mysql' : p.db) === x.last.engine), on = new Set(S.firingList().filter((f) => f.target).map((f) => `${f.target.kind}:${f.target.name}`)), k = p.tpl ? 'mw' : 'db';
+      const l = Object.keys(all).filter((n) => is(all[n]) && S.targets.has(`${k}:${n}`) && S.can(me, k, n)); return l.length ? { kind: k, name: l.find((n) => on.has(`${k}:${n}`)) || l[0] } : null;
+    };
     // 로컬 모델은 무엇을 볼지 고르는 힘이 약해 배포 · 앞뒤의 로그를 빠뜨리기 쉽다. 처음 묻는 것이면 기본 자료를 먼저 모아 함께 준다.
     // 사용법이나 대상 추가를 묻는 것이면 이어서 물은 것이라도 그 안내를 챙겨 준다
     let found = '';
     const before = chat.turns.at(-2), told = before && Object.values(before.refs).find((r) => r.kind === 'add' && r.add), way = local ? intent(turn.q, S.mwmon.catalog(false).list, told ? { name: told.label.replace('대상 추가 · ', ''), q: before.q } : null) : null;
-    if (way || (local && !history.length)) {
-      const hit = a && a.kind ? a : [...S.targets.values()].filter((t) => S.can(me, t.kind, t.name) && [t.name, (S.meta.of(t.kind, t.name) || {}).alias].some((n) => n && n.length > 1 && turn.q.includes(n))).sort((x, y) => ['app', 'db', 'server'].indexOf(y.kind) - ['app', 'db', 'server'].indexOf(x.kind)).pop() || alerted();
+    // 바로 앞이 사용법이었으면 조사는 이제 처음이다. 이때도 기본 자료가 없으면 엉뚱한 것만 보고 "이상이 없다"고 하기 쉽다
+    if (way || (local && (!history.length || (before && Object.values(before.refs).every((r) => r.guide))))) {
+      const named = [...S.targets.values()].filter((t) => S.can(me, t.kind, t.name) && [t.name, (S.meta.of(t.kind, t.name) || {}).alias].some((n) => n && n.length > 1 && turn.q.includes(n))).sort((x, y) => ['app', 'db', 'server'].indexOf(y.kind) - ['app', 'db', 'server'].indexOf(x.kind)).pop(), hit = named || product() || (a && a.kind ? a : alerted());
       const n = hit && hit.name, kind = hit && hit.kind, got = [];
-      const plan = way ? [...(way.add ? [['add_guide', { what: way.what || turn.q, ...(way.os ? { os: way.os } : {}), ...(way.place ? { place: way.place } : {}) }]] : []), ...(way.lost ? [['connections', {}]] : []), ...(way.how ? [['how_to', { question: turn.q }]] : [])] : [['overview', {}], ...(a && a.tx ? [['request_detail', { id: a.tx }]] : []), ...(kind === 'app' ? [['releases', { name: n }], ['app_stats', { name: n }], ['logs', { kind, name: n, level: 'warn' }]] : kind === 'db' ? [['database', { name: n }]] : kind === 'server' ? [['metrics', { kind, name: n }], ['logs', { kind, name: n, level: 'warn' }]] : [])];
+      const plan = way ? [...(way.add ? [['add_guide', { what: way.what || turn.q, ...(way.os ? { os: way.os } : {}), ...(way.place ? { place: way.place } : {}) }]] : []), ...(way.lost ? [['connections', {}]] : []), ...(way.how ? [['how_to', { question: turn.q }]] : [])] : [['overview', {}], ...(a && a.tx ? [['request_detail', { id: a.tx }]] : []), ...(kind === 'app' ? [['releases', { name: n }], ['app_stats', { name: n }], ['logs', { kind, name: n, level: 'warn' }]] : kind === 'db' ? [['database', { name: n }]] : kind === 'server' ? [['metrics', { kind, name: n }], ['logs', { kind, name: n, level: 'warn' }]] : ['mw', 'url', 'net', 'job'].includes(kind) ? [['metrics', { kind, name: n }]] : [])];
       size = (SYSTEM.length + JSON.stringify(DEFS).length + user.length) / 2;
       for (const [name, args] of plan) {
         if (used >= most - 2 || size > set.ctx * 0.5) break; // 스스로 더 볼 자리를 남긴다
@@ -286,7 +293,7 @@ module.exports = function createAi(S) {
         const parts = early.filter((x) => /^#{1,4}\s/m.test(x) && !text.includes(/^#{1,4}\s.*/m.exec(x)[0].trim()));
         text = [...new Set(parts), text].join('\n\n');
         const known = new Set(chat.turns.flatMap((t) => Object.keys(t.refs)));
-        text = refs(fences(text), known).trim();
+        text = neat(refs(fences(text), known).trim(), seen.join('\n'));
         if (Object.values(turn.refs).some((x) => x.kind === 'add' || x.go)) text = unmix(text);
         const all = [...seen, chat.turns.map((t) => t.q).join('\n')];
         if (mixed(text, turn.q, all).length && !spent()) {
