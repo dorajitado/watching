@@ -331,6 +331,16 @@ module.exports = function createAlerts(S) {
   let customRules = cleanCustom(storage.getSetting('customRules'));
   const counts = new Map(); // "몇 번" 조건: 알림 이름표 → { 지금 넘어 있나, 넘은 때들 }
   const inRule = (want, kind, name) => { if (!want || want === name) return true; if (!want.startsWith('group:')) return false; const m = S.meta.of(kind, name); return !!m && m.group === want.slice(6); };
+  // 대상 하나에 걸리는 조건 ("설정" 탭). 다른 대상이 울리는지는 넣지 않는다
+  S.customRulesOf = (kind, name) => customRules.filter((r) => r.kind === kind && inRule(r.target, kind, name)).map(({ id, target, ...r }) => ({ ...r, own: target === name }));
+  // 대상 하나에 지금 쓰이는 기본 알림 기준: [항목, 기준, 이 대상에만 따로 정한 것인가]
+  S.baseRulesOf = (kind, name) => {
+    const own = S.rules.overrides[`${kind}:${name}`] || {}, t = targets.get(`${kind}:${name}`);
+    const out = Object.keys(S.rules[kind] || {}).map((k) => ({ k, ...ruleOf(kind, name, k), own: !!own[k] }));
+    // OpenTelemetry 앱은 조용한 것이 정상이라 끊김을 알리지 않고, 처리 중인 요청 수도 보내지 않는다
+    if (kind === 'app' && t && t.os === 'otel') return out.filter((r) => r.k !== 'active');
+    return [...out, { k: 'silent', ...S.rules.silent, own: false }];
+  };
   const customKey = (r, name) => `custom:${r.id}:${name}`;
   S.svcRules = (name) => [...new Set(customRules.filter((r) => r.svc && r.on !== false && r.kind === 'app' && r.target === name).map((r) => r.svc))];
   function checkCustom(kind, name, values, svc = '') {

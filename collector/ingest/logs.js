@@ -127,9 +127,10 @@ module.exports = function createLogs({ storage, setAlert, txFind }) {
   compile();
   // 규칙·대상별: 마지막으로 걸린 시각과 최근 1분 동안 걸린 횟수
   const hits = new Map();
+  const fits = (r, kind, name) => !(r.kind ? r.kind !== kind : kind === 'mw') && (!r.target || r.target === name);
   const check = (kind, name, line) => {
     for (const m of matchers) {
-      if ((m.r.kind ? m.r.kind !== kind : kind === 'mw') || (m.r.target && m.r.target !== name)) continue;
+      if (!fits(m.r, kind, name)) continue;
       if (!m.test(line.msg)) continue;
       const key = `log:${m.r.id}:${kind}:${name}`;
       const h = hits.get(key) || { n: 0, first: Date.now(), rule: m.r, kind, name };
@@ -328,6 +329,7 @@ module.exports = function createLogs({ storage, setAlert, txFind }) {
     forget: () => { seen = null; },
     around,
     search,
+    rulesOf: (kind, name) => rules.filter((r) => fits(r, kind, name)).map((r) => ({ name: r.name, pattern: r.pattern, regex: r.regex, level: r.level, on: r.on, own: !!r.target })),
     rules: () => rules.map((r) => ({ ...r, firing: [...hits.entries()].filter(([k]) => k.startsWith(`log:${r.id}:`)).map(([, h]) => ({ kind: h.kind, name: h.name, n: h.n, sample: h.sample })) })),
     setRules(list) {
       const next = cleanRules(list);
