@@ -161,9 +161,10 @@ const noKey = (s) => s.replace(/\\\n\s*/g, ' ').split('\n').map((l) => (/<(?:키
 let DOCS = null;
 function docs() {
   if (DOCS) return DOCS;
-  const out = [], put = (from, title, body, head) => { if (body.length > 20 && !/의 구성$|^(폴더|문서|목차)$|아직 확인되지 않은/.test(title)) out.push({ title, body: clip(noKey(body), 1600), from, head, also: head && same(head) }); };
+  const out = [], put = (from, title, body, head) => { if (body.length > 20 && !/의 구성$|^(폴더|문서|목차)$|아직 확인하지 못한/.test(title)) out.push({ title, body: clip(noKey(body), 1600), from, head, also: head && same(head) }); };
   const file = (f) => { try { return fs.readFileSync(path.join(ROOT, f), 'utf8'); } catch { return ''; } };
-  for (const c of GuideMd.IDS) for (const x of GuideMd.sections(file(`web/guide/${c}.md`), c)) put('사용자 가이드', x.title === x.top ? x.title : `${x.top} > ${x.title}`, x.text, x.title);
+  // 장의 짧은 머리글은 답이 되지 못하면서 "서버" 같은 제목만으로 앞자리를 차지한다. 용어 표도 제목으로는 찾지 않는다
+  for (const c of GuideMd.IDS) for (const x of GuideMd.sections(file(`web/guide/${c}.md`), c)) if (x.title !== x.top || x.text.length > 300) put('사용자 가이드', c === 'words' || x.title === x.top ? x.top : `${x.top} > ${x.title}`, x.text, c === 'words' ? '' : x.title);
   let fence = false, cur = null, top = '';
   for (const l of file('README.md').split('\n')) {
     if (/^```/.test(l)) fence = !fence;
@@ -216,7 +217,7 @@ function find(q, list, n) {
   }).filter(([p]) => p > 4).sort((a, b) => !!(b[2] || b[3]) - !!(a[2] || a[3]) || b[2] - a[2] || b[0] - a[0]).slice(0, n); // 묻는 말이나 화면의 이름이 맞은 것이 낱말만 겹친 것보다 먼저다
 }
 function howTo(q, open, admin = true) {
-  const places = PLACES.filter((p) => (!p.page || open(p.page)) && (admin || !p.adminOnly)), got = find(q, places, 4), doc = find(q, docs(), 3).map(([, d]) => d);
+  const places = PLACES.filter((p) => (!p.page || open(p.page)) && (admin || !p.adminOnly)), got = find(q, places, 4), doc = find(q, docs(), 4).map(([, d]) => d);
   // 맞다고 볼 근거가 약하면 그 화면이라고 말하지 않는다
   const sure = got.length && (got[0][2] || got[0][3]), at = got.map(([, d]) => d), first = sure ? at[0] : null;
   const shut = !admin && PLACES.find((p) => p.adminOnly && find(q, [p], 1).some(([, , hit]) => hit)); // 관리자만 하는 일을 보기 전용인 사람이 물었다

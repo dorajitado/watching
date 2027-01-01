@@ -32,13 +32,19 @@ Node.js 가 없으면 설치 폴더 안에만 받아서 씁니다. 재부팅해�
 | `--name 이름` | 화면에 나올 이름 |
 | `--dir 폴더` | 설치할 폴더. 기본은 `/opt/watching-agent` 입니다 |
 | `--auto-update` | 새 버전이 나오면 스스로 교체합니다 |
+| `--install-node` | Node.js 가 없거나 20 미만이면 받아서 설치 폴더 안에만 둡니다 |
+| `--ca 파일` | 수집 서버가 직접 만든 인증서를 쓸 때 믿을 인증서입니다 |
 | `--uninstall` | 지웁니다 |
+
+윈도우에서는 `C:\ProgramData\WatchingAgent` 에 설치되고 시작 작업으로 등록됩니다. 옵션은 `-Name`, `-AutoUpdate`, `-Uninstall` 입니다.
+
+자동 업데이트는 받은 파일의 서명을 확인합니다. 이 기능이 생기기 전에 HTTP 로 설치한 에이전트는 설치 명령을 한 번 다시 실행해야 합니다.
 
 systemd 가 없는 컨테이너 같은 곳에서는 백그라운드로만 실행되므로, 다시 켜면 명령을 한 번 더 실행해야 합니다.
 
 ## 애플리케이션 {#add-app}
 
-Java 11 이상, Node.js 18 이상, Python 3.8 이상을 지원합니다. 코드는 고치지 않습니다.
+Java 11~23, Node.js 18 이상, Python 3.8 이상을 지원합니다. 코드는 고치지 않습니다.
 
 1. 「애플리케이션」을 고르고 어디서 실행되는지, 평소 실행 명령이 무엇인지 적습니다.
 2. **준비**: 애플리케이션 폴더에서 화면의 명령을 한 번 실행합니다. `watching` 폴더가 생깁니다.
@@ -61,7 +67,9 @@ Java 11 이상, Node.js 18 이상, Python 3.8 이상을 지원합니다. 코드�
 
 연결된 뒤 요청이 한 건이라도 들어와야 값이 나옵니다. 요청이 없는 애플리케이션은 "대기"로 보입니다.
 
-Python 3.11 이하와 JDK 24 이상에서는 함수 흐름이 나오지 않습니다. 요청, SQL, 외부 호출은 그대로 나옵니다.
+Python 3.11 이하에서는 함수 흐름이 나오지 않습니다. 요청, SQL, 외부 호출은 그대로 나옵니다.
+
+>! JDK 24 이상에서는 메모리, GC, 스레드 같은 런타임 값만 나옵니다. 요청과 SQL 을 보려면 JDK 11~23 으로 실행하세요.
 
 ## 데이터베이스 {#add-db}
 
@@ -82,7 +90,7 @@ PostgreSQL, MySQL, MariaDB, Oracle 12.1 이상, SQL Server 2014 이상을 지원
 이 권한으로는 테이블의 내용을 읽지 못합니다. 아래 두 기능은 권한이 더 필요합니다.
 
 - **실행 계획 보기**: PostgreSQL 과 MySQL 은 그 계정이 해당 테이블을 읽을 수 있어야 합니다.
-- **화면에서 쿼리 취소, 세션 끊기**: PostgreSQL 은 `pg_signal_backend`, MySQL 은 `CONNECTION_ADMIN`, Oracle 은 `ALTER SYSTEM`, SQL Server 는 `ALTER ANY CONNECTION` 입니다. 아예 막으려면 에이전트에 `WATCHING_DB_CONTROL=0` 을 줍니다.
+- **화면에서 쿼리 취소, 세션 끊기**: PostgreSQL 은 `pg_signal_backend`, MySQL 은 `CONNECTION_ADMIN`, Oracle 은 `ALTER SYSTEM`, SQL Server 는 `ALTER ANY CONNECTION` 입니다. 아예 막으려면 DB 에이전트를 켤 때 환경 변수 `WATCHING_DB_CONTROL=0` 을 줍니다.
 
 PostgreSQL 에서 1초보다 짧은 쿼리까지 통계를 보려면 DB 설정의 `shared_preload_libraries` 에 `pg_stat_statements` 가 있어야 합니다.
 
@@ -144,7 +152,9 @@ Nginx, RabbitMQ, Redis 같은 프로그램은 자기 상태를 숫자로 보여 
 
 ## 게임 {#add-game}
 
-지금은 Unity 프로젝트만 지원합니다. {add}의 「게임」에 나오는 파일을 프로젝트에 넣고, 파일 위쪽의 수집 서버 주소와 이름을 맞춘 뒤 플레이를 시작합니다. 에디터와 개발 빌드에서만 동작합니다.
+지금은 Unity 프로젝트만 지원합니다. Wind Island 프로젝트에 있는 `WatchingAgent.cs` 를 대상 프로젝트로 복사하고, 파일 위쪽의 수집 서버 주소와 이름을 맞춘 뒤 플레이를 시작합니다. 파일의 위치는 {add}의 「게임」에 나옵니다. 에디터와 개발 빌드에서만 동작합니다.
+
+> 이 파일은 Wind Island 의 전투와 적 클래스를 씁니다. 다른 게임에 넣을 때는 그 부분을 지우거나 그 게임의 것으로 바꿔야 합니다.
 
 ## 연결이 안 될 때 {#add-fail}
 

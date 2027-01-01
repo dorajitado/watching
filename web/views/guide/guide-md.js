@@ -4,7 +4,7 @@
 // 글 쓰는 법 (마크다운의 일부만 쓴다)
 //   # 장 제목 {#장}  ·  ## 절 {#절}  ·  ### 작은 제목     {#…} 는 주소(#/guide/…)이고 겹치면 안 된다. 장의 주소는 파일 이름과 같아야 한다. 화면 설명은 그 화면의 이름을 쓴다 (app-tx, db-slow, alerts …)
 //   {app.tx} {alerts}      메뉴의 이름. web/menu.js 에서 읽으므로 이름이 바뀌어도 글이 어긋나지 않고, 누르면 그 화면이 열린다
-//   「저장」                 화면에 적힌 단추 · 칸의 이름. 실제로 화면에 있는 말이어야 한다 (test/web/guide.test.js 가 본다)
+//   「저장」                 화면에 적힌 단추 · 칸의 이름. 실제로 화면에 있는 말이어야 한다 (test 브랜치의 test/web/guide.test.js 가 본다)
 //   [글](#절)               가이드 안의 다른 곳으로
 //   ![설명](이름.webp 1360x860)   web/guide/img 의 사진
 //   > 알아두기   >! 조심할 것   | 표 |   - 목록   1. 순서   ``` 명령 ```
@@ -56,14 +56,14 @@
     const isBlock = (l) => !l.trim() || HEAD.test(l) || IMG.test(l) || /^(```|>|\||\s*[-*]\s|\s*\d+\.\s)/.test(l);
     // 목록: 들여 쓴 줄은 그 항목 안에 넣는다 (명령이나 사진, 안쪽 목록)
     function list() {
-      const num = /^\s*\d+\.\s/.test(L[i]), re = num ? /^\d+\.\s+(.*)$/ : /^[-*]\s+(.*)$/, items = [];
+      const num = /^\s*\d+\.\s/.test(L[i]), from = num ? parseInt(L[i], 10) : 1, re = num ? /^\d+\.\s+(.*)$/ : /^[-*]\s+(.*)$/, items = [];
       while (i < L.length && re.test(L[i])) {
         const head = re.exec(L[i++])[1], sub = [];
         while (i < L.length && (/^\s{2,}\S/.test(L[i]) || (!L[i].trim() && /^\s{2,}\S/.test(L[i + 1] || '')))) sub.push(L[i++].replace(/^ {2,3}/, ''));
         items.push(`<li>${inline(head)}${sub.length ? html(sub.join('\n'), opt) : ''}</li>`);
         if (!(L[i] || '').trim() && re.test(L[i + 1] || '')) i++;
       }
-      out.push(num ? `<ol>${items.join('')}</ol>` : `<ul>${items.join('')}</ul>`);
+      out.push(num ? `<ol${from > 1 ? ` start="${from}"` : ''}>${items.join('')}</ol>` : `<ul>${items.join('')}</ul>`);
     }
     while (i < L.length) {
       const l = L[i];
@@ -99,13 +99,13 @@
   }
 
   // 글 → 읽을 수 있는 글자 (찾기 · AI). 메뉴 이름은 어디에 있는지까지 적는다
-  const plain = (s) => String(s).replace(/!\[[^\]]*\]\([^)]*\)\n?/g, '').replace(/^```\w*\n?/gm, '').replace(/\[([^\]]+)\]\([^)]*\)/g, '$1')
+  const plain = (s) => String(s).replace(/!\[[^\]]*\]\([^)]*\)\n?/g, '').replace(/^\s*```\w*\n?/gm, '').replace(/^\|[\s:|-]+\|\s*\n/gm, '').replace(/^\|\s*(.*?)\s*\|\s*$/gm, (_, r) => r.replace(/\s*(?<!\\)\|\s*/g, ' · ')).replace(/\[([^\]]+)\]\([^)]*\)/g, '$1')
     .replace(/\{([a-z]+(?:\.[a-z]+)?)\}/g, (all, k) => { const g = screen(k); return g ? g.full : all; }).replace(/「([^」]+)」/g, '"$1"').replace(/\*\*([^*]+)\*\*/g, '$1').replace(/^>!?\s?/gm, '').replace(/^###\s+/gm, '').replace(/`([^`\n]+)`/g, '$1').replace(/^\|[\s:|-]+\|\s*$\n?/gm, '').replace(/\n{2,}/g, '\n').trim();
   // 장 하나를 절로 나눈다: [{ id, chapter, title, top, text }]. 첫 절은 장의 머리글이다
   function sections(md, chapter) {
     const out = []; let cur = null, top = '', fence = false;
     for (const l of String(md).replace(/\r/g, '').split('\n')) {
-      if (/^```/.test(l)) fence = !fence;
+      if (/^\s*```/.test(l)) fence = !fence;
       const m = !fence && HEAD.exec(l);
       if (m && m[1].length < 3) { if (m[1].length === 1) top = m[2]; cur = { id: m[3] || '', chapter, title: m[2], top, lines: [] }; out.push(cur); } else if (cur) cur.lines.push(l);
     }

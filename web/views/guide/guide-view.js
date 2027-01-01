@@ -69,6 +69,7 @@
   scroller.addEventListener('scroll', () => { if (isOn()) light(); }, { passive: true });
 
   async function show() {
+    if ($('guideZoom').open) $('guideZoom').close();
     if (!docs) box.innerHTML = '<div class="empty">가이드를 불러오는 중…</div>';
     const ok = await load();
     if (!isOn()) return;
@@ -94,7 +95,8 @@
 
   // 글 속의 메뉴 이름을 누르면 그 화면을 연다. 대상이 있어야 하는 화면은 방금까지 보던 대상, 없으면 첫 대상으로
   let last = {};
-  document.addEventListener('page', () => { if (cur.name) last[cur.kind] = cur.name; });
+  document.addEventListener('page', () => { if (!isOn() && $('guideZoom').open) $('guideZoom').close(); // 크게 본 채로 뒤로 가면 사진만 남는다
+    if (cur.name) last[cur.kind] = cur.name; });
   function openScreen(key) {
     const g = GuideMd.screen(key);
     if (!g) return;

@@ -38,7 +38,7 @@ docker compose up -d --build
 docker compose logs collector
 ```
 
-> 처음 켜면 `collector/project.json` 파일이 생기고 그 안에 **프로젝트 키**가 들어갑니다. 에이전트가 데이터를 보낼 때 쓰는 비밀 값이니 밖에 공개하지 마세요.
+> 처음 켜면 `collector/project.json` 파일이 생기고 그 안에 **프로젝트 키**가 들어갑니다. 에이전트가 데이터를 보낼 때 쓰는 비밀 값이니 밖에 공개하지 마세요. 도커에서는 `/data/project.json` 입니다.
 
 바꿀 수 있는 설정과 다른 컴퓨터에서 접속하는 방법은 [운영하기](#ops)에 있습니다.
 

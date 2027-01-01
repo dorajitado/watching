@@ -2621,7 +2621,7 @@ function renderHead() {
   $('zoomBack').hidden = !zoomFrom || NO_RANGE.has(pageId());
   $('range').hidden = NO_RANGE.has(pageId()); // 기간이 적용되지 않는 화면에는 기간 버튼을 두지 않는다
   offHelp(t);
-  $('guideLink').hidden = cur.kind === 'guide' || cur.kind === 'none';
+  $('guideLink').hidden = ['guide', 'none', 'roadmap'].includes(cur.kind); // 개발용 목록은 가이드에 없다
   $('guideLink').href = '#/guide/' + pageId();
   $('titleKind').textContent = KIND[cur.kind] || '';
   let link = '';

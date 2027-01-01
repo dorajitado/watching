@@ -90,7 +90,7 @@ location / {
 | `WATCHING_METHODS=com.shop.*` | 적어 준 것만 기록합니다 (Java 는 패키지 · 클래스, Node.js · Python 은 파일이나 함수 이름). 쉼표로 여러 개 |
 | `WATCHING_METHODS_IGNORE=...` | 적어 준 것은 뺍니다 |
 
-한계: Python 3.11 이하와 JDK 24 이상에서는 함수 흐름이 나오지 않습니다. Node.js 의 ESM(`import`) 앱은 22.15 이상이 필요합니다. Java 에서 다른 스레드로 넘긴 일(@Async, CompletableFuture)은 그 요청에 이어지지 않습니다. JDK 에 들어 있는 간이 서버(`com.sun.net.httpserver`)에서 답을 다른 스레드로 미루는 요청은 처음 스레드가 돌아온 때까지만 잽니다 (Tomcat · Jetty · Undertow 같은 서블릿 서버는 답이 나갈 때까지 잽니다).
+한계: Python 3.11 이하에서는 함수 흐름이 나오지 않습니다. JDK 24 이상에서는 요청 · SQL 추적 없이 런타임 지표만 보냅니다 (JDK 11~23 에서 추적합니다). Node.js 의 ESM(`import`) 앱은 22.15 이상이 필요합니다. Java 에서 다른 스레드로 넘긴 일(@Async, CompletableFuture)은 그 요청에 이어지지 않습니다. JDK 에 들어 있는 간이 서버(`com.sun.net.httpserver`)에서 답을 다른 스레드로 미루는 요청은 처음 스레드가 돌아온 때까지만 잽니다 (Tomcat · Jetty · Undertow 같은 서블릿 서버는 답이 나갈 때까지 잽니다).
 
 ### 요청 정보: 어떤 요청이 어떻게 왔나
 
