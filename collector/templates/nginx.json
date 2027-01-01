@@ -22,6 +22,7 @@
     }
   },
   "limit": "무료 Nginx 의 상태 페이지에는 응답 코드(404 · 502)와 응답시간이 없습니다. 접속 로그를 이으면 볼 수 있습니다.",
+  "noCodes": true,
   "values": {
     "active": { "metric": "active" },
     "req": { "metric": "requests", "calc": "rate" },

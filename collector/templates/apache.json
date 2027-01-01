@@ -17,6 +17,7 @@
       "code": "RewriteEngine On\nRewriteCond %{HTTP:traceparent} ^$\nRewriteCond expr \"md5(reqenv('UNIQUE_ID')) =~ /^((.{16}).*)$/\"\nRewriteRule ^ - [E=WT:00-%1-%2-01]\nRequestHeader set traceparent %{WT}e env=WT\nLogFormat \"%h %l %u %t \\\"%r\\\" %>s %b \\\"%{Referer}i\\\" \\\"%{User-Agent}i\\\" %D %{traceparent}i\" watching"
     }
   },
+  "noCodes": true,
   "values": {
     "busy":    { "metric": "BusyWorkers" },
     "idle":    { "metric": "IdleWorkers" },

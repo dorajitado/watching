@@ -144,14 +144,14 @@
     }[st.tab];
     const moreAt = 10;
     const notes = [], sp = spanNote(d.span && (['fn', 'ip', 'prog', 'dom', 'ref'].includes(st.tab) ? d.span.m5 : st.tab !== 'svc' || d.byMin ? d.span.m : null));
-    if (d.long && st.tab === 'svc') notes.push('6시간보다 긴 기간은 1분마다 더해 둔 값으로 보여 줍니다.');
+    if (d.long && st.tab === 'svc') notes.push(`요청 기록 보관 기간(${keepTx()})보다 긴 기간은 1분마다 더해 둔 값으로 보여 줍니다.`);
     if (st.tab === 'ip' && !old) {
       notes.push(d.ipMode === 'mask' ? '인터넷에서 온 IP는 개인을 알아볼 수 있는 정보라 끝자리를 가리고 저장합니다(*).' : d.ipMode === 'full' ? '접속 IP를 가리지 않고 저장하고 있습니다.' : '접속 IP를 모으지 않고 있습니다.');
       if (list.some((r) => !isInside(r.ip) && !r.cc && /[.:]/.test(r.ip))) notes.push('나라 이름은 브라우저 대상의 "설정"에서 접속 지역 데이터를 받으면 나옵니다.');
     }
     el.innerHTML = `<div class="verdict">${old ? '' : verdict(d)}</div>
       <div class="stbar"><span class="seg" role="group" aria-label="통계 종류">${TABS.map(([id, n]) => `<button type="button" data-st="tab" data-id="${id}" aria-pressed="${id === st.tab}">${n}</button>`).join('')}</span>
-        <span class="note">${fmtStamp(d.from)} ~ ${fmtTime(d.to)} · 요청 ${cnt(d.total)}건</span>${sp ? `<span class="note" id="stSpan">이 표는 ${sp}</span>` : ''}<span style="flex:1"></span>
+        <span class="note">${d.to - d.from < 86400000 ? `${fmtStamp(d.from)} ~ ${fmtTime(d.to)}` : fmtSpan(d.from, d.to)} · 요청 ${cnt(d.total)}건</span>${sp ? `<span class="note" id="stSpan">${d.span && sp && /^이 기록/.test(sp) ? '' : '이 표는 '}${sp}</span>` : ''}<span style="flex:1"></span>
         <input class="inp" type="search" id="stFind" placeholder="${dim.what} 찾기" aria-label="${dim.what} 찾기" value="${esc(st.q)}" style="width:150px"><select class="inp slim" id="stSort" aria-label="정렬">${Object.entries(SORT).map(([k, [n]]) => `<option value="${k}"${st.sort === k ? ' selected' : ''}>${n}</option>`).join('')}</select>
         <button class="chip" type="button" data-st="csv" ${list.length ? '' : 'disabled'} title="지금 보이는 순위를 표 파일로 받습니다">CSV 로 받기</button><button class="chip" type="button" data-st="reload">새로 고침</button></div>
       ${old ? '<div class="empty">수집 서버를 새 버전으로 다시 켜면 이 통계가 모이기 시작합니다.</div>' : !list.length ? `<div class="empty">${st.q ? `"${esc(st.q)}" 이 든 ${dim.what}이(가) 없습니다` : dim.empty}${st.tab === 'ip' && d.ipMode !== 'off' ? '. 에이전트를 새 버전으로 바꾸면 모입니다.' : ''}</div>` : `

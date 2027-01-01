@@ -185,6 +185,8 @@
   .hero p { margin: 2px 0 0; color: var(--ink-2); }
   .hero .todo { display: grid; gap: 6px; margin-top: 10px; }
   .hero .todo [data-go] { display: flex; gap: 10px; align-items: center; padding: 8px 12px; border-radius: 6px; background: var(--surface-2); cursor: pointer; }
+  .hero .todo [data-go] > * { min-width: 0; overflow-wrap: anywhere; } .hero .todo [data-go] > .go, .hero .todo [data-go] > .st { flex: none; }
+  .dbCall td { white-space: normal; overflow-wrap: anywhere; } .dbCall td.r { white-space: nowrap; }
   .hero .todo [data-go]:hover { outline: 1px solid var(--blue); }
   .hero .todo .go { margin-left: auto; color: var(--ink-2); white-space: nowrap; }
   .hero > div:last-child { flex: 1; min-width: 0; }
@@ -1242,7 +1244,7 @@
       </div>
       <div class="row c3">
         <div class="panel"><h2 data-help="기능(주소)별로 처리 시간을 모두 더해, 시간을 가장 많이 쓴 순서로 보여 줍니다. 느려졌을 때 어느 기능부터 살펴볼지 알려 줍니다.">시간을 많이 쓰는 기능 <span class="note">서비스 TOP · 선택한 기간</span></h2><div id="aTop"></div></div>
-        <div class="panel"><h2 data-help="최근 1분 동안 가장 오래 걸린 요청들입니다. 행을 누르면 그 요청이 어느 SQL·외부 호출에서 시간을 썼는지 단계별로 보여 줍니다.">가장 느렸던 요청 <span class="note">최근 1분 · 누르면 단계별 상세</span></h2><div id="aSlow"></div></div>
+        <div class="panel"><h2 data-help="가장 오래 걸린 요청들입니다 (기간을 고르지 않으면 최근 1분). 행을 누르면 그 요청이 어느 SQL·외부 호출에서 시간을 썼는지 단계별로 보여 줍니다.">가장 느렸던 요청 <span class="note" id="aSlowN">최근 1분 · 누르면 단계별 상세</span></h2><div id="aSlow"></div></div>
         <div class="panel"><h2>최근 알림 기록 <span class="note">이 애플리케이션</span></h2><div id="aEvents"></div></div>
       </div>
     </section>
@@ -1318,6 +1320,7 @@
     </section>
     <section class="page" data-page="mw-dash">
       <div id="mwNote"></div>
+      <div class="lim" id="mwBlind" hidden>! 에러 응답(404 · 502 등)은 확인하지 못하고 있습니다. 이 제품의 상태 주소에는 응답 코드가 없어, 에러가 나도 "정상"으로 보일 수 있습니다. "연결 설정"에서 접속 로그를 이으면 보입니다.</div>
       <div class="row kpis" id="mwKpis"></div>
       <div id="mwWeb"></div>
       <div class="row c2" id="mwCharts"></div>

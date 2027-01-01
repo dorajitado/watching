@@ -341,15 +341,16 @@ async function health(dev) {
   if (cpu) Object.assign(h, cpu, { cpuSrc: 'hr' });
   else { const c = await probe(dev, 'cisco', async () => avgPct(await walk(dev, CISCO_CPU))); if (c) Object.assign(h, c, { cpuSrc: 'cisco' }); } // 표준 값이 없을 때만 시스코 방식(5분 평균) — 실제 장비로는 아직 확인하지 못함
   if (sto) {
-    let ram = null, cache = 0; const disks = [];
+    let ram = null, cache = 0, shared = 0; const disks = [];
     for (const [i, sz] of sto.size) {
       const unit = u32(sto.unit.get(i)) || 1, size = u32(sz) * unit, used = u32(sto.used.get(i)) * unit, type = String(sto.type.get(i) || ''), name = String(sto.descr.get(i) || '');
       if (!(size > 0)) continue;
       if (type === HR_TYPE + '.2') { ram = ram || { size: 0, used: 0 }; ram.size += size; ram.used += used; } // 메모리(RAM)
       else if (type === HR_TYPE + '.1' && /^(memory buffers|cached memory)$/i.test(name)) cache += used; // 리눅스 계열: 언제든 비울 수 있는 캐시
+      else if (type === HR_TYPE + '.1' && /^shared memory$/i.test(name)) shared += used; // 캐시로 세지만 비울 수 없는 것 (tmpfs 등)
       else if ([4, 9, 10].some((t) => type === `${HR_TYPE}.${t}`)) disks.push({ name: name.slice(0, 60), size, used }); // 디스크 · 플래시 · 네트워크 디스크
     }
-    if (ram) { if (cache >= ram.used) cache = 0; h.memTotal = ram.size; h.memUsed = ram.used - cache; h.memCache = cache; }
+    if (ram) { cache = Math.max(0, cache - shared); if (cache >= ram.used) cache = 0; h.memTotal = ram.size; h.memUsed = ram.used - cache; h.memCache = cache; }
     if (disks.length) h.disks = disks.sort((a, b) => b.used / b.size - a.used / a.size).slice(0, 20);
   }
   if (temp) { h.temp = Math.max(...temp); h.tempN = temp.length; }

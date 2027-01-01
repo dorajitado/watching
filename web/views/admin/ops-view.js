@@ -21,7 +21,7 @@
     const price = el.querySelector('.usPrice');
     if (auto && price && typing(price)) return; // 단가를 적는 중에는 화면을 갈아엎지 않는다
     el.innerHTML =
-      `<div class="verdict">최근 <b>${d.days}일</b> 동안 대상 <b>${d.targets.length}개</b>에서 <b>${fmtBytes(total)}</b> 를 받았습니다 — 서버 ${byKind.server || 0} · 네트워크 장비 ${byKind.net || 0} · 애플리케이션 ${byKind.app || 0} · 데이터베이스 ${byKind.db || 0} · 미들웨어 ${byKind.mw || 0} · 게임 ${byKind.game || 0}.` +
+      `<div class="verdict">최근 <b>${d.days}일</b> 동안 대상 <b>${d.targets.length}개</b>에서 <b>${fmtBytes(total)}</b> 를 받았습니다 — 서버 ${byKind.server || 0} · 네트워크 장비 ${byKind.net || 0} · 애플리케이션 ${byKind.app || 0} · 데이터베이스 ${byKind.db || 0} · 미들웨어 ${byKind.mw || 0} · 브라우저 ${byKind.web || 0} · URL ${byKind.url || 0} · 정기 작업 ${byKind.job || 0} · 게임 ${byKind.game || 0}.` +
       (hasPrice ? ` 아래 단가로 계산한 이 기간의 예상 요금은 <b>${won(cost)}</b> 입니다.` : '') + '</div>' +
       `<div style="display:flex;gap:6px;margin:10px 0">${[7, 30, 90].map((n) => `<button class="chip" data-days="${n}" aria-pressed="${days === n}">최근 ${n}일</button>`).join('')}</div>` +
       '<div class="panel"><h2>날짜별 받은 데이터 양 <span class="note">막대 하나 = 하루</span></h2>' +
@@ -32,7 +32,7 @@
         ? '<table class="rules"><thead><tr><th>종류</th><th>이름</th><th class="r">받은 양</th><th>비중</th><th class="r">보낸 횟수</th><th class="r">보낸 날 수</th><th class="r">마지막</th></tr></thead><tbody>' +
           d.targets.map((t) => `<tr><td>${KIND[t.kind] || t.kind}</td><td><b>${esc(t.name)}</b></td><td class="r">${fmtBytes(t.bytes)}</td><td><div class="stack" style="width:140px;display:inline-flex;vertical-align:middle"><i style="flex:${Math.max(0.5, (t.bytes / (total || 1)) * 100)};background:var(--blue)"></i><i style="flex:${100 - (t.bytes / (total || 1)) * 100};background:var(--surface-2)"></i></div> ${((t.bytes / (total || 1)) * 100).toFixed(0)}%</td><td class="r">${t.msgs.toLocaleString()}</td><td class="r">${t.days}일</td><td class="r">${t.last}</td></tr>`).join('') + '</tbody></table>'
         : '<div class="empty">아직 기록이 없습니다. 에이전트가 데이터를 보내면 30초 안에 나타납니다.</div>') +
-      '<div class="note" style="margin-top:6px">브라우저 모니터링이 보낸 데이터와 URL 확인은 여기에 포함되지 않습니다.</div></div>' +
+      '<div class="note" style="margin-top:6px">브라우저 모니터링이 보낸 데이터도 들어 있습니다. URL 확인과 정기 작업은 받은 양이 없어 횟수만 셉니다.</div></div>' +
       '<div class="panel usPrice" style="margin-top:10px"><h2>요금 계산 <span class="note">단가를 넣으면 위 사용량으로 예상 요금을 계산합니다 (0 = 계산 안 함)</span></h2>' +
       '<div style="display:flex;gap:14px;flex-wrap:wrap;align-items:flex-end">' +
       [['server', '서버 1대'], ['net', '네트워크 장비 1대'], ['app', '애플리케이션 1개'], ['db', '데이터베이스 1개'], ['mw', '미들웨어 1개'], ['web', '브라우저(사이트) 1개'], ['game', '게임 1개'], ['gb', '데이터 1GB']].map(([k, label]) => `<label class="note">${label}<br><input class="inp" data-price="${k}" type="number" min="0" step="100" value="${p[k] || 0}" style="width:130px" ${admin() ? '' : 'disabled'}> 원</label>`).join('') +
