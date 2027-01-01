@@ -346,7 +346,7 @@ module.exports = function createAi(S) {
   function read(me, path) {
     if (me.api) return [403, { error: 'API 키로는 AI 조사를 쓸 수 없습니다' }];
     if (path === '/api/ai') return [200, state(me)];
-    if (path === '/api/ai/chats') return [200, { list: Q.mine.all(me.name, MAX_CHATS).filter((r) => open(me, { ...r, user: me.name })).slice(0, 50).map(({ sig, ...r }) => ({ ...r, run: jobs.has(r.id) || undefined })) }];
+    if (path === '/api/ai/chats') return [200, { list: Q.mine.all(me.name, MAX_CHATS).filter((r) => open(me, { ...r, user: me.name })).slice(0, 50).map(({ sig, ...r }) => ({ ...r, title: hide(r.title), run: jobs.has(r.id) || undefined })) }];
     const c = path.startsWith('/api/ai/chats/') && load(me, path.slice(14));
     return c ? [200, view(me, c)] : [404, { error: '없는 대화입니다' }];
   }

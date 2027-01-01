@@ -52,7 +52,7 @@ function star(v, quoted) {
 }
 
 const VALUE = new RegExp(V, 'y');
-const PAIR = new RegExp(`((?:[A-Za-z_$][\\w.\\-$\\[\\]]{0,79}|[가-힣]{2,10}(?:\\s?키)?|API\\s?키))(\\\\{0,7}["'\`]\\]?|%22|%5D)?(\\s{0,3}(?:LIKE\\b|=>|->|:=|={1,3}|:|%3[DA]|!=|<>)\\s{0,3}(?:%22)?)(N(?='))?`, 'gi');
+const PAIR = new RegExp(`((?:[A-Za-z_$][\\w.\\-$\\[\\]]{0,79}|[가-힣]{2,10}(?:\\s?키)?|API\\s?키))(\\\\{0,7}["'\`]\\]?|%22|%5D)?(\\s{0,3}(?:LIKE\\b|(?:NOT\\s)?IN\\b(?=\\s?\\()|=>|->|:=|={1,3}|:|%3[DA]|!=|<>)\\s{0,3}(?:%22)?)(N(?='))?`, 'gi');
 function pair(how, k, kq, eq, n, v) {
   if (/^[{[]/.test(v) && !/^\[\\?["']/.test(v) && (/:/.test(eq) || /^[{[]+\s*(?:$|\\?["'])/.test(v))) return null; // 값이 묶음이다: 안에서 다시 찾는다
   const bare = tidy(v), spoken = /:\s/.test(eq) && bare === v;
@@ -78,33 +78,66 @@ function pair(how, k, kq, eq, n, v) {
 }
 // 찾은 자리의 이름이 비밀이 아니면 그 이름 바로 뒤에서 다시 찾는다 ("user:\n pass: x", "error: password=x" 의 뒤쪽을 놓치지 않게)
 // password = HASHBYTES('SHA2_256', '…') 처럼 함수로 감싼 값: 괄호 안의 글자 값을 가린다. 방식의 이름과, data.get("password") 처럼 이름을 적은 것은 둔다
-const CALL = /[A-Za-z_][\w.]{0,60}\s?\(/y, ALGO = /^(?:sha|md|aes|des|rc|bf|blowfish|hmac|bcrypt|scrypt|argon|pbkdf|utf|hex|base64|latin|ascii|raw|varchar|binary)[\w./:-]{0,24}$/i;
-const args = (t) => t.replace(/'(?:[^'\\]|\\.|'')*(?:'|$)|\\"(?:[^"\\]|\\(?!"))*(?:\\"|$)|"(?:[^"\\]|\\.)*(?:"|$)/g, (q) => { const b = tidy(q); return !b || EMPTY.test(b) || ALGO.test(b) || (/^[a-z][a-z_.-]*$/i.test(b) && kind(b)) ? q : star(q); });
-// i 에서 시작하는 함수 부르기가 끝나는 자리 (아니면 -1)
+const CALL = /(?:(?:\[[\w ]{1,60}\]|"\w{1,60}"|[A-Za-z_][\w$]{0,60})\.){0,4}(?:\[[\w ]{1,60}\]|"\w{1,60}"|[A-Za-z_][\w$]{0,60})?\s?\(/y;
+const ALGO = /^(?:(?:hmac-?)?sha-?\d{1,3}(?:[_-]\d{3})?|md[245]|[hrep]s(?:256|384|512)|aes(?:[-_\/]?(?:128|192|256))?(?:[-_\/](?:cbc|ecb|gcm|ctr))?(?:[-_\/]pkcs[57]padding)?|3?des|desx|rc[24]|bf|blowfish|bcrypt|scrypt|argon2(?:id?|d)?|pbkdf2|utf-?8|utf-?16|hex|base64|latin1|ascii|raw|varchar|binary)$/i;
+const LOOKUP = /(?:get\w*|env|param(?:eter)?s?|header|input|config|prop\w*|field|column|fetch\w*|read\w*|lookup)\s?\(\s*$/i;
+const NAMEFN = /md[245]|sha\d|base64|pbkdf2|argon2|utf8|crypt|enc|aes|des|hash|_/i; // 숫자가 든 함수의 이름. 그 밖은 괄호가 든 비밀번호일 수 있다: Zk8(mQ7t
+const QUOTED = `'(?:[^'\\\\]|\\\\.|'')*(?:'|$)|\\\\"(?:[^"\\\\]|\\\\(?!"))*(?:\\\\"|$)|"(?:[^"\\\\]|\\\\.)*(?:"|$)`;
+const args = (t) => t.replace(new RegExp(`${QUOTED}`, 'g'), (q, i) => { const b = tidy(q); return !b || EMPTY.test(b) || ALGO.test(b) || (/^[a-z][a-z_.-]*$/i.test(b) && kind(b) && LOOKUP.test(t.slice(Math.max(0, i - 40), i))) ? q : star(q); });
+const ARGS = new RegExp(`${QUOTED}|[()]`, 'g');
+// i 에서 시작하는 함수 부르기가 끝나는 자리 (함수가 아니면 -1). 글자 값은 ( , + || N 바로 뒤에만 온다: Zk8(mQ7t for user "kim" 은 함수가 아니다
 function callEnd(s, i) {
   CALL.lastIndex = i;
-  if (!CALL.test(s)) return -1;
-  let depth = 1, quoted = false;
-  const tok = /'(?:[^'\\]|\\.|'')*(?:'|$)|\\"(?:[^"\\]|\\(?!"))*(?:\\"|$)|"(?:[^"\\]|\\.)*(?:"|$)|[()\n]/g;
-  tok.lastIndex = CALL.lastIndex;
-  for (let m, n = 0; n < 60 && (m = tok.exec(s)); n++) {
-    if (m[0] === '(') depth++;
-    else if (m[0] === ')') { if (!--depth) return quoted ? tok.lastIndex : -1; } else if (m[0] !== '\n') quoted = true;
+  const head = CALL.exec(s);
+  if (!head || (/\d/.test(head[0]) && !NAMEFN.test(head[0]))) return -1;
+  let depth = 1, quoted = false, at = CALL.lastIndex;
+  ARGS.lastIndex = at;
+  for (let m, n = 0; n < 60; n++) {
+    m = ARGS.exec(s);
+    if (!m) return quoted && !s.slice(at).includes('\n') ? s.length : -1; // 잘린 글
+    const q = m[0];
+    if (q === '(') depth++;
+    else if (q === ')') { if (!--depth) return quoted ? ARGS.lastIndex : -1; } else if (!/(?:[(,+|]|\b(?:select|as|like|then|else|when))\s*\\?N?$/i.test(s.slice(Math.max(0, m.index - 30), m.index)) || m.index - at > 400) return -1;
+    else quoted = true;
+    at = ARGS.lastIndex;
+    if (at >= s.length) return quoted ? s.length : -1;
   }
-  return quoted && tok.lastIndex === 0 ? s.length : -1; // 잘린 글
+  return -1;
+}
+// 이어 붙인 값: 'salt' || MD5('…')
+const PLUS = /\s{0,3}(?:\|\||\+|&)\s{0,3}(?=['"]|[A-Za-z_\[][\w.\[\]$]{0,80}\s?\()/y, WHOLE = new RegExp(QUOTED, 'y');
+function more(s, i) {
+  let out = '', at = i;
+  for (let n = 0; n < 20; n++) {
+    PLUS.lastIndex = at;
+    if (!PLUS.test(s)) break;
+    const from = PLUS.lastIndex, end = callEnd(s, from);
+    if (end > 0) { out += s.slice(at, from) + args(s.slice(from, end)); at = end; continue; }
+    WHOLE.lastIndex = from;
+    const q = WHOLE.exec(s);
+    if (!q) break;
+    out += s.slice(at, from) + args(q[0]); at = WHOLE.lastIndex;
+  }
+  return [out, at];
 }
 function pairs(s) {
   let out = '', last = 0, m;
   PAIR.lastIndex = 0;
   while ((m = PAIR.exec(s))) {
     const how = kind(m[1]);
-    const end = how === 'strong' && /=|<>|like/i.test(m[3]) ? callEnd(s, PAIR.lastIndex) : -1;
-    if (end > 0) { const from = PAIR.lastIndex; out += s.slice(last, from) + args(s.slice(from, end)); last = PAIR.lastIndex = end; continue; }
+    const end = how === 'strong' && /=|<>|like|in\b/i.test(m[3]) ? callEnd(s, PAIR.lastIndex) : -1;
+    if (end > 0) {
+      const from = PAIR.lastIndex, [tail, to] = more(s, end);
+      out += s.slice(last, from) + args(s.slice(from, end)) + tail; last = PAIR.lastIndex = to;
+      continue;
+    }
+    if (/in\b/i.test(m[3])) { PAIR.lastIndex = m.index + m[1].length + 1; continue; }
     VALUE.lastIndex = PAIR.lastIndex; // 값은 이름이 비밀일 때만 읽는다
     const v = how && VALUE.exec(s), r = v ? pair(how, m[1], m[2], m[3], m[4], v[0]) : null;
     if (r === null) { PAIR.lastIndex = m.index + m[1].length + (m[2] || '').length + 1; continue; }
-    out += s.slice(last, m.index) + r;
-    last = PAIR.lastIndex = VALUE.lastIndex;
+    const [tail, to] = /^['"]/.test(v[0]) ? more(s, VALUE.lastIndex) : ['', VALUE.lastIndex];
+    out += s.slice(last, m.index) + r + tail;
+    last = PAIR.lastIndex = to;
   }
   return last ? out + s.slice(last) : s;
 }
@@ -180,6 +213,7 @@ function phrases(s) {
   return s
     .replace(/(\bdefine\(\s*["'](\w{2,60})["']\s*,\s*)("[^"]*"|'[^']*')/gi, (all, a, k, v) => (kind(k) === 'strong' && !EMPTY.test(tidy(v)) ? a + star(v) : all))
     .replace(/\b(?:HASHBYTES|ENCRYPTBY\w+|DECRYPTBY\w+|PWDCOMPARE|PWDENCRYPT|AES_(?:EN|DE)CRYPT|pgp_sym_\w+)\s*\((?:'(?:[^']|'')*'|[^'()]){1,400}/gi, args)
+    .replace(/\b([\w.]{1,60}\((?:'(?:[^']|'')*'|[^'()]){1,400}\)\s*(?:=|<>)\s*)([\w.`\[\]]{1,80})/g, (all, a, k) => (kind(k.replace(/[`\[\]]/g, '')) === 'strong' ? args(a) + k : all))
     .replace(NESTED, nested)
     .replace(CONF, (all, a, v) => (EMPTY.test(tidy(v)) || PROSE.test(tidy(v)) || KOREAN.test(tidy(v)) ? all : a + star(v)))
     .replace(SQLPW, (all, a, n, v) => { const b = tidy(v); return !b || EMPTY.test(b) ? all : a + n + star(v); })
@@ -234,7 +268,7 @@ function text(s) {
     .replace(/(\b(?:set-)?cookie["']?\s*:\s*["']?)(?=[^\s=;"']{1,80}=)[^\n"']+/gi, `$1${M}`);
   if (/:\/\/|@|hooks\.|webhooks/.test(o)) o = links(o);
   if (CMD.test(o)) o = commands(o);
-  if (/[:=]|<>|%3[DA]|->|\blike\b/i.test(o)) o = pairs(o);
+  if (/[:=]|<>|\bin\s?\(|%3[DA]|->|\blike\b/i.test(o)) o = pairs(o);
   return TALK.test(o) ? phrases(o) : o;
 }
 
@@ -252,6 +286,7 @@ function json(body) {
   return body.replace(ITEM, (all, arr, k, colon, str, num, list) => {
     if (arr) return many(arr);
     if (!colon) return one(k);
+    if (/[=:]/.test(k)) k = one(k);
     const v = str || num || list;
     if (!v) return all;
     const name = JSON.parse(k), how = kind(name), r = how ? pair(how, name, '"', colon, '', v) : null;
@@ -266,23 +301,46 @@ function json(body) {
 }
 
 // 글 속에 든 JSON 을 모두 찾아, 그 자리를 비우고 나머지 글을 본 다음 다시 넣는다
-const START = /\{\s*"|^\s*\[\s*["{]/g, TOKEN = /"(?:[^"\\]|\\.)*"|[{}\[\]]/g;
-function jsonEnd(s, i) {
-  let depth = 0, m;
-  TOKEN.lastIndex = i;
-  while ((m = TOKEN.exec(s))) { if (/^[{[]$/.test(m[0])) depth++; else if (/^[}\]]$/.test(m[0]) && !--depth) return TOKEN.lastIndex; }
-  return -1;
+const START = /\{\s*"|^\s*\[\s*["{]/g, TOKEN = /"(?:[^"\\]|\\.)*(?:"|$)|[{}\[\]]/g;
+// 글을 한 번만 훑어 짝이 맞는 묶음 가운데 가장 바깥의 것을 모은다. 잘린 JSON 이면 그 안의 온전한 묶음이다
+function jsons(s) {
+  const found = [], open = [];
+  let pos = 0;
+  while (pos < s.length) {
+    START.lastIndex = pos;
+    const m = START.exec(s);
+    if (!m) break;
+    open.length = 0;
+    TOKEN.lastIndex = m.index + m[0].search(/\S/);
+    for (let t; ;) {
+      t = TOKEN.exec(s);
+      if (!t || TOKEN.lastIndex >= s.length && !/["}\]]$/.test(s)) return found;
+      if (t[0][0] === '"') continue;
+      if (t[0] === '{' || t[0] === '[') { open.push(t.index); continue; }
+      const from = open.pop();
+      while (found.length && found.at(-1)[0] > from) found.pop();
+      found.push([from, TOKEN.lastIndex]);
+      if (!open.length) break;
+    }
+    pos = TOKEN.lastIndex;
+  }
+  return found;
 }
+let level = 0;
 function hide(v) {
   const s = String(v == null ? '' : v);
   if (s.length < 6 || !MAYBE.test(s)) return s;
+  if (level > 5) return text(s); // 글 속의 JSON 속의 글 속의 JSON …
+  level++;
+  try { return whole(s); } finally { level--; }
+}
+function whole(s) {
   const parts = [];
   let rest = '', last = 0;
-  START.lastIndex = 0;
-  for (let m, n = 0; n < 40 && (m = START.exec(s)); n++) {
-    const from = m.index + m[0].search(/\S/), end = jsonEnd(s, from), body = end > 0 ? s.slice(from, end) : '';
-    if (!body || !readable(body)) { START.lastIndex = from + 1; continue; }
-    rest += `${s.slice(last, from)}{"\uE000${parts.length}":0}`; parts.push(body); last = START.lastIndex = end;
+  for (const [from, end] of jsons(s)) {
+    const body = s.slice(from, end);
+    if (body.length < 6 || !readable(body)) continue;
+    rest += `${s.slice(last, from)}{"\uE000${parts.length}":0}`; parts.push(body); last = end;
   }
   if (!parts.length) return text(s);
   let o = text(rest + s.slice(last)), at = 0, done = '';
