@@ -9,8 +9,8 @@
   const LOCAL = /(^|[@/,])(localhost|127(\.\d+){3}|0\.0\.0\.0|\[?::1\]?|host\.docker\.internal|\(local(db)?\)|\.)([:\\][^,/]*)?(?=$|[,/])|(^|@|unix:)\//i;
   const bad = (e) => e.errRate >= 10;
   const first = (a, b) => bad(b) - bad(a) || b.calls - a.calls; // 다 그릴 수 없을 때 남길 순서: 실패가 많은 것, 그다음 많이 부른 것
-  // 자기 자신을 부르면 부른 쪽과 받은 쪽에서 한 번씩 두 줄이 온다. 같은 호출이므로 하나(더 오래 걸린, 부른 쪽에서 잰 것)만 쓴다
-  const once = (list) => list.filter((e, i) => e.from !== e.to || !list.some((o, j) => o.from === e.from && o.to === e.to && o.kind === e.kind && (o.avg > e.avg || (o.avg === e.avg && j < i))));
+  // 자기 자신을 부르면 부른 쪽과 받은 쪽에서 한 번씩 두 줄이 온다. 같은 호출이므로 하나만 쓴다: 닿지 못한 호출까지 센 부른 쪽의 것 (더 많은 쪽, 같으면 더 오래 걸린 쪽)
+  const once = (list) => list.filter((e, i) => e.from !== e.to || !list.some((o, j) => o.from === e.from && o.to === e.to && o.kind === e.kind && (o.calls > e.calls || (o.calls === e.calls && (o.avg > e.avg || (o.avg === e.avg && j < i))))));
 
   // 두 앱이 부른 상대가 같은 곳이면 같은 열쇠가 나온다 → 상자 하나에 선이 여럿 들어온다
   function keyOf(e, i, hostOf) {
@@ -182,7 +182,7 @@
 
   // ---------- 화면 ----------
   // 지난 기간의 관계는 앱마다 받아 온다. edges: null = 받는 중, 'fail' = 못 받음. more: 앱 → 관계 목록 · 'wait' · 'fail' · 'skip'
-  const past = { edges: null, more: null, homes: null, at: 0, job: 0, busy: 0 };
+  const past = { edges: null, more: null, homes: null, at: 0, job: 0, busy: 0, live: false };
   const known = (name) => D.targets.has('app:' + name);
   const get = (name, q) => fetch(`/api/app/${encodeURIComponent(name)}/map?${q}`).then((r) => (r.ok ? r.json() : null)).catch(() => null);
   // quiet: 보이는 그림은 그대로 두고 뒤에서 새로 받아, 다 받으면 한꺼번에 바꾼다
@@ -220,14 +220,15 @@
     const old = RANGE || FIXED, now = A().topology || [], hour = !old && !now.length && Array.isArray(past.edges) && past.edges.length > 0, edges = old || hour ? past.edges : now, svg = $('topo');
     $('topoN').textContent = `서버맵 · ${old ? periodText() : hour ? '최근 60초에는 요청이 없어 최근 1시간 것을 보여 줍니다' : '최근 60초'} · 상자 안은 호출 수와 평균 시간`;
     // 들어오는 요청이 끊겨 1시간 것을 보여 줄 때는 30초마다 새로 받는다 (열어 둔 사이의 것이 빠지지 않게)
-    const age = Date.now() - past.at;
-    if (!old && !now.length && past.edges && !past.busy && (age > 30000 || (age > 3000 && hour && past.more.size === 1 && edges.some((e) => e.from === cur.name && e.kind === 'app' && e.to !== cur.name && known(e.to))))) load(true);
+    const age = Date.now() - past.at, ended = past.live === cur.name && !now.length;
+    if (!old && now.length) past.live = cur.name;
+    if (!old && !now.length && past.edges && !past.busy && (ended || age > 30000 || (age > 3000 && hour && past.more.size === 1 && edges.some((e) => e.from === cur.name && e.kind === 'app' && e.to !== cur.name && known(e.to))))) { past.live = false; load(true); }
     const size = (w, h) => { svg.setAttribute('viewBox', `0 0 ${w} ${h}`); svg.style.height = 'auto'; svg.style.aspectRatio = `${w} / ${h}`; svg.style.maxHeight = Math.round(h * 1.15) + 'px'; svg.style.minWidth = Math.round(w * 0.868) + 'px'; };
     const say = (t, t2 = '') => { size(760, 217); $('topoMore').textContent = ''; shown = ''; svg.innerHTML = `<text x="380" y="105" text-anchor="middle" class="el">${t}</text><text x="380" y="127" text-anchor="middle" class="el">${t2}</text>`; };
     if (!edges) return say('불러오는 중…');
     if (edges === 'fail') return say('불러오지 못했습니다', '기간을 다시 눌러 보세요');
     if (!edges.length) return old ? say('고른 기간에 들어온 요청이 없습니다') : say('최근 1시간 동안 들어온 요청이 없습니다', '더 지난 관계는 위쪽 "기간"에서 고르면 보입니다');
-    const useOld = old || hour, g = build(cur.name, useOld ? (n) => past.more.get(n) : (n) => (n === cur.name ? now : known(n) && D.apps[n] ? D.apps[n].topology : undefined), (n) => (useOld ? past.homes.get(n) : (D.apps[n] || {}).home));
+    const useOld = old || hour, g = build(cur.name, useOld ? (n) => (past.more.has(n) ? past.more.get(n) : known(n) ? 'wait' : undefined) : (n) => (n === cur.name ? now : known(n) && D.apps[n] ? D.apps[n].topology : undefined), (n) => (useOld ? past.homes.get(n) : (D.apps[n] || {}).home));
     const l = layout(g), html = svgOf(g, l, known);
     const wrap = svg.parentElement, large = () => wrap.scrollWidth > wrap.clientWidth + 2 || wrap.scrollHeight > wrap.clientHeight + 2;
     const tell = () => { $('topoMore').textContent = (large() ? '그림이 화면보다 큽니다. 그림을 밀면 나머지가 보입니다. ' : '') + notes(g); };

@@ -120,7 +120,7 @@ module.exports = function createIngest(S) {
   // 이 앱이 도는 서버 이름. 여러 서버에서 돌면 '' (localhost 가 어디인지 하나로 말할 수 없다)
   const appHosts = new Map(); // 앱 → Map(서버 → 마지막으로 본 때)
   function homeOf(name) {
-    const m = appHosts.get(name), cut = Date.now() - 60000, now = m ? [...m].filter(([, t]) => t > cut) : [];
+    const m = appHosts.get(name), cut = m ? Math.max(...m.values()) - 60000 : 0, now = m ? [...m].filter(([, t]) => t > cut) : [];
     if (now.length) return now.length === 1 ? now[0][0] : '';
     return (S.targets.get('app:' + name) || {}).host || '';
   }
