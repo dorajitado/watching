@@ -349,7 +349,7 @@ function diskUsage() {
       const s = fs.statfsSync(m);
       const total = s.blocks * s.bsize;
       // inode: 파일 개수의 한도. 용량이 남아도 inode 가 차면 파일을 더 만들 수 없다 (리눅스)
-      out.push({ name: WINDOWS ? m.replace(/\\$/, '') : m, total, used: total - s.bfree * s.bsize, ...(fsType.has(m) ? { fs: fsType.get(m) } : {}), ...(s.files > 0 ? { inodes: s.files, inodesUsed: s.files - s.ffree } : {}) });
+      out.push({ name: WINDOWS ? m.replace(/\\$/, '') : m, total, used: total - s.bfree * s.bsize, avail: s.bavail * s.bsize, ...(fsType.has(m) ? { fs: fsType.get(m) } : {}), ...(s.files > 0 ? { inodes: s.files, inodesUsed: s.files - s.ffree } : {}) });
     } catch {
       /* 분리된 드라이브는 건너뜀 */
     }

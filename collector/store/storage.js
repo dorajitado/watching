@@ -12,6 +12,7 @@
 //   - SQL별 통계는 분 단위로 따로 합산해 두므로 표본과 무관하게 정확하다
 const fs = require('node:fs');
 const { errKey } = require('../app/errkey');
+const diskPct = require('../core/disk');
 const path = require('node:path');
 const { DatabaseSync } = require('node:sqlite');
 
@@ -98,7 +99,7 @@ db.exec(`CREATE INDEX IF NOT EXISTS tx_err ON tx (name, t_end) WHERE error IS NO
 const fromJson = {
   gpu: "(SELECT max(json_extract(value, '$.util')) FROM json_each(server_samples.json, '$.gpu'))",
   gpuMem: "(SELECT max(json_extract(value, '$.memUsed') * 100.0 / nullif(json_extract(value, '$.memTotal'), 0)) FROM json_each(server_samples.json, '$.gpu'))",
-  disk: "(SELECT max(json_extract(value, '$.used') * 100.0 / nullif(json_extract(value, '$.total'), 0)) FROM json_each(server_samples.json, '$.disks'))",
+  disk: "(SELECT max(json_extract(value, '$.used') * 100.0 / nullif(coalesce(json_extract(value, '$.used') + json_extract(value, '$.avail'), json_extract(value, '$.total')), 0)) FROM json_each(server_samples.json, '$.disks'))",
   io: "json_extract(server_samples.json, '$.io.util')",
 };
 // 1초마다 오는 지표를 통째로 적으면 하루 75MB 씩 는다. 전체(디스크 목록 · 기본 정보)는 10초에 한 번만 적고, 그 사이는 그래프에 쓰는 값만 적는다
@@ -128,7 +129,7 @@ function sampleRow(r, last) {
 const col = (k) => `CASE WHEN ext = 1 THEN server_samples.${k} ELSE ${fromJson[k]} END`;
 const extra = (m) => {
   const top = (list, f) => { let v = null; for (const x of Array.isArray(list) ? list : []) { const n = f(x); if (Number.isFinite(n) && (v == null || n > v)) v = n; } return v; };
-  return [top(m.disks, (d) => (d && d.total > 0 ? (d.used / d.total) * 100 : NaN)), m.io && Number.isFinite(m.io.util) ? m.io.util : null, top(m.gpu, (g) => (g ? g.util : NaN)), top(m.gpu, (g) => (g && g.memTotal > 0 ? (g.memUsed / g.memTotal) * 100 : NaN)), 1,
+  return [top(m.disks, (d) => (d && d.total > 0 ? diskPct(d) : NaN)), m.io && Number.isFinite(m.io.util) ? m.io.util : null, top(m.gpu, (g) => (g ? g.util : NaN)), top(m.gpu, (g) => (g && g.memTotal > 0 ? (g.memUsed / g.memTotal) * 100 : NaN)), 1,
     ...[0, 1, 2, 3].map((i) => (m.cpuX && Number.isFinite(m.cpuX[i]) ? m.cpuX[i] : null)), m.memX && m.memX.swT > 0 ? (m.memX.sw / m.memX.swT) * 100 : null, m.memX && m.memTotal > 0 ? (m.memX.cache / m.memTotal) * 100 : null, m.io && Number.isFinite(m.io.read) ? m.io.read + m.io.write : null];
 };
 // 표에 들어 있는 이름들. 색인의 맨 앞 열만 건너뛰며 읽으므로 줄이 많아도 빠르다.
@@ -559,7 +560,7 @@ const api = {
     if (kind === 'url') {
       const b = Math.max(30000, bucket);
       return db
-        .prepare('SELECT CAST(t / ? AS INTEGER) * ? AS t, avg(ms) AS ms, avg(ok) * 100 AS up, max(ms) AS mx, avg(CASE WHEN ok THEN dns END) AS dns, avg(CASE WHEN ok THEN conn END) AS conn, avg(CASE WHEN ok THEN tls END) AS tls, avg(CASE WHEN ok THEN wait END) AS wait, avg(CASE WHEN ok THEN recv END) AS recv FROM url_checks WHERE name = ? AND t BETWEEN ? AND ? GROUP BY 1 ORDER BY 1')
+        .prepare('SELECT CAST(t / ? AS INTEGER) * ? AS t, avg(CASE WHEN ok THEN ms END) AS ms, avg(ok) * 100 AS up, count(*) AS n, sum(ok) AS okn, max(CASE WHEN ok THEN ms END) AS mx, avg(CASE WHEN ok THEN dns END) AS dns, avg(CASE WHEN ok THEN conn END) AS conn, avg(CASE WHEN ok THEN tls END) AS tls, avg(CASE WHEN ok THEN wait END) AS wait, avg(CASE WHEN ok THEN recv END) AS recv FROM url_checks WHERE name = ? AND t BETWEEN ? AND ? GROUP BY 1 ORDER BY 1')
         .all(b, b, name, from, to);
     }
     // 원본(초 단위)이 지워진 옛 구간이 걸쳐 있거나, 한 칸이 5분에 가까운 긴 기간이면 5분 평균으로 줄여 둔 표에서 읽는다
@@ -638,6 +639,24 @@ const api = {
     const b = db.prepare('SELECT count(*) AS n FROM tx INDEXED BY tx_err WHERE name = ? AND t_end BETWEEN ? AND ? AND error IS NOT NULL').get(name, from, to);
     return { n: a.n || 0, f: b.n || 0, first: a.first };
   },
+  // 1분(5분)씩 더해 둔 표는 칸을 쪼갤 수 없다. 기간의 양 끝이 칸의 중간이면 그 칸까지 통째로 넣고, 실제로 센 때를 함께 돌려준다.
+  // 나누는 시간과 화면에 적는 기간도 이것을 써야 초당 건수가 부풀지 않는다. wide: 고른 기간보다 넓다 (1초까지는 같은 것으로 본다)
+  span(from, to, step) {
+    const a = Math.floor(from / step) * step, b = Math.max(a + 1, Math.min(Math.ceil(to / step) * step, Math.max(to, Date.now())));
+    return { from: a, to: b, step, wide: from - a + (b - to) > 1000 };
+  },
+  // 기능별 요청 수. 에러 화면의 분모라서, 실패를 세는 것과 같은 범위(요청 기록이 남아 있는 동안)를 똑같이 센다
+  serviceCounts(name, from, to) {
+    const first = api.txCount(name, from, to).first, out = new Map();
+    if (first == null) return out;
+    const add = (rows) => { for (const r of rows) out.set(r.service, (out.get(r.service) || 0) + r.n); };
+    const raw = db.prepare('SELECT service, count(*) AS n FROM tx WHERE name = ? AND t_end >= ? AND t_end < ? GROUP BY service');
+    const a = Math.ceil(first / 60000) * 60000, b = Math.floor((to + 1) / 60000) * 60000;
+    if (a >= b) { add(raw.all(name, first, to + 1)); return out; }
+    add(raw.all(name, first, a)); add(raw.all(name, b, to + 1)); // 양 끝은 하나하나, 가운데는 1분 합계로
+    add(db.prepare('SELECT service, sum(n) AS n FROM svc_stats WHERE name = ? AND minute >= ? AND minute < ? GROUP BY service').all(name, a, b));
+    return out;
+  },
   // 기능별 "느린 5%" 값을 고르게 뽑은 4만 건으로 어림한다. 뽑힌 것이 20건이 안 되는 기능은 알 수 없음(null)으로 둔다.
   p95s(name, from, to, n) {
     const by = new Map();
@@ -661,10 +680,11 @@ const api = {
       s.dev = Math.sqrt(Math.max(0, s.sq / s.count - s.avg * s.avg));
       delete s.sq;
     }
+    const sp = api.span(from, to, 60000);
     const sqls = db
       .prepare(`SELECT sql, group_concat(DISTINCT nullif(target, '')) AS target, sum(n) AS count, sum(total) AS total, max(mx) AS max, sum(err) AS errors, sum(rows) AS rows
         FROM sql_stats WHERE name = ? AND minute BETWEEN ? AND ? GROUP BY sql ORDER BY total DESC LIMIT 50`)
-      .all(name, Math.floor(from / 60000) * 60000, to)
+      .all(name, sp.from, sp.to - 1)
       .map((q) => ({ ...q, target: dbList(q.target), avg: q.total / q.count })) // 여러 DB 에 보낸 SQL 이면 DB 를 모두 적는다
       .sort((a, b) => (a.sql === OTHER_SQL) - (b.sql === OTHER_SQL)); // 여럿을 모은 줄은 맨 뒤에
     const errors = db

@@ -141,7 +141,7 @@ function shapeServer(msg) {
   for (const k of ['memTotal', 'memUsed', 'netRx', 'netTx']) msg[k] = Math.round(Math.max(0, num(msg[k])));
   msg.cpu = Math.round(Math.max(0, num(msg.cpu)) * 100) / 100; // 1초마다 오므로 필요 없는 소수점은 버린다
   msg.cores = (Array.isArray(msg.cores) ? msg.cores : []).slice(0, 512).map((c) => Math.min(100, Math.max(0, num(c))));
-  msg.disks = (Array.isArray(msg.disks) ? msg.disks : []).filter(o).slice(0, 64).map((d) => ({ ...d, name: String(d.name == null ? d.mount || '' : d.name).slice(0, 200), total: Math.max(0, num(d.total)), used: Math.max(0, num(d.used)), ...(d.fs == null ? {} : { fs: String(d.fs).slice(0, 20) }) }));
+  msg.disks = (Array.isArray(msg.disks) ? msg.disks : []).filter(o).slice(0, 64).map(({ avail, ...d }) => ({ ...d, name: String(d.name == null ? d.mount || '' : d.name).slice(0, 200), total: Math.max(0, num(d.total)), used: Math.max(0, num(d.used)), ...(Number.isFinite(avail) && avail >= 0 && num(d.used) + avail <= num(d.total) * 1.01 ? { avail } : {}), ...(d.fs == null ? {} : { fs: String(d.fs).slice(0, 20) }) }));
   msg.gpu = Array.isArray(msg.gpu) ? msg.gpu.filter(o).slice(0, 32).map((g) => ({ ...g, name: String(g.name == null ? 'GPU' : g.name).slice(0, 120), util: Math.min(100, Math.max(0, num(g.util))), memUsed: Math.max(0, num(g.memUsed)), memTotal: Math.max(0, num(g.memTotal)) })) : undefined;
   // CPU 를 무엇에 썼나 [프로그램, 운영체제, 디스크 대기, 뺏긴 시간, 한도에 걸려 멈춘 시간] · 메모리의 캐시와 스왑 · 랜카드별 통신량
   msg.cpuX = Array.isArray(msg.cpuX) ? msg.cpuX.slice(0, 5).map((v) => Math.min(100, Math.max(0, num(v)))) : undefined;
