@@ -25,7 +25,7 @@ function createStatic(headersOf) {
       if (e) return res.writeHead(404).end('not found');
       const one = { at: st.mtimeMs, size: st.size, raw, gz: null, tag: `W/"${crypto.createHash('sha256').update(raw).digest('base64url').slice(0, 22)}"` };
       const done = () => { kept.set(file, one); out(req, res, file, one); };
-      if (raw.length < 1400 || !/\.(html|js|css|svg|webmanifest|json|txt)$/.test(file)) return done();
+      if (raw.length < 1400 || !/\.(html|js|css|svg|webmanifest|json|txt|md)$/.test(file)) return done();
       zlib.gzip(raw, { level: 9 }, (e2, gz) => { if (!e2 && gz.length < raw.length * 0.9) one.gz = gz; done(); });
     });
   });

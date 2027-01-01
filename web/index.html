@@ -1123,6 +1123,37 @@
     .rk .no, .rk .arrow { display: none; }
     .rk .v b { font-size: 16px; }
   }
+  /* ----- 사용자 가이드 ----- */
+  #guideLink { margin-left: auto; flex: none; text-decoration: none; }
+  .gwrap { display: grid; grid-template-columns: 236px minmax(0, 1fr); gap: 28px; align-items: start; }
+  .gside { position: sticky; top: 0; display: grid; gap: 10px; max-height: calc(100vh / var(--z) - 90px); overflow: auto; padding: 2px 4px 2px 2px; }
+  .gside .inp { width: 100%; } #guideTocBox > summary { display: none; }
+  .gdh { color: var(--ink-2); font-size: 12px; margin: 12px 0 4px; } .gdh:first-child { margin-top: 0; }
+  #guideToc a { display: block; color: var(--ink); text-decoration: none; border-radius: 6px; padding: 5px 9px; line-height: 1.45; } #guideToc a:hover { background: var(--surface-2); }
+  #guideToc .gtc[aria-current] { background: var(--surface-2); font-weight: 600; }
+  #guideToc .gts { font-size: 12px; color: var(--ink-2); margin-left: 9px; border-left: 1px solid var(--line); border-radius: 0; padding: 3px 9px; } #guideToc .gts.on { color: var(--ink); border-left-color: var(--blue); }
+  #guideDoc { max-width: 900px; font-size: 14px; line-height: 1.75; overflow-wrap: anywhere; outline: none; padding-bottom: 40px; }
+  #guideDoc h1 { font-size: 24px; line-height: 1.35; margin: 0 0 12px; } #guideDoc h2 { font-size: 18px; line-height: 1.4; margin: 40px 0 10px; padding-top: 18px; border-top: 1px solid var(--line); } #guideDoc h3 { font-size: 15px; margin: 24px 0 6px; }
+  #guideDoc [id] { scroll-margin-top: 12px; }
+  #guideDoc p { margin: 0 0 12px; } #guideDoc ul, #guideDoc ol { margin: 0 0 14px; padding-left: 22px; } #guideDoc li { margin: 4px 0; }
+  #guideDoc a { color: var(--blue); text-underline-offset: 3px; } #guideDoc a.gopen { cursor: pointer; font-weight: 600; text-decoration: none; } #guideDoc a.gopen:hover { text-decoration: underline; }
+  #guideDoc .ganchor { margin-left: 8px; opacity: 0; text-decoration: none; font-weight: 400; } #guideDoc :is(h2, h3):hover .ganchor, #guideDoc .ganchor:focus { opacity: .7; }
+  #guideDoc .gui { border: 1px solid var(--axis); border-radius: 5px; padding: 0 6px; font-size: .92em; } #guideDoc code { background: var(--surface-2); border-radius: 4px; padding: 1px 5px; font-size: .92em; }
+  .gdt { overflow-x: auto; margin: 0 0 16px; } .gdt table { border-collapse: collapse; width: 100%; font-size: 13px; line-height: 1.6; } .gdt th, .gdt td { text-align: left; vertical-align: top; padding: 7px 12px 7px 0; border-bottom: 1px solid var(--line); white-space: normal; } .gdt th { color: var(--ink-2); font-weight: 600; font-size: 12px; } .gdt td:first-child { min-width: 110px; }
+  .gcode { position: relative; margin: 0 0 14px; } .gcode pre { margin: 0; background: var(--surface-2); border-radius: 6px; padding: 12px 70px 12px 14px; overflow-x: auto; font-size: 12.5px; line-height: 1.6; } .gcode .chip { position: absolute; top: 7px; right: 7px; background: var(--surface); }
+  .gdn { border-left: 3px solid var(--blue); background: var(--surface-2); border-radius: 0 6px 6px 0; padding: 10px 14px; margin: 0 0 16px; } .gdn.warn { border-left-color: var(--warn); } .gdn > :last-child { margin-bottom: 0 !important; }
+  #guideDoc figure { margin: 6px 0 20px; } .gimg { display: block; width: 100%; padding: 0; border: 1px solid var(--axis); border-radius: 6px; overflow: hidden; background: none; cursor: zoom-in; } .gimg img { display: block; width: 100%; height: auto; } #guideDoc figcaption { color: var(--ink-2); font-size: 12px; margin-top: 6px; }
+  #guideZoom { max-width: 97vw; max-height: 96vh; padding: 10px; border: 1px solid var(--axis); border-radius: 8px; background: var(--surface); color: var(--ink); cursor: zoom-out; overflow: auto; } #guideZoom::backdrop { background: rgba(0, 0, 0, .7); } #guideZoom img { display: block; max-width: 100%; } #guideZoom p { margin: 8px 2px 0; font-size: 13px; }
+  .gres { display: block; padding: 10px 0; border-bottom: 1px solid var(--line); text-decoration: none; } #guideDoc .gres { color: var(--ink); } .gres:hover b { text-decoration: underline; } .gsn { display: block; color: var(--ink-2); font-size: 13px; line-height: 1.6; } #guideDoc mark { background: rgba(251, 179, 21, .35); color: inherit; }
+  .gnear { display: flex; justify-content: space-between; gap: 10px; flex-wrap: wrap; margin-top: 36px; padding-top: 16px; border-top: 1px solid var(--line); } #guideDoc .gnear a { color: var(--ink); text-decoration: none; }
+  @media (max-width: 900px) {
+    .gwrap { grid-template-columns: minmax(0, 1fr); gap: 14px; } .gside { position: static; max-height: none; } #guideTocBox > summary { display: block; cursor: pointer; padding: 8px 2px; font-weight: 600; }
+    #guideDoc .gcode pre { padding-top: 44px; padding-right: 14px; } .gdt table { min-width: 460px; }
+  }
+  @media print {
+    .gwrap { display: block; } #guideDoc { max-width: none; font-size: 11.5px; } #guideDoc h1 { break-before: page; } .gchap:first-child h1 { break-before: auto; } #guideDoc h2, #guideDoc h3 { break-after: avoid; } #guideDoc figure, .gdt tr, .gdn { break-inside: avoid; }
+    .gimg img { max-height: 150mm; width: auto; max-width: 100%; margin: 0 auto; } .gcode .chip, .ganchor, #guideLink { display: none; } .gcode pre { white-space: pre-wrap; overflow-wrap: anywhere; } .gdt { overflow: visible; }
+  }
 </style>
 </head>
 <body>
@@ -1182,7 +1213,7 @@
   <div id="navShade"></div>
 
   <div class="body">
-    <div class="head"><h2 id="title"></h2><span class="kind" id="titleKind"></span><span id="titleState"></span></div>
+    <div class="head"><h2 id="title"></h2><span class="kind" id="titleKind"></span><span id="titleState"></span><a class="btn noprint" id="guideLink" href="#/guide" title="이 화면의 사용법을 가이드에서 봅니다" hidden>? 사용법</a></div>
     <div id="summary"></div>
     <div id="offHelp"></div>
     <nav id="menu" aria-label="대상 메뉴"></nav>
@@ -1805,6 +1836,7 @@
     <section class="page" data-page="system"><div id="systemBox"></div><div class="panel" id="selfBox" style="margin-top:10px"><h2>수집 서버 자신의 부하 <span class="note">최근 1시간</span></h2><div id="selfNow" class="note" style="margin-bottom:8px">재는 중… (켜지고 10초 뒤부터 나옵니다)</div><div class="row c2" style="margin:0"><div><div class="note">CPU 사용률 %</div><canvas class="line" id="selfCpu" style="height:110px"></canvas></div><div><div class="note">처리가 밀린 시간 ms</div><canvas class="line" id="selfLag" style="height:110px"></canvas></div></div></div><div id="keepBox"></div><div id="haBox"></div></section>
     <section class="page" data-page="api"><div id="apiBox"></div></section>
     <section class="page" data-page="ai"><div id="aiBox"></div></section>
+    <section class="page" data-page="guide"><div id="guideBox"></div><dialog id="guideZoom" aria-label="크게 보기"><img src="data:," alt=""><p></p></dialog></section>
     <section class="page" data-page="roadmap">
       <div class="quick" role="group" aria-label="개발 항목 보기"><button class="chip" type="button" data-rmv="ours" aria-pressed="true">우리 개발 현황</button><button class="chip" type="button" data-rmv="cmp" aria-pressed="false">국내 제품과 비교</button></div>
       <div id="cmpBody" hidden></div>
@@ -1866,6 +1898,8 @@
 <script src="views/alert/custom-rules.js"></script>
 <script src="views/alert/incidents-view.js"></script>
 <script src="views/infra/url-view.js"></script>
+<script src="views/guide/guide-md.js"></script>
+<script src="views/guide/guide-view.js"></script>
 <script src="views/admin/keep-view.js"></script>
 <script src="views/admin/agents-view.js"></script>
 <script src="views/app/runtime-view.js"></script>

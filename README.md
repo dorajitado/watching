@@ -40,9 +40,9 @@ location / {
 
 ## 문서
 
-- [설치 및 서버 모니터링 안내 (PDF)](docs/watching-guide.pdf)
+- **사용자 가이드**: 대시보드 왼쪽 아래 "사용자 가이드". 설치, 화면 읽는 법, 상황별로 찾는 순서를 화면 사진과 함께 적었습니다. 각 화면의 "? 사용법"은 그 화면의 설명을 엽니다. 켜기 전에는 [PDF](docs/watching-guide.pdf)로 봅니다
 - 대상별 붙이는 방법: 대시보드의 "＋ 대상 추가"
-- 웹서버 · 메시지 큐 · 캐시 · 컨테이너(미들웨어)와 템플릿 만드는 법: [안내](docs/watching-guide.pdf)의 8장
+- 웹서버 · 메시지 큐 · 캐시 · 컨테이너(미들웨어)와 템플릿 만드는 법: 사용자 가이드의 "미들웨어" 장
 - 만든 기능과 남은 기능: 대시보드 주소 뒤에 `#/roadmap` 을 붙여 엽니다 (개발용 목록이라 메뉴에는 없습니다)
 - OpenTelemetry 에이전트: `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT=<수집 서버>/v1/traces`, `OTEL_EXPORTER_OTLP_PROTOCOL=http/json`, `OTEL_EXPORTER_OTLP_HEADERS=x-watching-key=<프로젝트 키>`
 
@@ -243,7 +243,7 @@ node collector/reset-password.js <이름>   # 임시 비밀번호 만들기
 | `browser/` | 브라우저: 수신(`rum`), 소스맵(`sourcemap`), 접속 지역(`geo`) |
 | `app/` | 애플리케이션: 통계(`stats`), 몰리는 요청 막기(`control`), 프로파일(`profiles`), 배포 비교(`releases`), 추적 다듬기(`trace`), 부른 쪽(`caller`), 같은 예외 묶기(`errkey`) |
 | `alert/` | 알림: 판단(`alerts`), 기준(`rules`), 고를 수 있는 지표(`custom-metrics`), 이상 탐지(`anomaly`), 웹훅 · 메일(`mailer`, `mail-template`) |
-| `ai/` | AI 조사: 질문을 맡아 조사 이끌기 · 설정 · 한도(`agent`), 늘 주는 지시(`prompt`), 쓸 수 있는 조회(`tools`, 읽기만), 사용법과 대상 추가 안내(`guide`. 글은 `web/views/admin/add-guide.js` · `web/menu.js` · 설명서에서 읽음), LLM 마다 다른 통신(`providers`), 보내기 전에 가리기(`mask`), 답의 숫자 견주기(`numbers`) |
+| `ai/` | AI 조사: 질문을 맡아 조사 이끌기 · 설정 · 한도(`agent`), 늘 주는 지시(`prompt`), 쓸 수 있는 조회(`tools`, 읽기만), 사용법과 대상 추가 안내(`guide`. 글은 `web/views/admin/add-guide.js` · `web/menu.js` · 사용자 가이드 `web/guide/` · 이 README 에서 읽음), LLM 마다 다른 통신(`providers`), 보내기 전에 가리기(`mask`), 답의 숫자 견주기(`numbers`) |
 | `report/` | 보고서(`report`, `report-kinds`), 예방 점검(`checkup`) |
 | `ha/` | 이중화: 주 서버 쪽(`ha`), 예비 서버로 돌 때(`standby`), 저장 내용 따라 적기(`ha-log`), 두 서버 사이의 암호화 통신(`ha-net`) |
 | `ops/` | 운영: 감사 기록 · 사용량(`ops`), 상태 확인 주소(`/health`) · 살아 있다는 신호 · 백업 · 인증서 만료 확인(`upkeep`, `backup-worker`) |
@@ -260,7 +260,10 @@ node collector/reset-password.js <이름>   # 임시 비밀번호 만들기
 | `alert/`, `report/` | 알림 기록 · 조건 · 브라우저 알림 / 보고서 · 예방 점검 · 내 대시보드 · 지표 탐색 · 상황판 |
 | `ai/` | AI 에게 묻기(오른쪽 칸), AI 조사 설정 |
 | `admin/` | 대상 추가, 에이전트, 수집 서버, 이중화, 프로젝트, API 키, 빠른 찾기 |
+| `guide/` | 사용자 가이드: 글을 화면으로 바꾸기(`guide-md`, AI 조사와 PDF 도 함께 씀), 차례 · 찾기 · 사진 크게 보기(`guide-view`) |
 | `roadmap/` | 개발 항목, 제품 비교 |
+
+가이드의 글은 `web/guide/*.md`, 사진은 `web/guide/img/` 에 있습니다. 화면을 바꾸면 그 장의 글과 사진도 함께 고치고 `node docs/make-pdf.js` 로 PDF 를 다시 만듭니다. 글 쓰는 법은 `web/views/guide/guide-md.js` 맨 위에 있습니다.
 
 ## 에이전트의 구성
 

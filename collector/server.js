@@ -194,7 +194,7 @@ setInterval(() => {
 // 대시보드에서는 이 서버가 준 스크립트 파일만 실행된다. 수집된 값에 섞여 들어온 <script> 나 onerror= 같은 것은 브라우저가 실행하지 않는다.
 // (화면 다시 보기는 녹화된 사이트의 그림 · 글꼴 · 스타일을 불러오므로 그 셋은 밖의 주소도 허용한다.)
 const CSP = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline' http: https:; img-src 'self' data: blob: http: https:; font-src 'self' data: http: https:; media-src 'self' data: blob: http: https:; connect-src 'self'; frame-src 'self' blob: data:; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'self'";
-const MIME = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml', '.webmanifest': 'application/manifest+json' };
+const MIME = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml', '.webmanifest': 'application/manifest+json', '.md': 'text/markdown; charset=utf-8', '.webp': 'image/webp' };
 
 const webFile = require('./http/send').createStatic((ext) => ({ 'content-type': MIME[ext] || 'application/octet-stream', 'x-content-type-options': 'nosniff', 'referrer-policy': 'same-origin', ...(ext === '.html' ? { 'content-security-policy': CSP } : {}) }));
 
