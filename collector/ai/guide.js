@@ -39,7 +39,7 @@ const forms = (h) => String(h)
 // ---------- 질문에서 무엇을 추가하려는지 찾기 ----------
 const low = (s) => String(s || '').toLowerCase();
 const has = (q, w) => (/^[\x20-\x7e]+$/.test(w) ? new RegExp(`(?<![a-z0-9])${w.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?![a-z0-9])`).test(q) : q.includes(w));
-const LANG = { java: ['java', '자바', 'spring', '스프링', 'jsp', 'jar', 'kotlin', '코틀린'], node: ['node', 'nodejs', 'node.js', '노드', 'express', 'nest', 'nestjs', 'next.js'], python: ['python', '파이썬', 'flask', 'django', 'fastapi', 'gunicorn', 'uvicorn'], tomcat: ['tomcat', '톰캣'] };
+const LANG = { java: ['java', '자바', 'spring', '스프링', 'jsp', 'jar', 'kotlin', '코틀린'], node: ['node', 'nodejs', 'node.js', '노드', 'express', 'nest', 'nestjs', 'next.js'], python: ['python', '파이썬', 'flask', '플라스크', 'django', '장고', 'fastapi', 'gunicorn', 'uvicorn'], tomcat: ['tomcat', '톰캣'] };
 const NOT_YET = /(?<![a-z])(?:php|golang|go(?![a-z])|ruby|rails|rust|c#|\.net(?![a-z])|asp\.net)|닷넷|루비|라라벨/; // 붙이는 방법이 없는 언어
 // 어디에서 도는지 적혀 있으면 그 안내를 준다. 여러 번 말했으면 나중에 한 말을 따른다
 const last = (q, l) => l.map(([v, re]) => [v, Math.max(-1, ...[...q.matchAll(re)].map((m) => m.index))]).filter(([, i]) => i >= 0).sort((a, b) => b[1] - a[1]).map(([v]) => v)[0];
@@ -203,10 +203,12 @@ function howTo(q, open, admin = true) {
   // 맞다고 볼 근거가 약하면 그 화면이라고 말하지 않는다
   const sure = got.length && (got[0][2] || got[0][0] > 9), at = got.map(([, d]) => d), first = sure ? at[0] : null;
   const shut = !admin && PLACES.find((p) => p.adminOnly && find(q, [p], 1).some(([, , hit]) => hit)); // 관리자만 하는 일을 보기 전용인 사람이 물었다
-  const page = first && !shut && first.page && !(first.page === 'add' && !admin) ? first.page : '', tell = shut || (first && first.page === 'add' && !admin) ? '이 일은 관리자만 할 수 있습니다. 관리자에게 부탁하세요.' : undefined;
-  return { ref: page ? { kind: page, name: '', label: (PLACES.find((p) => p.id === page) || first).title, go: `${(PLACES.find((p) => p.id === page) || first).title} 화면 열기` } : { kind: 'home', name: '', label: '전체 현황', tell }, say: `사용법 "${clip(q, 40)}"`, data: {
-    여는_곳: shut ? shut.where : first ? first.where : '', 권한: tell || '', 화면: (shut ? [shut, ...at] : at).map((p) => `${p.where}${p.body ? `: ${p.body}` : ''}`), 설명서: doc.map((d) => ({ 제목: d.title, 내용: d.body })),
-    안내: first ? '여는_곳이 이 질문에 맞는 화면입니다. 여기에 적힌 것으로만 답하고, 없는 단추나 설정을 지어내지 마세요. 적혀 있지 않은 것은 모른다고 하세요' : '꼭 맞는 화면을 찾지 못했습니다. 아래의 화면과 설명서에 답이 있으면 그것으로 답하고, 없으면 그 기능이 있는지 확인하지 못했다고 먼저 말한 뒤 가까운 화면을 알려 주세요',
+  const hidden = !shut && PLACES.find((p) => p.page && !open(p.page) && find(q, [p], 1).some(([, , hit]) => hit)); // 이 계정에는 없는 화면의 일이다
+  const change = !admin && first && ADMIN_MENU.some(([k]) => k === first.id); // 볼 수는 있어도 바꾸지는 못한다
+  const page = first && !shut && !hidden && first.page && !(first.page === 'add' && !admin) ? first.page : '', tell = shut || (first && first.page === 'add' && !admin) ? '이 일은 관리자만 할 수 있습니다. 관리자에게 부탁하세요.' : hidden ? '이 계정으로는 이 일을 하는 화면을 열 수 없습니다. 관리자에게 부탁하세요.' : change ? '바꾸는 일은 관리자만 할 수 있습니다. 관리자에게 부탁하세요.' : undefined;
+  return { ref: page ? { kind: page, name: '', label: (PLACES.find((p) => p.id === page) || first).title, go: `${(PLACES.find((p) => p.id === page) || first).title} 화면 열기`, tell } : { kind: 'home', name: '', label: '전체 현황', tell }, say: `사용법 "${clip(q, 40)}"`, data: {
+    여는_곳: shut ? shut.where : hidden ? '' : first ? first.where : '', 권한: tell || '', 화면: (shut ? [shut, ...at] : at).map((p) => `${p.where}${p.body ? `: ${p.body}` : ''}`), 설명서: doc.map((d) => ({ 제목: d.title, 내용: d.body })),
+    안내: hidden ? '이 계정에는 이 일을 하는 화면이 없습니다. 관리자에게 부탁하라고 하고, 설명서에 있는 것만 알려 주세요' : first ? '여는_곳이 이 질문에 맞는 화면입니다. 여기에 적힌 것으로만 답하고, 없는 단추나 설정을 지어내지 마세요. 적혀 있지 않은 것은 모른다고 하세요' : '꼭 맞는 화면을 찾지 못했습니다. 아래의 화면과 설명서에 답이 있으면 그것으로 답하고, 없으면 그 기능이 있는지 확인하지 못했다고 먼저 말한 뒤 가까운 화면을 알려 주세요',
     ...(at.length || doc.length ? {} : { 화면_이름: places.filter((p) => p.id && p.page).map((p) => p.where).join(' · '), 설명서_제목: docs().map((d) => d.title).join(' · ') }),
   } };
 }
@@ -260,7 +262,7 @@ const unmix = (text) => text.replace(/^```([^\n`]*)\n([\s\S]*?)\n?```$/gm, (all,
 // ---------- 어떤 질문인가 ----------
 // 로컬 모델은 어느 조회를 쓸지 고르는 힘이 약해, 사용법 질문인지 여기서 먼저 가려 필요한 안내를 챙겨 준다
 const LOST = /(?:데이터|값|기록|수치|목록|화면|연결|수집|로그|아무것도|대시보드).{0,14}(?:안|못)\s?(?:와|오|온|옴|떠|뜨|뜬|나|보|들어|되|돼|됨|잡|받)|(?:안|못)\s?(?:떠|뜨|나와|나오|보여|보이|들어와|잡혀)|연결.{0,5}(?:안|끊|실패|거부)|(?:오지|뜨지|나오지|보이지|들어오지|나타나지|되지)\s?않|no data|refused|시간 초과/;
-const ADD = /추가(?!된|됐|되|한|로\s?확인)|붙이|붙여|붙일|설치(?!된|됐|되)|등록(?!된|됐|되)|연동|모니터링\s?(?:하|할|가능|방법|되)|감시\s?(?:하|할|방법)|지켜보(?:려|고|는|게)|지원(?:해|하|되|돼)|연결\s?(?:방법|하려|하고|해|은|을|할)|어떻게.{0,12}(?:연결|모니터링)|모니터링\s*$|깔(?:고|아|려|면)|도\s?볼 수 있|install|set ?up|monitor|\badd\b/;
+const ADD = /추가(?!된|됐|되|한|로\s?확인)|붙이|붙여|붙일|설치(?!된|됐|되)|등록(?!된|됐|되)|연동|모니터링\s?(?:하|할|가능|방법|되)|감시\s?(?:하|할|방법)|지켜보(?:려|고|는|게)|지원(?:해|하|되|돼)|연결\s?(?:방법|하려|하고|하는\s?(?:방법|법)|해|은|을|할)|어떻게.{0,12}(?:연결|모니터링)|모니터링\s*$|깔(?:고|아|려|면)|도\s?볼 수 있|install|set ?up|monitor|\badd\b/;
 const ADDED = /추가|깔았|붙였|붙인|설치|등록|연동|연결|added|installed/, DID = /(?:추가|설치|등록|연동|연결)\s?(?:했|한|하고)|붙였|붙인|깔았|added|installed/;
 // 까닭을 묻는 말. 뒤의 것은 "느려지면 알려 줘"처럼 설정을 말할 때도 쓰여, 사용법의 낱말이 있으면 사용법으로 본다
 const WHY = /왜|원인|이유|고치|고쳐|해결|why/, TROUBLE = /느려|느린|느리|장애|급증|죽었|멈췄|높아|올라갔|에러|오류|넘었|처리해|slow/;
@@ -306,7 +308,7 @@ function connections(S, me, can, project, at) {
     else if (t.kind === 'url') { const c = (S.urlChecks.get(t.name) || []).at(-1); last = c ? c.t : 0; if (off.has(t.name)) wait = '사람이 확인을 멈춰 두었습니다. 그 대상 화면에서 다시 시작할 수 있습니다'; else if (!c) wait = '추가한 뒤 아직 첫 확인을 하지 않았습니다'; else if (!c.ok) bad = c.status >= 400 ? `주소는 응답했지만 실패 코드입니다: HTTP ${c.status}` : c.status ? `주소는 응답했지만 확인에 실패했습니다: ${c.error || ''}` : `주소에서 응답을 받지 못했습니다: ${c.error || '이유 없음'}`; }
     else if (t.kind === 'job') { const j = jobs[t.name] || {}; last = L ? L.t : 0; if (j.state === 'wait') wait = '추가한 뒤 아직 신호를 받지 않았습니다. 작업 끝에 명령을 붙였으면 다음에 돌 때 들어옵니다'; else if (j.state === 'run') wait = '지금 돌고 있습니다'; bad = { fail: '마지막 실행이 실패했습니다', late: '제때 신호가 오지 않았습니다', long: '너무 오래 돌고 있습니다' }[j.state] || ''; }
     else if (t.kind === 'web') bad = '';
-    else if (L && L.down) bad = `${now - t.last > quiet ? '지금은 소식이 끊겼고, 마지막으로 온 소식은 ' : '프로그램은 살아 있지만 '}${t.kind === 'db' ? 'DB' : '장비'}에 접속하지 못한다는 것입니다: ${L.down}`;
+    else if (L && L.down) bad = now - t.last > quiet ? `지켜보는 프로그램의 데이터가 끊겼습니다. 끊기기 전에도 ${t.kind === 'db' ? 'DB' : '장비'}에 접속하지 못했습니다: ${L.down}` : `지켜보는 프로그램은 살아 있지만 ${t.kind === 'db' ? 'DB' : '장비'}에 접속하지 못합니다: ${L.down}`;
     else if (now - t.last > quiet) bad = t.kind === 'app' ? '데이터가 끊겼습니다. 애플리케이션이 꺼졌거나 run 을 붙이지 않고 다시 켠 것일 수 있습니다' : '데이터가 끊겼습니다. 그 PC 나 그곳의 프로그램이 꺼졌거나, 수집 서버에 닿지 못하는 것일 수 있습니다';
     else if (t.kind === 'db' && L && (L.blind || (L.limits || []).length)) bad = '데이터는 오지만 모니터링 계정의 권한이 모자라 일부가 비어 있습니다';
     return { bad, wait, row: Object.fromEntries(Object.entries({ 종류: KIND_KO[t.kind], 이름: t.name, 상태: bad ? '문제 있음' : t.kind === 'url' && off.has(t.name) ? '멈춰 둠' : wait ? '기다리는 중' : '정상', 까닭: clip(bad || wait, 300), 마지막_수신: last ? `${at(last)} (${ago(last)})` : '없음', 도는_곳: a.host, 실행_환경: a.rt, 에이전트_버전: a.state === 'old' ? '옛 버전. 관리 > 에이전트에서 업데이트 방법을 볼 수 있습니다' : '' }).filter(([, v]) => v)) };

@@ -1103,7 +1103,7 @@
 
   /* 아주 좁은 창 (화면을 나눠 쓸 때 · 작은 휴대폰) */
   @media (max-width: 420px) {
-    header h1 { font-size: 14px; } header { gap: 6px; } header .right { gap: 6px; } header .chip { padding: 2px 9px; } #meName { max-width: 78px; }
+    header h1 { font-size: 14px; } header { gap: 6px; } header .right { gap: 6px; } header .chip { padding: 2px 9px; } #meName { max-width: 78px; } #aiBtn .aiw { display: none; }
     .cards { grid-template-columns: minmax(0, 1fr) !important; }
     #titleState { flex-basis: 100%; display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
     #titleState .btn, #titleState .chip { white-space: nowrap; }
@@ -1123,7 +1123,7 @@
   <span class="sub">실시간 모니터링</span>
   <div class="right">
     <button class="chip" id="quickBtn" type="button" title="대상 · 메뉴 · 할 일을 이름으로 찾아 바로 갑니다 (Ctrl+K 또는 /)">빠른 찾기 <kbd>Ctrl K</kbd></button>
-    <button class="chip" id="aiBtn" type="button" hidden aria-expanded="false" aria-controls="aiPane" title="모아 둔 데이터를 AI 가 조회해 원인을 찾아 줍니다">AI 에게 묻기</button>
+    <button class="chip" id="aiBtn" type="button" hidden aria-expanded="false" aria-controls="aiPane" title="모아 둔 데이터를 AI 가 조회해 원인을 찾아 줍니다" aria-label="AI 에게 묻기">AI<span class="aiw">&nbsp;에게 묻기</span></button>
     <button class="chip" id="zoomBack" type="button" hidden>↩ 확대 전으로</button>
     <span class="conn" id="range" title="그래프 · 요약 숫자 · 분포도 · 통계 · 요청 찾기에 적용됩니다. 지금 처리 중인 요청(액티브 트랜잭션)만 항상 실시간입니다.">
       <span class="rl">기간</span>
