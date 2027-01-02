@@ -189,8 +189,8 @@
     // 빈 곳을 잡고 끌면 그림이 움직인다
     let from = null, dragged = false;
     host.addEventListener('pointerdown', (e) => { const m = e.target.closest('.tmap'); dragged = false; if (!m || e.button || e.pointerType === 'touch') return; from = { x: e.clientX, y: e.clientY, l: m.scrollLeft, t: m.scrollTop, m }; });
-    host.addEventListener('pointermove', (e) => { if (!from) return; const dx = e.clientX - from.x, dy = e.clientY - from.y; if (!dragged && Math.abs(dx) + Math.abs(dy) < 5) return; dragged = true; from.m.scrollLeft = from.l - dx; from.m.scrollTop = from.t - dy; });
-    for (const n of ['pointerup', 'pointerleave', 'pointercancel']) host.addEventListener(n, () => { from = null; });
+    host.addEventListener('pointermove', (e) => { if (!from) return; if (!(e.buttons & 1)) { from = null; return; } const dx = e.clientX - from.x, dy = e.clientY - from.y; if (!dragged && Math.abs(dx) + Math.abs(dy) < 5) return; if (!dragged) host.setPointerCapture(e.pointerId); /* 그림 밖으로 나가도 이어서 끈다 */ dragged = true; from.m.scrollLeft = from.l - dx; from.m.scrollTop = from.t - dy; });
+    for (const n of ['pointerup', 'pointercancel']) host.addEventListener(n, () => { from = null; });
     draw();
     const eye = new ResizeObserver(draw); eye.observe(host); eyes.set(host, eye);
     const again = () => { w = 0; draw(); };
