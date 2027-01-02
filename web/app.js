@@ -832,16 +832,25 @@ function nearestPoint(mx, my, radius) {
   return best;
 }
 
+// 끄는 동안 마우스가 그래프 밖으로 나가도 이어지게, 이동은 화면 전체에서 받고 영역은 그래프 가장자리까지만 잡는다
+const scatterTo = (d, e) => {
+  const r = scatter.cv.getBoundingClientRect(), z = zoomed();
+  d.x1 = Math.max(0, Math.min(r.width, e.clientX - r.left)) / z;
+  d.y1 = Math.max(0, Math.min(r.height, e.clientY - r.top)) / z;
+};
 scatter.cv.addEventListener('mousedown', (e) => {
+  if (e.button) return;
+  e.preventDefault(); // 밖으로 나갔을 때 글자가 선택되지 않게
   scatter.drag = { x0: mouseAt(e).x, y0: mouseAt(e).y, x1: mouseAt(e).x, y1: mouseAt(e).y };
   hideTip();
 });
+window.addEventListener('mousemove', (e) => {
+  if (!scatter.drag) return;
+  if (e.buttons & 1) scatterTo(scatter.drag, e); else scatter.drag = null; // 놓은 것을 받지 못했으면 그만둔다
+  drawScatter();
+});
 scatter.cv.addEventListener('mousemove', (e) => {
-  if (scatter.drag) {
-    scatter.drag.x1 = mouseAt(e).x;
-    scatter.drag.y1 = mouseAt(e).y;
-    return drawScatter();
-  }
+  if (scatter.drag) return;
   const geo = scatter.geo;
   if (!geo) return;
   if (scatter.mode === 'heat' && geo.heat) {
@@ -865,9 +874,7 @@ window.addEventListener('mouseup', (e) => {
   if (!d) return;
   scatter.drag = null;
   // 이동 이벤트 없이 놓는 경우에도 놓은 위치를 끝점으로 쓴다
-  const r = scatter.cv.getBoundingClientRect();
-  d.x1 = (e.clientX - r.left) / zoomed();
-  d.y1 = (e.clientY - r.top) / zoomed();
+  scatterTo(d, e);
   const geo = scatter.geo;
   if (Math.abs(d.x1 - d.x0) < 4 && Math.abs(d.y1 - d.y0) < 4) {
     const p = nearestPoint(d.x0, d.y0, 8);

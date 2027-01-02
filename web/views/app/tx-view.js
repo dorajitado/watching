@@ -306,7 +306,7 @@
         } else out += line('', e.off, 0, null, null, `${badge('log')}<span class="mono ${e.log.lv === 'error' ? 'bad' : ''}">${esc(e.log.msg.slice(0, 500))}</span>`, 's-log');
       }
       if (plain) out += line('', x.elapsed, t.tail, null, null, `${badge('http')}<span class="mono">끝 · ${h.st ? `HTTP ${h.st}` : x.error ? '실패' : '성공'}</span>`, 's-edge');
-      box.innerHTML = rows.length || plain ? `<div class="gtw"><table class="stt"><thead>${head}</thead><tbody>${out}</tbody></table></div>${x.moreSteps > 0 ? `<div class="lim">앞의 ${cnt(x.steps.length)}개까지만 보입니다. ${cnt(x.moreSteps)}개가 더 있었습니다.</div>` : ''}` : empty('조건에 맞는 단계가 없습니다');
+      box.innerHTML = rows.length || plain ? `<div class="gtw"><table class="stt"><thead>${head}</thead><tbody>${out}</tbody></table></div>${x.moreSteps > 0 ? `<div class="lim">앞의 ${cnt(x.steps.length)}개까지만 보입니다. ${cnt(x.moreSteps)}개가 더 있었습니다.</div>` : ''}${x.cutFn > 0 ? `<div class="lim">함수가 많아 아주 짧게 끝난 ${cnt(x.cutFn)}개는 빼고 보여 줍니다. SQL과 오래 걸린 함수는 남아 있습니다.</div>` : ''}` : empty('조건에 맞는 단계가 없습니다');
     };
     const filled = (s, i) => { const f = s.t === 'sql' ? fill(s) : null; return f && f !== (s.raw || s.name) ? `<div class="note">넣은 값을 채운 SQL <button class="chip" type="button" data-copy="fs${i}">복사</button></div><pre class="sqlfull" id="fs${i}">${esc(f)}</pre>` : ''; };
     input.addEventListener('input', () => { see.q = input.value.trim(); draw(); });
