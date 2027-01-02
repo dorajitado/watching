@@ -271,7 +271,7 @@ final class WatchingWeaver implements ClassFileTransformer {
 
   // 이 클래스가 애플리케이션 자신의 코드인가
   static boolean mine(String name, ProtectionDomain pd) {
-    if (!methods || name.indexOf("$$") >= 0 || name.indexOf("$Proxy") >= 0) return false; // 프레임워크가 실행 중에 만든 클래스
+    if (!methods || name.indexOf("$$") >= 0 || name.indexOf("$Proxy") >= 0 || name.indexOf("$Hibernate") >= 0) return false; // 프레임워크가 실행 중에 만든 클래스
     if (ignore != null && any(ignore, name, null) && ignoredWhole(name)) return false;
     if (only != null) return any(only, name, null);
     for (String l : LIBS) if (name.startsWith(l)) return false;

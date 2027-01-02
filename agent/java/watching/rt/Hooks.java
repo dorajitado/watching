@@ -39,6 +39,7 @@ public final class Hooks {
   public static volatile boolean sqlRaw = false; // WATCHING_SQL_RAW=1: SQL 원문도 함께 기록
 
   static final int MAX_STEPS = 500; // 요청 하나에 남기는 구간 수 (수집 서버도 500개까지만 받는다)
+  static final int MAX_HELD_STEPS = 4000; // 처리하는 동안 들고 있는 구간 수. 끝날 때 trim 으로 MAX_STEPS 까지 줄인다
   static final int MAX_QUEUE = 10000; // 아직 보내지 않은 요청 기록
   static final ArrayBlockingQueue<Tx> DONE = new ArrayBlockingQueue<Tx>(MAX_QUEUE);
   static final ConcurrentHashMap<Tx, Boolean> ACTIVE = new ConcurrentHashMap<Tx, Boolean>();
@@ -78,8 +79,9 @@ public final class Hooks {
     long start, t0, end;
     long elapsed, sqlNs, apiNs;
     final AtomicLong apiAsync = new AtomicLong(); // 기다리지 않는 호출이 다른 스레드에서 끝나며 더하는 시간
-    int sqlCount, more;
-    final ArrayList<Step> steps = new ArrayList<Step>(8);
+    int sqlCount, more, cutFn; // cutFn: 줄이면서 뺀 함수 수
+    ArrayList<Step> steps = new ArrayList<Step>(8);
+    java.util.HashMap<Integer, Step> fns; boolean folded; // 맨 바깥에서 부른 함수들 (번호 → 마지막 구간) · 떨어져 있던 호출을 합친 적이 있다
     volatile Step current;
     Object resp; // 끝날 때 상태 코드를 읽을 객체
     ReqInfo http; // 주소 · 헤더 · 응답 코드
@@ -91,7 +93,7 @@ public final class Hooks {
     volatile long first = -1; // 비동기로 넘어간 요청: 처음 스레드가 돌아가기까지 걸린 시간 (ns)
     int kind;
     // 함수 흐름: 지금 들어와 있는 함수들
-    int md, mcalls;
+    int md, mcalls, mskip = MAX_M_DEPTH; // mskip: 재지 않고 지나가는 함수의 깊이 (그 안쪽도 재지 않는다)
     Step[] ms; // 깊이별로 지금 재고 있는 함수 (기록하지 않는 함수면 null)
     Step mcur, mlast; // 가장 안쪽의 기록 중인 함수 · 맨 바깥에서 마지막으로 부른 함수
     // 이 요청이 쓴 자원
@@ -117,6 +119,7 @@ public final class Hooks {
     long fe, cu = -1, mu = -1; // 조회 결과를 읽은 시간 · 이 구간이 시작될 때까지 이 요청이 쓴 CPU(ns) · 메모리(바이트)
     Object[] params; // ? 자리에 넣은 값
     Step up, last; // 함수: 부른 함수 · 마지막으로 부른 것
+    java.util.HashMap<Integer, Step> fns; int nth; // 이 함수가 부른 함수들 (번호 → 마지막 구간) · 같은 곳에서 같은 함수로 몇 번째 구간인가
     boolean open; // HttpURLConnection: 연결만 하고(본문을 보내는 중) 아직 응답을 받지 않았다
     String tp; // 상대 서비스에 실어 보낼 추적 번호 (traceparent)
     int via; // 0 보통, 1 OkHttp, 2 기다리지 않는 호출(끝나는 시각을 나중에 적는다), 3 OkHttp enqueue, 4 Apache HttpClient 4, 5 Apache HttpClient 5
@@ -467,7 +470,7 @@ public final class Hooks {
       for (Method x : i.getMethods()) if (x.getName().equals("addListener") && x.getParameterTypes().length == 1) add = x;
       Class<?> l = add.getParameterTypes()[0];
       // 함수 흐름은 스레드마다 처음부터 다시 쌓는다
-      tx.current = null; tx.md = 0; tx.mcur = null; tx.mlast = null; tx.ms = null;
+      tx.current = null; tx.md = 0; tx.mcur = null; tx.mlast = null; tx.ms = null; tx.fns = null; tx.mskip = MAX_M_DEPTH;
       if (tx.first < 0) tx.first = System.nanoTime() - tx.t0;
       add.invoke(ac, java.lang.reflect.Proxy.newProxyInstance(l.getClassLoader(), new Class<?>[] { l }, new Late(tx)));
       return true;
@@ -541,7 +544,78 @@ public final class Hooks {
       if (cause == null && tx.timedOut) cause = "비동기 처리가 정해진 시간 안에 끝나지 않음";
       tx.error = "HTTP " + status + (cause == null ? "" : " · " + cause);
     }
+    trim(tx); // 큐에 쌓아 두기 전에 줄인다
     if (!DONE.offer(tx)) DROPPED.incrementAndGet(); // 큐가 가득 차면 기다리지 않고 버린다
+  }
+
+  // 구간이 MAX_STEPS 를 넘으면 앞에서부터 자르지 않고, 요청의 처음부터 끝까지가 보이게 덜 중요한 함수를 뺀다.
+  // 먼저 남기는 것: 맨 바깥 함수, SQL · 외부 호출 · 에러 난 함수와 그것을 부른 함수들, 바깥에서 두 번째 층의 함수. 남은 자리는 오래 걸린 함수부터. 순서는 그대로 둔다.
+  static void trim(Tx tx) {
+    // 비동기 요청은 다른 스레드가 아직 구간을 넣고 있을 수 있다. 쓰던 목록은 건드리지 않고 새로 만들어 바꾼다
+    final ArrayList<Step> all = tx.folded ? ordered(tx.steps) : new ArrayList<Step>(tx.steps);
+    int size = all.size();
+    tx.steps = all;
+    tx.fns = null;
+    if (size > MAX_STEPS) {
+      boolean[] keep = new boolean[size];
+      int left = MAX_STEPS;
+      for (int pass = 0; pass < 3; pass++) { // 0: 맨 바깥 함수, 1: SQL · 외부 호출 · 에러, 2: 그다음 층의 함수
+        for (int i = 0; i < size && left > 0; i++) {
+          Step s = all.get(i);
+          boolean must = pass == 0 ? s.mid >= 0 && s.p < 0 : pass == 1 ? s.mid < 0 || s.err != null : s.p >= 0 && all.get(s.p).p < 0;
+          if (must) left = take(all, keep, i, left);
+        }
+      }
+      Integer[] order = new Integer[size];
+      for (int i = 0; i < size; i++) order[i] = i;
+      java.util.Arrays.sort(order, new java.util.Comparator<Integer>() { // 오래 걸린 것부터 (같으면 먼저 부른 것부터)
+        @Override public int compare(Integer a, Integer b) { return Long.compare(all.get(b).ns, all.get(a).ns); }
+      });
+      for (int k = 0; k < size && left > 0; k++) left = take(all, keep, order[k], left);
+      int[] at = new int[size];
+      ArrayList<Step> kept = new ArrayList<Step>(MAX_STEPS);
+      for (int i = 0; i < size; i++) {
+        Step s = all.get(i);
+        if (!keep[i]) { if (s.mid >= 0) tx.cutFn++; else tx.more++; continue; }
+        at[i] = kept.size();
+        if (s.p >= 0) s.p = at[s.p]; // 부른 함수는 늘 앞에 있고 함께 남는다
+        s.i = at[i];
+        kept.add(s);
+      }
+      tx.steps = kept;
+    }
+    for (Step s : tx.steps) { s.up = null; s.last = null; s.fns = null; } // 뺀 구간이 메모리에 남지 않게
+  }
+
+  // 모은 함수가 나중에 부른 것은 목록의 뒤쪽에 있다. 부른 함수 바로 아래로 옮긴다 (화면은 앞에서부터 읽으며 층을 그린다)
+  static ArrayList<Step> ordered(ArrayList<Step> src) {
+    int n = src.size();
+    int[] first = new int[n + 1], next = new int[n]; // first[n]: 맨 바깥
+    java.util.Arrays.fill(first, -1);
+    for (int i = n - 1; i >= 0; i--) { int p = src.get(i).p; if (p < 0) p = n; next[i] = first[p]; first[p] = i; }
+    ArrayList<Step> out = new ArrayList<Step>(n);
+    int[] at = new int[n], stack = new int[n + 1];
+    int sp = 0;
+    if (first[n] >= 0) stack[sp++] = first[n];
+    while (sp > 0) {
+      int i = stack[--sp];
+      at[i] = out.size();
+      out.add(src.get(i));
+      if (next[i] >= 0) stack[sp++] = next[i];
+      if (first[i] >= 0) stack[sp++] = first[i];
+    }
+    for (Step s : out) if (s.p >= 0) s.p = at[s.p];
+    for (int i = 0; i < n; i++) out.get(i).i = i;
+    return out;
+  }
+
+  // i 번 구간을 그것을 부른 함수들과 함께 남긴다. 자리가 모자라면 아무것도 남기지 않는다
+  static int take(ArrayList<Step> all, boolean[] keep, int i, int left) {
+    int need = 0;
+    for (int j = i; j >= 0 && !keep[j]; j = all.get(j).p) need++;
+    if (need > left) return left;
+    for (int j = i; j >= 0 && !keep[j]; j = all.get(j).p) keep[j] = true;
+    return left - need;
   }
 
   static Step begin(State s, Tx tx, String type, String name, String target) {
@@ -564,7 +638,7 @@ public final class Hooks {
     if (tx.mem0 >= 0) st.mu = tx.mem + Math.max(0, Res.mem() - tx.mem0);
     Step up = tx.mcur;
     if (up != null) { st.p = up.i; up.kids++; up.last = st; } else tx.mlast = st;
-    if (tx.steps.size() < MAX_STEPS) { st.i = tx.steps.size(); tx.steps.add(st); } else tx.more++;
+    if (tx.steps.size() < MAX_HELD_STEPS) { st.i = tx.steps.size(); tx.steps.add(st); } else tx.more++;
   }
 
   // =====================================================================
@@ -572,7 +646,7 @@ public final class Hooks {
   // 상용 APM 과 같은 방식이다: 클래스가 읽힐 때 함수의 앞뒤에 아래 세 가지를 부르는 명령을 넣어 둔다(WatchingWeaver).
   // 요청을 처리하는 스레드에서만 재고, 요청 하나에 남기는 수와 깊이를 제한한다.
   // =====================================================================
-  static final int MAX_M_STEPS = 300, MAX_M_DEPTH = 64, MAX_M_CALLS = 5000;
+  static final int MAX_M_STEPS = 3000, MAX_M_DEPTH = 64, MAX_M_CALLS = 100000;
   static final class M { String name, cls, src; }
   static volatile M[] METHODS = new M[256];
   static int methodCount;
@@ -592,16 +666,25 @@ public final class Hooks {
   public static void mEnter(int id) {
     State s = TL.get();
     Tx tx = s.tx;
-    if (tx == null || s.busy) return; // 요청을 처리하는 중이 아니면 아무것도 하지 않는다
+    if (tx == null || s.busy || tx.over) return; // 요청을 처리하는 중이 아니면 아무것도 하지 않는다
     int d = tx.md++;
     if (d >= MAX_M_DEPTH) return;
     if (tx.ms == null) tx.ms = new Step[MAX_M_DEPTH];
     tx.ms[d] = null;
-    if (++tx.mcalls > MAX_M_CALLS) return;
+    if (d > tx.mskip) return;
     Step up = tx.mcur, last = up != null ? up.last : tx.mlast, st;
+    if (++tx.mcalls > MAX_M_CALLS) { // 아주 많이 불렀다: 이미 본 함수는 횟수만 세고 지나가고, 처음 보는 함수만 계속 잰다
+      java.util.HashMap<Integer, Step> m = up != null ? up.fns : tx.fns;
+      st = m == null ? null : m.get(id);
+      if (st != null) { st.n++; tx.mskip = d; return; }
+    }
     if (last != null && last.mid == id && last.kids == 0 && last.err == null) { // 같은 함수를 이어서 또 부르면 한 줄에 횟수로 모은다
       st = last;
       st.n++;
+    } else if ((st = again(tx, up, id)) != null) {
+      st.n++;
+      tx.folded = true;
+      if (up != null) up.last = st; else tx.mlast = st;
     } else {
       if (tx.steps.size() >= MAX_M_STEPS) return; // 남은 자리는 SQL · 외부 호출의 몫으로 둔다
       st = new Step();
@@ -611,10 +694,24 @@ public final class Hooks {
       st.up = up;
       st.off = Math.round((System.nanoTime() - tx.t0) / 1e6);
       place(tx, st);
+      java.util.HashMap<Integer, Step> m = up != null ? up.fns : tx.fns;
+      if (m == null) { m = new java.util.HashMap<Integer, Step>(8); if (up != null) up.fns = m; else tx.fns = m; }
+      Step old = m.put(id, st);
+      st.nth = old == null ? 1 : old.nth + 1;
     }
     tx.ms[d] = st;
     tx.mcur = st;
     st.t0 = System.nanoTime();
+  }
+
+  // 같은 곳에서 같은 함수를 여러 번(사이에 다른 함수가 끼어도) 부르면 새 줄을 만들지 않고 마지막 줄에 횟수로 모은다.
+  // 되풀이되는 함수가 자리를 다 차지해 뒤의 흐름이 사라지지 않게 한다. 이미 모은 함수의 안쪽이거나 줄이 많아졌으면 두 번째부터 바로 모은다.
+  static final int SAME_FN = 20, MANY_STEPS = 1000;
+  static Step again(Tx tx, Step up, int id) {
+    java.util.HashMap<Integer, Step> m = up != null ? up.fns : tx.fns;
+    Step old = m == null ? null : m.get(id);
+    if (old == null || old.err != null) return null;
+    return old.nth >= SAME_FN || up != null && up.n > 1 || tx.steps.size() > MANY_STEPS ? old : null;
   }
 
   public static void mExit() { mEnd(null); }
@@ -631,6 +728,7 @@ public final class Hooks {
     int d = tx.md - 1;
     if (d < 0) return; // 요청이 시작되기 전에 들어온 함수
     tx.md = d;
+    if (d == tx.mskip) tx.mskip = MAX_M_DEPTH;
     if (d >= MAX_M_DEPTH || tx.ms == null) return;
     Step st = tx.ms[d];
     if (st == null) return;
@@ -1364,6 +1462,7 @@ public final class Hooks {
       .append(",\"fetchN\":").append(tx.fetchN).append(",\"fetch\":").append(Math.round(tx.fetchNs / 1e4) / 100.0).append(",\"th\":").append(q(tx.thName));
     if (tx.stacks != null) { o.append(",\"stk\":["); for (int i = 0; i < tx.stacks.size(); i++) { if (i > 0) o.append(','); o.append(tx.stacks.get(i)); } o.append(']'); }
     if (tx.more > 0) o.append(",\"moreSteps\":").append(tx.more); // 500개를 넘어 남기지 못한 구간 수
+    if (tx.cutFn > 0) o.append(",\"cutFn\":").append(tx.cutFn);
     o.append(",\"steps\":[");
     for (int i = 0; i < tx.steps.size(); i++) {
       Step s = tx.steps.get(i);

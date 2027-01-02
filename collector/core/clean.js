@@ -24,7 +24,7 @@ function strict(v, soft, okStr, depth = 0) {
   return out;
 }
 // 요청 기록에서 숫자여야 하는 값들
-const NUM_KEYS = ['rows', 'status', 'count', 'n', 'size', 'bytes', 'port', 'pid', 'line', 'col', 'ms', 'cpu', 'depth', 'calls', 'affected', 'retries', 'elapsed', 'start', 'end', 'el', 'off', 'p', 'sqlTime', 'sqlCount', 'apiTime', 'apiCount', 'mem', 'dbc', 'dbcN', 'fetchN', 'fetch', 'cu', 'mu', 'fe', 'moreSteps'];
+const NUM_KEYS = ['rows', 'status', 'count', 'n', 'size', 'bytes', 'port', 'pid', 'line', 'col', 'ms', 'cpu', 'depth', 'calls', 'affected', 'retries', 'elapsed', 'start', 'end', 'el', 'off', 'p', 'sqlTime', 'sqlCount', 'apiTime', 'apiCount', 'mem', 'dbc', 'dbcN', 'fetchN', 'fetch', 'cu', 'mu', 'fe', 'moreSteps', 'cutFn'];
 function numKeys(o) { if (o && typeof o === 'object') for (const k of NUM_KEYS) if (o[k] != null && typeof o[k] !== 'number') { const n = Number(o[k]); if (typeof o[k] !== 'object' && Number.isFinite(n)) o[k] = n; else delete o[k]; } return o; }
 
 // 설정값 하나를 남겨도 되는 모양으로: 비밀을 뜻하는 이름이면 값 전체를, 주소 속의 계정이나 "password=…" 는 그 부분만 가린다
